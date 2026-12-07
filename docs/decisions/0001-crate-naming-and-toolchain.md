@@ -17,7 +17,7 @@ be reproducible.
   `supersonic-core`, `supersonic-net`, etc. The CLI binary is `supersonic`.
 - The toolchain is pinned in `rust-toolchain.toml` (currently 1.90.0). CI
   reads the same file.
-- Workspace lints: `unsafe_code = "forbid"`, `missing_docs = "warn"`, clippy
+- Workspace lints: `unsafe_code = "deny"`, `missing_docs = "warn"`, clippy
   `all`. CI turns every warning into an error.
 - External dependencies are declared once in `[workspace.dependencies]` with
   exact versions, and `Cargo.lock` is committed.
@@ -34,5 +34,6 @@ be reproducible.
 
 - Bumping the compiler is a deliberate one-line commit. iroh 1.x may require
   a newer compiler than 1.90; if so the pin is raised in M2.
-- `unsafe_code = "forbid"` will need a scoped exception in `crates/ffi` if
-  the chosen binding generator emits unsafe code (M6).
+- `unsafe_code` is `deny`, not `forbid`: `forbid` cannot be relaxed at crate
+  level, and uniffi's generated code uses `unsafe`. `crates/ffi` will opt out
+  with `#![allow(unsafe_code)]` in M6; every other crate stays strict.

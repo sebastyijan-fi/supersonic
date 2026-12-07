@@ -19,7 +19,7 @@ publish = false
 # No `license` field yet: licensing is an open question (brief section 7.5).
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

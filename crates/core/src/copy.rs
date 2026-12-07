@@ -85,10 +85,13 @@ pub struct CopyContext<'a> {
 
 impl CopyContext<'_> {
     /// Whether the last revocation check is recent enough to serve. A peer
-    /// that has never checked does not serve.
+    /// that has never checked does not serve. Neither does a peer whose
+    /// check is stamped later than `now`: its clock went backwards, so the
+    /// age of the check is unknown, and unknown is stale.
     pub fn revocation_check_is_fresh(&self) -> bool {
         self.last_revocation_check
-            .is_some_and(|checked| self.now.saturating_since(checked) <= self.revocation_grace_secs)
+            .and_then(|checked| self.now.checked_since(checked))
+            .is_some_and(|age| age <= self.revocation_grace_secs)
     }
 }
 
@@ -582,8 +585,12 @@ mod tests {
 
         // Back online: served again.
         assert!(copy.may_serve_chunk(0, 0, &ctx(&record, at(GRACE + 2), Some(at(GRACE + 2)))));
-        // A check stamped in the future (clock moved back) counts as fresh.
-        assert!(copy.may_serve_chunk(0, 0, &ctx(&record, AFTER, Some(at(10)))));
+        // A check stamped in the future means the clock went back. Nothing
+        // can be said about how old the check is, so it is stale.
+        let clock_went_back = ctx(&record, AFTER, Some(at(10)));
+        assert!(!clock_went_back.revocation_check_is_fresh());
+        assert!(!copy.may_serve_chunk(0, 0, &clock_went_back));
+        assert!(copy.may_play_chunk(0, 0, &clock_went_back));
     }
 
     #[test]
@@ -957,7 +964,8 @@ mod tests {
                             if copy.may_serve_chunk(track, index, &context) {
                                 prop_assert!(copy.is_chunk_verified(track, index));
                                 prop_assert!(!record.is_revoked());
-                                prop_assert!(now.saturating_since(checked.unwrap()) <= GRACE);
+                                let checked = checked.unwrap();
+                                prop_assert!(checked <= now && now.0 - checked.0 <= GRACE);
                                 // Never before the release date.
                                 prop_assert!(now >= manifest.release_at());
                                 prop_assert_eq!(record.live(now), Some(manifest));

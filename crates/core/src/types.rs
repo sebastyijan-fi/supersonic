@@ -122,6 +122,12 @@ impl Timestamp {
     pub const fn saturating_since(self, earlier: Timestamp) -> u64 {
         self.0.saturating_sub(earlier.0)
     }
+
+    /// Seconds elapsed from `earlier` to `self`, or `None` if `earlier` is
+    /// in fact later: the clock went backwards, and no age can be stated.
+    pub const fn checked_since(self, earlier: Timestamp) -> Option<u64> {
+        self.0.checked_sub(earlier.0)
+    }
 }
 
 #[cfg(test)]

@@ -55,6 +55,10 @@ supersonic --data-dir ./a seed          # prints the peer address and manifest h
 supersonic --data-dir ./b fetch <manifest hash> --from <peer> --out ./fetched
 ```
 
+Publishing the same title again makes the next version of the release.
+`supersonic --data-dir ./a revoke <release id>` takes a release down for
+good.
+
 `fetch` verifies every chunk as it arrives, prints the time to first audio
 and writes playable Ogg Opus files. `--from` may be repeated; a peer that
 sends bad data is rejected and the fetch continues from the next one. By

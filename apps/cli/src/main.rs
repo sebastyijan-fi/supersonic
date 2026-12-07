@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, Timestamp, TrackId};
+use supersonic_core::release::Anomaly;
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
-use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome};
+use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome, KEY_FILES_ARE_PRIVATE};
 
 #[derive(Parser)]
 #[command(name = "supersonic", version, about = "Supersonic developer tool")]
@@ -44,6 +46,10 @@ struct PublishArgs {
     /// Release date as Unix seconds. Defaults to now.
     #[arg(long)]
     release_at: Option<u64>,
+    /// The artist key to sign with, as printed by `keygen`. Required when
+    /// the data directory holds more than one artist key.
+    #[arg(long)]
+    key: Option<PublicKey>,
     /// Credit as "Name:role". May be repeated.
     #[arg(long = "credit")]
     credits: Vec<String>,
@@ -69,6 +75,17 @@ enum Command {
     /// Ingest masters, build and sign the manifest, and store the release on
     /// this node, ready to seed. Needs ffmpeg with libopus.
     Publish(PublishArgs),
+    /// Revoke a release for good. It is taken down everywhere it can be
+    /// reached, its audio is deleted here, and it can never be published
+    /// again under the same release id.
+    Revoke {
+        /// The release id, as printed by `publish` and `list`.
+        release: ReleaseId,
+        /// The artist key the release was signed with. Required when the
+        /// data directory holds more than one artist key.
+        #[arg(long)]
+        key: Option<PublicKey>,
+    },
     /// List the releases held by this node.
     List,
     /// Serve this node's releases until interrupted.
@@ -133,7 +150,60 @@ fn title_from(path: &Path) -> String {
         .unwrap_or_else(|| "Untitled".to_owned())
 }
 
+/// The artist key to act with. Never chosen silently: with several keys in
+/// the data directory, the caller has to say which.
+fn artist_key(node: &Node, wanted: Option<PublicKey>) -> Result<SecretKey> {
+    let mut keys = node.artist_keys()?;
+    if let Some(wanted) = wanted {
+        return keys
+            .into_iter()
+            .find(|key| key.public() == wanted)
+            .with_context(|| format!("no artist key {wanted} in the data directory"));
+    }
+    match keys.len() {
+        0 => bail!("no artist key in the data directory; run `supersonic keygen` first"),
+        1 => Ok(keys.remove(0)),
+        _ => {
+            let list: Vec<String> = keys
+                .iter()
+                .map(|key| format!("  {}", key.public()))
+                .collect();
+            bail!(
+                "the data directory holds several artist keys; pass --key with one of:\n{}",
+                list.join("\n")
+            )
+        }
+    }
+}
+
+/// Things about the node that its user should not have to go looking for.
+fn print_warnings(node: &Node) {
+    if !KEY_FILES_ARE_PRIVATE {
+        eprintln!(
+            "warning: on this platform key files are not restricted to your user account. \
+             Keep the data directory somewhere only you can read."
+        );
+    }
+    for path in node.quarantined() {
+        eprintln!(
+            "warning: {} could not be read or did not verify and was set aside",
+            path.display()
+        );
+    }
+}
+
 fn print_release_lines(node: &Node) {
+    for anomaly in node.anomalies() {
+        let Anomaly::ConflictingVersion {
+            version,
+            held,
+            offered,
+        } = anomaly;
+        println!(
+            "  warning: two different manifests claim version {version} of one release \
+             ({held} and {offered}); the artist key may be compromised"
+        );
+    }
     for release in node.releases() {
         let copies: Vec<String> = release
             .copies
@@ -141,8 +211,9 @@ fn print_release_lines(node: &Node) {
             .map(|(bitrate, state)| format!("{}k {state:?}", bitrate / 1000))
             .collect();
         println!(
-            "  {}  \"{}\" v{}  {:?}  [{}]",
+            "  {}  release {}  \"{}\" v{}  {:?}  [{}]",
             release.manifest_hash,
+            release.key.release_id,
             release.title,
             release.version,
             release.state,
@@ -155,9 +226,24 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
     let title = args.title.clone();
     let (artwork, inputs) = (&args.artwork, &args.tracks);
     supersonic_ingest::check_tools()?;
-    let key = match node.artist_keys()?.into_iter().next() {
-        Some(key) => key,
-        None => bail!("no artist key in the data directory; run `supersonic keygen` first"),
+    let key = artist_key(node, args.key)?;
+    // Publishing a title again is a new version of the same release: one
+    // above the latest known, superseding it. Starting again at version 1
+    // would put two different manifests on the same version.
+    let release = ReleaseKey {
+        artist_pubkey: key.public(),
+        release_id: ReleaseId::from_bytes(derive_id(&key.public(), "release", &title)),
+    };
+    let previous = node.latest_manifest(&release);
+    let (version, supersedes) = match &previous {
+        Some(previous) => (
+            previous
+                .version()
+                .checked_add(1)
+                .context("the release has no versions left")?,
+            Some(previous.hash()),
+        ),
+        None => (1, None),
     };
     let kind = match args.kind.as_str() {
         "single" => ReleaseKind::Single,
@@ -221,8 +307,8 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
 
     let manifest = Manifest {
         artist_pubkey: key.public(),
-        release_id: ReleaseId::from_bytes(derive_id(&key.public(), "release", &title)),
-        version: 1,
+        release_id: release.release_id,
+        version,
         kind,
         title,
         release_at: Timestamp(args.release_at.unwrap_or(node.now().0)),
@@ -232,13 +318,20 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         },
         credits,
         tracks,
-        supersedes: None,
+        supersedes,
     }
     .sign(&key)?;
     node.publish(&manifest, &files, artwork).await?;
     std::fs::remove_dir_all(&work_dir).ok();
 
-    println!("published \"{}\"", manifest.manifest().title);
+    println!(
+        "published \"{}\", version {}",
+        manifest.manifest().title,
+        manifest.version()
+    );
+    if let Some(previous) = previous {
+        println!("  replaces  {}", previous.hash());
+    }
     println!("  artist    {}", manifest.manifest().artist_pubkey);
     println!("  release   {}", manifest.manifest().release_id);
     println!("  manifest  {}", manifest.hash());
@@ -282,6 +375,14 @@ async fn fetch(
     }
     println!("total                {}", millis(report.elapsed));
     println!("hash failures        {}", report.hash_failures);
+    println!(
+        "revocation check     {}",
+        if report.revocation_checked {
+            "confirmed by a source"
+        } else {
+            "NOT confirmed: no source vouched for the release"
+        }
+    );
     for source in &report.sources {
         let outcome = match &source.outcome {
             SourceOutcome::Unused => "unused".to_owned(),
@@ -333,6 +434,7 @@ async fn main() -> Result<()> {
     }
 
     let node = open(&cli).await?;
+    print_warnings(&node);
     let result = async {
         match &cli.command {
             Command::Ingest { .. } => unreachable!("handled above"),
@@ -346,6 +448,20 @@ async fn main() -> Result<()> {
                 );
             }
             Command::Publish(args) => publish(&node, &cli.data_dir, args).await?,
+            Command::Revoke { release, key } => {
+                let key = artist_key(&node, *key)?;
+                let release = ReleaseKey {
+                    artist_pubkey: key.public(),
+                    release_id: *release,
+                };
+                let revocation = node.revoke(release).await?;
+                println!("revoked release {}", release.release_id);
+                println!("  revocation  {}", revocation.hash());
+                println!(
+                    "  this node no longer serves it and has deleted its files. Other peers \
+                     stop serving once they can no longer confirm it with this node."
+                );
+            }
             Command::List => {
                 if node.releases().is_empty() {
                     println!("no releases on this node");

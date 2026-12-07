@@ -101,7 +101,9 @@ pub fn verify_chunk(
     index: u64,
     encoded: &[u8],
 ) -> Result<Vec<u8>, ChunkError> {
-    let expected_len = chunk_len(size, index).ok_or(ChunkError::OutOfRange)? as usize;
+    let expected_len = chunk_len(size, index).ok_or(ChunkError::OutOfRange)?;
+    // At most CHUNK_SIZE, which fits any usize.
+    let expected_len = usize::try_from(expected_len).map_err(|_| ChunkError::OutOfRange)?;
     let tree = BaoTree::new(size, BLOCK_SIZE);
     let ranges = ranges(index);
     let mut reader = encoded;

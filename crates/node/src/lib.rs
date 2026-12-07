@@ -283,7 +283,7 @@ impl<T: BlobTransport> Node<T> {
             }
         }
         let (artwork_root, _) = self.transport.add_file(artwork).await?;
-        if artwork_root != manifest.manifest().artwork {
+        if artwork_root != manifest.manifest().artwork.blake3_root {
             return Err(mismatch(
                 artwork,
                 "its hash is not the manifest's artwork hash",
@@ -378,7 +378,7 @@ impl<T: BlobTransport> Node<T> {
         }
         let artwork = out_dir.join("artwork");
         self.transport
-            .export(manifest.manifest().artwork, &artwork)
+            .export(manifest.manifest().artwork.blake3_root, &artwork)
             .await?;
         written.push(artwork);
         Ok(written)

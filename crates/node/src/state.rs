@@ -137,7 +137,9 @@ impl State {
             .values()
             .filter(|record| !record.is_revoked())
             .flat_map(|record| record.manifests())
-            .any(|manifest| manifest.hash() == *root || manifest.manifest().artwork == *root);
+            .any(|manifest| {
+                manifest.hash() == *root || manifest.manifest().artwork.blake3_root == *root
+            });
         if metadata {
             return true;
         }

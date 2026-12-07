@@ -63,11 +63,18 @@ A release is named globally by the pair (`artist_pubkey`, `release_id`).
 | 4 | `kind` | uint | 0 single, 1 EP, 2 album. |
 | 5 | `title` | text | 1 to 256 bytes. |
 | 6 | `release_at` | uint | Seconds since the Unix epoch, UTC. |
-| 7 | `artwork` | bytes(32) | BLAKE3 root of the artwork image. |
+| 7 | `artwork` | artwork | The artwork image. |
 | 8 | `credits` | array of credit | At most 256. |
 | 9 | `tracks` | array of track | 1 to 512, in play order. `track_id`s unique. |
 | 10 | `supersedes` | bytes(32) | Hash of the previous signed manifest. Absent when `version` is 1, required otherwise. |
 | 11 | `signature` | bytes(64) | Over keys 0 to 10, per section 2. |
+
+Artwork:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `blake3_root` | bytes(32) | BLAKE3 hash of the image file. |
+| 1 | `size` | uint | File size in bytes, 1 to 16 MiB (16 777 216). |
 
 Credit:
 
@@ -82,7 +89,7 @@ Track:
 |---|---|---|---|
 | 0 | `track_id` | bytes(16) | Stable across versions of the release. |
 | 1 | `title` | text | 1 to 256 bytes. |
-| 2 | `duration_ms` | uint | Greater than 0. |
+| 2 | `duration_ms` | uint | 1 to 86 400 000 (24 hours). |
 | 3 | `gain_db` | int | Playback gain in **hundredths of a dB**, from the EBU R128 measurement at ingest. Between -6000 and 6000. |
 | 4 | `renditions` | array of rendition | 1 to 8, in strictly ascending `bitrate` order. |
 
@@ -92,9 +99,13 @@ Rendition:
 |---|---|---|---|
 | 0 | `bitrate` | uint | Bits per second, 1 to 2^32-1. |
 | 1 | `blake3_root` | bytes(32) | BLAKE3 hash of the Ogg Opus file. |
-| 2 | `size` | uint | File size in bytes, greater than 0. |
+| 2 | `size` | uint | File size in bytes, 1 to 1 GiB (1 073 741 824). |
 
 A signed manifest MUST NOT exceed 1 MiB.
+
+Every size and count above is a hard limit. A manifest outside any of them
+is invalid and MUST be rejected before anything is allocated, requested or
+stored on its account, whoever signed it (see [`threats.md`](threats.md)).
 
 ### Validity
 

@@ -35,6 +35,7 @@ played nor served.
 
 | Section | File | Status |
 |---|---|---|
+| Threat model: what is trusted, and what never is | [`threats.md`](threats.md) | M2 |
 | Encoding, signing, release manifest, revocation | [`manifest.md`](manifest.md) | M1, implemented |
 | Content states (release, local copy), chunk verification | [`states.md`](states.md) | M1, implemented |
 | Transfer and verified streaming | [`transfer.md`](transfer.md) | M2, implemented |

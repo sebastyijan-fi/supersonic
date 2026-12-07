@@ -26,6 +26,14 @@ pub const MAX_TRACKS: usize = 512;
 pub const MAX_CREDITS: usize = 256;
 /// Most renditions of one track.
 pub const MAX_RENDITIONS: usize = 8;
+/// Largest rendition (one track at one bitrate), in bytes: 1 GiB. About 18
+/// hours at 128 kbit/s. Every size in a manifest is capped because anyone
+/// can sign a manifest: see `docs/spec/threats.md`.
+pub const MAX_RENDITION_BYTES: u64 = 1 << 30;
+/// Largest artwork image, in bytes: 16 MiB.
+pub const MAX_ARTWORK_BYTES: u64 = 16 << 20;
+/// Longest track, in milliseconds: 24 hours.
+pub const MAX_DURATION_MS: u64 = 24 * 60 * 60 * 1000;
 /// Largest absolute gain, in hundredths of a dB (60 dB).
 pub const MAX_ABS_GAIN_CENTI_DB: i32 = 6000;
 
@@ -56,6 +64,9 @@ mod key {
     pub const RENDITION_BITRATE: u64 = 0;
     pub const RENDITION_BLAKE3_ROOT: u64 = 1;
     pub const RENDITION_SIZE: u64 = 2;
+
+    pub const ARTWORK_BLAKE3_ROOT: u64 = 0;
+    pub const ARTWORK_SIZE: u64 = 1;
 }
 
 /// What kind of release this is.
@@ -95,6 +106,16 @@ pub struct Credit {
     pub name: String,
     /// Their role, as free text ("producer", "mastering", ...).
     pub role: String,
+}
+
+/// The release artwork: one image file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Artwork {
+    /// BLAKE3 root hash of the image file.
+    pub blake3_root: Blake3Hash,
+    /// Size of the file in bytes. Stated so that a peer knows how much it
+    /// is agreeing to download before it asks.
+    pub size: u64,
 }
 
 /// One encoding of a track's audio.
@@ -140,8 +161,8 @@ pub struct Manifest {
     /// The release date. Before it, peers may hold the release but must not
     /// play it.
     pub release_at: Timestamp,
-    /// BLAKE3 root hash of the artwork image.
-    pub artwork: Blake3Hash,
+    /// The artwork image.
+    pub artwork: Artwork,
     /// Credits, in display order.
     pub credits: Vec<Credit>,
     /// Tracks, in play order.
@@ -172,9 +193,15 @@ pub enum ValidationError {
     /// Two tracks share a `track_id`.
     #[error("duplicate track id")]
     DuplicateTrackId,
-    /// A track has zero duration.
-    #[error("track duration must be positive")]
-    ZeroDuration,
+    /// A track with zero duration, or longer than [`MAX_DURATION_MS`].
+    #[error("track duration must be between 1 and {MAX_DURATION_MS} ms")]
+    BadDuration,
+    /// Artwork that is empty or larger than [`MAX_ARTWORK_BYTES`].
+    #[error("artwork size must be between 1 and {MAX_ARTWORK_BYTES} bytes")]
+    BadArtworkSize,
+    /// A rendition larger than [`MAX_RENDITION_BYTES`].
+    #[error("rendition larger than {MAX_RENDITION_BYTES} bytes")]
+    RenditionTooLarge,
     /// A gain beyond ±[`MAX_ABS_GAIN_CENTI_DB`].
     #[error("gain out of range")]
     GainOutOfRange,
@@ -240,6 +267,9 @@ impl Manifest {
             return Err(ValidationError::SupersedesMismatch);
         }
         check_text(&self.title)?;
+        if self.artwork.size == 0 || self.artwork.size > MAX_ARTWORK_BYTES {
+            return Err(ValidationError::BadArtworkSize);
+        }
         if self.credits.len() > MAX_CREDITS {
             return Err(ValidationError::TooManyCredits);
         }
@@ -257,8 +287,8 @@ impl Manifest {
         }
         for track in &self.tracks {
             check_text(&track.title)?;
-            if track.duration_ms == 0 {
-                return Err(ValidationError::ZeroDuration);
+            if track.duration_ms == 0 || track.duration_ms > MAX_DURATION_MS {
+                return Err(ValidationError::BadDuration);
             }
             if track.gain_centi_db.unsigned_abs() > MAX_ABS_GAIN_CENTI_DB.unsigned_abs() {
                 return Err(ValidationError::GainOutOfRange);
@@ -279,6 +309,13 @@ impl Manifest {
                 .any(|r| r.bitrate == 0 || r.size == 0)
             {
                 return Err(ValidationError::EmptyRendition);
+            }
+            if track
+                .renditions
+                .iter()
+                .any(|r| r.size > MAX_RENDITION_BYTES)
+            {
+                return Err(ValidationError::RenditionTooLarge);
             }
         }
         Ok(())
@@ -358,7 +395,16 @@ impl Manifest {
             (key::KIND, Value::Uint(self.kind.code())),
             (key::TITLE, Value::Text(self.title.clone())),
             (key::RELEASE_AT, Value::Uint(self.release_at.0)),
-            (key::ARTWORK, bytes(self.artwork.as_bytes())),
+            (
+                key::ARTWORK,
+                Value::Map(BTreeMap::from([
+                    (
+                        key::ARTWORK_BLAKE3_ROOT,
+                        bytes(self.artwork.blake3_root.as_bytes()),
+                    ),
+                    (key::ARTWORK_SIZE, Value::Uint(self.artwork.size)),
+                ])),
+            ),
             (key::CREDITS, Value::Array(credits)),
             (key::TRACKS, Value::Array(tracks)),
         ]);
@@ -381,7 +427,7 @@ impl Manifest {
             .ok_or(SchemaError::OutOfRange(key::KIND))?;
         let title = fields.text(key::TITLE)?;
         let release_at = Timestamp(fields.uint(key::RELEASE_AT)?);
-        let artwork = Blake3Hash::from_bytes(fields.bytes(key::ARTWORK)?);
+        let artwork = artwork_from_value(fields.required(key::ARTWORK)?)?;
         let credits = fields
             .array(key::CREDITS)?
             .into_iter()
@@ -409,6 +455,16 @@ impl Manifest {
             supersedes,
         })
     }
+}
+
+fn artwork_from_value(value: Value) -> Result<Artwork, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let artwork = Artwork {
+        blake3_root: Blake3Hash::from_bytes(fields.bytes(key::ARTWORK_BLAKE3_ROOT)?),
+        size: fields.uint(key::ARTWORK_SIZE)?,
+    };
+    fields.finish()?;
+    Ok(artwork)
 }
 
 fn credit_from_value(value: Value) -> Result<Credit, SchemaError> {
@@ -785,7 +841,16 @@ mod tests {
         );
         check(
             |m| m.tracks[0].duration_ms = 0,
-            ValidationError::ZeroDuration,
+            ValidationError::BadDuration,
+        );
+        check(
+            |m| m.tracks[0].duration_ms = MAX_DURATION_MS + 1,
+            ValidationError::BadDuration,
+        );
+        check(|m| m.artwork.size = 0, ValidationError::BadArtworkSize);
+        check(
+            |m| m.artwork.size = MAX_ARTWORK_BYTES + 1,
+            ValidationError::BadArtworkSize,
         );
         check(
             |m| m.tracks[0].gain_centi_db = MAX_ABS_GAIN_CENTI_DB + 1,
@@ -811,6 +876,45 @@ mod tests {
             |m| m.tracks[0].renditions[0].size = 0,
             ValidationError::EmptyRendition,
         );
+        check(
+            |m| m.tracks[0].renditions[0].size = MAX_RENDITION_BYTES + 1,
+            ValidationError::RenditionTooLarge,
+        );
+    }
+
+    /// Anyone can sign a manifest. One that claims an absurd size must be
+    /// refused at the door, both when signing and when decoding, so that no
+    /// later code ever sizes an allocation or a download from it.
+    #[test]
+    fn hostile_sizes_never_reach_a_signed_manifest() {
+        let key = secret(1);
+        for size in [MAX_RENDITION_BYTES + 1, u64::from(u32::MAX) + 1, u64::MAX] {
+            let mut manifest = sample_manifest(&key, 1);
+            manifest.tracks[0].renditions[0].size = size;
+            assert_eq!(
+                manifest.clone().sign(&key).unwrap_err(),
+                ManifestError::Invalid(ValidationError::RenditionTooLarge)
+            );
+            // A hostile signer skips validate(): build the wire form by hand.
+            let mut fields = manifest.to_fields();
+            let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
+            fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
+            assert_eq!(
+                SignedManifest::decode(&Value::Map(fields).encode()).unwrap_err(),
+                ManifestError::Invalid(ValidationError::RenditionTooLarge)
+            );
+        }
+        // At the cap itself a copy can be tracked, with a small bitmap.
+        let mut manifest = sample_manifest(&key, 1);
+        for track in &mut manifest.tracks {
+            for rendition in &mut track.renditions {
+                rendition.size = MAX_RENDITION_BYTES;
+            }
+        }
+        let bitrate = manifest.tracks[0].renditions[0].bitrate;
+        let signed = manifest.sign(&key).unwrap();
+        let copy = crate::copy::LocalCopy::new(&signed, bitrate).unwrap();
+        assert_eq!(copy.chunk_count(0), Some(MAX_RENDITION_BYTES / 16_384));
     }
 
     #[test]

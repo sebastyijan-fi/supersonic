@@ -24,7 +24,7 @@
 //!   (ADR 0006). Nothing is served before the release date.
 
 use crate::chunk::{self, ChunkError};
-use crate::manifest::SignedManifest;
+use crate::manifest::{Artwork, SignedManifest};
 use crate::release::{Rank, ReleaseRecord};
 use crate::types::{Blake3Hash, ReleaseKey, Timestamp};
 
@@ -101,6 +101,10 @@ pub enum CopyError {
     /// Some track has no rendition at the requested bitrate.
     #[error("not every track has a rendition at that bitrate")]
     NoSuchRendition,
+    /// A blob too large to track on this platform. Cannot happen for a
+    /// validated manifest (sizes are capped), but is checked, not assumed.
+    #[error("blob too large for this platform")]
+    TooLarge,
     /// No track with that index.
     #[error("track index out of range")]
     NoSuchTrack,
@@ -124,7 +128,25 @@ struct Blob {
     progress: Progress,
 }
 
+/// The bitmap word holding the bit for chunk `index`, if it exists.
+fn word_of(index: u64) -> Option<usize> {
+    usize::try_from(index / 64).ok()
+}
+
 impl Blob {
+    fn new(root: Blake3Hash, size: u64) -> Result<Self, CopyError> {
+        let words = usize::try_from(chunk::chunk_count(size).div_ceil(64))
+            .map_err(|_| CopyError::TooLarge)?;
+        Ok(Blob {
+            root,
+            size,
+            progress: Progress::Partial {
+                verified: vec![0; words],
+                count: 0,
+            },
+        })
+    }
+
     fn chunk_count(&self) -> u64 {
         chunk::chunk_count(self.size)
     }
@@ -134,7 +156,9 @@ impl Blob {
             Progress::Complete => index < self.chunk_count(),
             Progress::Partial { verified, .. } => {
                 index < self.chunk_count()
-                    && verified[(index / 64) as usize] & (1 << (index % 64)) != 0
+                    && word_of(index)
+                        .and_then(|word| verified.get(word))
+                        .is_some_and(|word| word & (1 << (index % 64)) != 0)
             }
         }
     }
@@ -145,7 +169,9 @@ impl Blob {
             return Err(ChunkError::OutOfRange);
         }
         if let Progress::Partial { verified, count } = &mut self.progress {
-            let word = &mut verified[(index / 64) as usize];
+            let word = word_of(index)
+                .and_then(|word| verified.get_mut(word))
+                .ok_or(ChunkError::OutOfRange)?;
             let bit = 1 << (index % 64);
             if *word & bit == 0 {
                 *word |= bit;
@@ -168,7 +194,7 @@ pub struct LocalCopy {
     release_at: Timestamp,
     bitrate: u32,
     blobs: Vec<Blob>,
-    artwork: Blake3Hash,
+    artwork: Artwork,
     artwork_verified: bool,
 }
 
@@ -186,15 +212,7 @@ impl LocalCopy {
                     .iter()
                     .find(|rendition| rendition.bitrate == bitrate)
                     .ok_or(CopyError::NoSuchRendition)?;
-                let words = chunk::chunk_count(rendition.size).div_ceil(64);
-                Ok(Blob {
-                    root: rendition.blake3_root,
-                    size: rendition.size,
-                    progress: Progress::Partial {
-                        verified: vec![0; words as usize],
-                        count: 0,
-                    },
-                })
+                Blob::new(rendition.blake3_root, rendition.size)
             })
             .collect::<Result<_, CopyError>>()?;
         Ok(Self {
@@ -265,13 +283,19 @@ impl LocalCopy {
 
     /// The BLAKE3 root of the release artwork, which is part of the copy.
     pub fn artwork(&self) -> Blake3Hash {
-        self.artwork
+        self.artwork.blake3_root
+    }
+
+    /// The size of the artwork in bytes, as the manifest states it.
+    pub fn artwork_size(&self) -> u64 {
+        self.artwork.size
     }
 
     /// Records that the artwork has been fetched and verified against
     /// [`artwork`](Self::artwork). Same trust requirement as
-    /// [`mark_chunk_verified`](Self::mark_chunk_verified). The manifest does
-    /// not carry the artwork's size, so it is tracked as a whole.
+    /// [`mark_chunk_verified`](Self::mark_chunk_verified), and the verified
+    /// size must equal [`artwork_size`](Self::artwork_size). Artwork is
+    /// small and never streamed, so it is tracked as a whole.
     pub fn mark_artwork_verified(&mut self) {
         self.artwork_verified = true;
     }
@@ -500,7 +524,8 @@ mod tests {
             copy.state(&ctx(&record, AFTER, Some(AFTER))),
             CopyState::Unverified
         );
-        assert_eq!(copy.artwork(), manifest.manifest().artwork);
+        assert_eq!(copy.artwork(), manifest.manifest().artwork.blake3_root);
+        assert_eq!(copy.artwork_size(), manifest.manifest().artwork.size);
         copy.mark_artwork_verified();
         assert!(copy.is_artwork_verified());
         assert!(copy.is_complete());

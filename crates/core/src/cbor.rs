@@ -20,6 +20,12 @@ use std::collections::BTreeMap;
 /// Maximum nesting depth the decoder accepts.
 pub const MAX_DEPTH: usize = 8;
 
+/// Most array slots reserved up front on the word of a length header. The
+/// header is checked against the input that remains, but a slot is many
+/// times larger than the one byte an item needs, and nested arrays can each
+/// make the claim again. Beyond this the array grows as items really arrive.
+const MAX_PREALLOCATED_ITEMS: usize = 256;
+
 /// A CBOR data item in the supported subset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -234,7 +240,7 @@ impl<'a> Reader<'a> {
             }
             4 => {
                 let len = self.bounded_len(n)?;
-                let mut items = Vec::with_capacity(len);
+                let mut items = Vec::with_capacity(len.min(MAX_PREALLOCATED_ITEMS));
                 for _ in 0..len {
                     items.push(self.value(depth + 1)?);
                 }

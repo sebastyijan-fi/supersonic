@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use supersonic_core::manifest::{Credit, Manifest, ReleaseKind, Track};
+use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
 use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
 use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome};
@@ -226,7 +226,10 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         kind,
         title,
         release_at: Timestamp(args.release_at.unwrap_or(node.now().0)),
-        artwork: Blake3Hash::of(&artwork_bytes),
+        artwork: Artwork {
+            blake3_root: Blake3Hash::of(&artwork_bytes),
+            size: artwork_bytes.len() as u64,
+        },
         credits,
         tracks,
         supersedes: None,

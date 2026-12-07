@@ -228,7 +228,11 @@ impl<T: BlobTransport> Node<T> {
 
         // 3. Artwork may travel before the release date.
         session
-            .blob(manifest.manifest().artwork, "the artwork", false)
+            .blob(
+                manifest.manifest().artwork.blake3_root,
+                "the artwork",
+                false,
+            )
             .await?;
 
         // 4. Audio, only once the release date has passed. Before it no

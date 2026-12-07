@@ -7,7 +7,9 @@
 use proptest::prelude::*;
 
 use crate::keys::SecretKey;
-use crate::manifest::{Credit, Manifest, ReleaseKind, Rendition, Track};
+use crate::manifest::{
+    Artwork, Credit, Manifest, ReleaseKind, Rendition, Track, MAX_DURATION_MS, MAX_RENDITION_BYTES,
+};
 use crate::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
 
 /// A fixed TEST-ONLY key from a public seed (`[n; 32]`). Not a secret.
@@ -45,7 +47,10 @@ pub(crate) fn sample_manifest(key: &SecretKey, version: u64) -> Manifest {
         kind: ReleaseKind::Single,
         title: "Sample".into(),
         release_at: SAMPLE_RELEASE_AT,
-        artwork: Blake3Hash::from_bytes([0xaa; 32]),
+        artwork: Artwork {
+            blake3_root: Blake3Hash::from_bytes([0xaa; 32]),
+            size: 123_456,
+        },
         credits: vec![Credit {
             name: "Someone".into(),
             role: "producer".into(),
@@ -65,11 +70,11 @@ fn arb_track(index: usize) -> impl Strategy<Value = Track> {
     (
         any::<[u8; 15]>(),
         arb_text(),
-        1u64..=u64::MAX,
+        1u64..=MAX_DURATION_MS,
         -6000i32..=6000,
         proptest::collection::btree_map(
             1u32..=u32::MAX,
-            (any::<[u8; 32]>(), 1u64..=u64::MAX),
+            (any::<[u8; 32]>(), 1u64..=MAX_RENDITION_BYTES),
             1..=3,
         ),
     )
@@ -110,7 +115,7 @@ pub(crate) fn arb_manifest() -> impl Strategy<Value = ([u8; 32], Manifest)> {
         ],
         arb_text(),
         any::<u64>(),
-        any::<[u8; 32]>(),
+        (any::<[u8; 32]>(), 1u64..=crate::manifest::MAX_ARTWORK_BYTES),
         proptest::collection::vec((arb_text(), arb_text()), 0..4),
         tracks,
         any::<[u8; 32]>(),
@@ -135,7 +140,10 @@ pub(crate) fn arb_manifest() -> impl Strategy<Value = ([u8; 32], Manifest)> {
                     kind,
                     title,
                     release_at: Timestamp(release_at),
-                    artwork: Blake3Hash::from_bytes(artwork),
+                    artwork: Artwork {
+                        blake3_root: Blake3Hash::from_bytes(artwork.0),
+                        size: artwork.1,
+                    },
                     credits: credits
                         .into_iter()
                         .map(|(name, role)| Credit { name, role })

@@ -1,0 +1,13 @@
+[package]
+name = "supersonic-server"
+description = "Backend API: accounts, release index, play ledger, settlement."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+supersonic-core.workspace = true

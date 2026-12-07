@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/net",
+    "crates/node",
+    "crates/sim",
+    "crates/ingest",
+    "crates/server",
+    "crates/ffi",
+    "apps/cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+# No `license` field yet: licensing is an open question (brief section 7.5).
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Internal crates. External dependencies get pinned here (exact versions) as
+# each milestone introduces them.
+[workspace.dependencies]
+supersonic-core = { path = "crates/core" }
+supersonic-net = { path = "crates/net" }
+supersonic-node = { path = "crates/node" }
+supersonic-sim = { path = "crates/sim" }
+supersonic-ingest = { path = "crates/ingest" }
+supersonic-server = { path = "crates/server" }

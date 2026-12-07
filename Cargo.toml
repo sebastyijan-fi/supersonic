@@ -16,7 +16,7 @@ version = "0.0.0"
 edition = "2021"
 rust-version = "1.90"
 publish = false
-# No `license` field yet: licensing is an open question (brief section 7.5).
+# The license differs per crate (ADR 0008), so it is set in each Cargo.toml.
 
 [workspace.lints.rust]
 unsafe_code = "deny"

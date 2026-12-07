@@ -22,7 +22,7 @@
 //!   the peer has checked for revocations within the grace period
 //!   (ADR 0006). Nothing is served before the release date.
 
-use crate::chunk::{self, ChunkError, ChunkProof};
+use crate::chunk::{self, ChunkError};
 use crate::manifest::SignedManifest;
 use crate::release::{Rank, ReleaseRecord};
 use crate::types::{Blake3Hash, ReleaseKey, Timestamp};
@@ -221,19 +221,19 @@ impl LocalCopy {
         self.blobs.get(track).map(Blob::chunk_count)
     }
 
-    /// Verifies a chunk against the manifest's root and, only if it is
-    /// genuine, records it as verified. A rejected chunk changes nothing.
+    /// Verifies an encoded chunk (see [`chunk::encode_chunk`]) against the
+    /// manifest's root and, only if it is genuine, records it as verified
+    /// and returns its bytes. A rejected chunk changes nothing.
     pub fn accept_chunk(
         &mut self,
         track: usize,
         index: u64,
-        data: &[u8],
-        proof: &ChunkProof,
-    ) -> Result<(), CopyError> {
+        encoded: &[u8],
+    ) -> Result<Vec<u8>, CopyError> {
         let blob = self.blobs.get_mut(track).ok_or(CopyError::NoSuchTrack)?;
-        chunk::verify_chunk(&blob.root, blob.size, index, data, proof)?;
+        let data = chunk::verify_chunk(&blob.root, blob.size, index, encoded)?;
         blob.mark(index)?;
-        Ok(())
+        Ok(data)
     }
 
     /// Records a chunk as verified without checking it here.
@@ -344,7 +344,7 @@ impl LocalCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::{blob_root, prove_chunk, CHUNK_SIZE};
+    use crate::chunk::{blob_root, encode_chunk, CHUNK_SIZE};
     use crate::keys::SecretKey;
     use crate::revocation::Revocation;
     use crate::testutil::{sample_manifest, secret, signed_sample, SAMPLE_RELEASE_AT};
@@ -685,16 +685,19 @@ mod tests {
         let (bad_track, bad_index) = (1, 2);
         for (track, data) in blobs.iter().enumerate() {
             for index in 0..copy.chunk_count(track).unwrap() {
-                let proof = prove_chunk(data, index).unwrap();
-                let mut chunk = chunk_of(data, index).to_vec();
+                let mut encoded = encode_chunk(data, index).unwrap();
                 if (track, index) == (bad_track, bad_index) {
-                    chunk[7] ^= 0x10;
+                    let last = encoded.len() - 1;
+                    encoded[last] ^= 0x10;
                     assert_eq!(
-                        copy.accept_chunk(track, index, &chunk, &proof),
+                        copy.accept_chunk(track, index, &encoded),
                         Err(CopyError::Chunk(ChunkError::HashMismatch))
                     );
                 } else {
-                    assert_eq!(copy.accept_chunk(track, index, &chunk, &proof), Ok(()));
+                    assert_eq!(
+                        copy.accept_chunk(track, index, &encoded).as_deref(),
+                        Ok(chunk_of(data, index))
+                    );
                 }
             }
         }
@@ -707,20 +710,12 @@ mod tests {
         assert!(copy.may_play_chunk(bad_track, 0, &now));
 
         // A chunk from the wrong track is rejected too.
-        let proof = prove_chunk(&blobs[0], 2).unwrap();
-        assert!(copy
-            .accept_chunk(bad_track, bad_index, chunk_of(&blobs[0], 2), &proof)
-            .is_err());
+        let wrong = encode_chunk(&blobs[0], 2).unwrap();
+        assert!(copy.accept_chunk(bad_track, bad_index, &wrong).is_err());
 
         // The genuine chunk completes the copy.
-        let proof = prove_chunk(&blobs[bad_track], bad_index).unwrap();
-        copy.accept_chunk(
-            bad_track,
-            bad_index,
-            chunk_of(&blobs[bad_track], bad_index),
-            &proof,
-        )
-        .unwrap();
+        let genuine = encode_chunk(&blobs[bad_track], bad_index).unwrap();
+        copy.accept_chunk(bad_track, bad_index, &genuine).unwrap();
         assert_eq!(copy.state(&now), CopyState::Playable);
     }
 

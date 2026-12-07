@@ -43,8 +43,9 @@ the newer becomes published and the older superseded.
 
 A blob (one rendition of one track) is verified in chunks of 16 KiB; the last
 chunk may be shorter. Each chunk is a complete subtree of the blob's BLAKE3
-hash tree, so it can be verified against `blake3_root` using the hashes of
-the sibling subtrees on its path. `blake3_root` is the ordinary BLAKE3 hash
+hash tree, so it can be verified against `blake3_root` using the hashes on
+its path. This is BLAKE3 verified streaming (bao) with 16 KiB chunk groups;
+a chunk travels as the bao encoding of its chunk group. `blake3_root` is the ordinary BLAKE3 hash
 of the whole file. The blob's `size` is taken from the signed manifest, never
 from the sender.
 

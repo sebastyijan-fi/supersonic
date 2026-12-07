@@ -36,6 +36,7 @@ supersonic-ingest = { path = "crates/ingest" }
 supersonic-server = { path = "crates/server" }
 
 # External dependencies, exact versions.
+bao-tree = { version = "=0.17.0", default-features = false }
 blake3 = "=1.8.9"
 ed25519-dalek = "=3.0.0"
 thiserror = "=2.0.21"

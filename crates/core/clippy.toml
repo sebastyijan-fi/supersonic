@@ -1,0 +1,5 @@
+# core never reads the clock: time is always an input (ADR 0004).
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "core takes `now` as an input (ADR 0004)" },
+    { path = "std::time::Instant::now", reason = "core takes `now` as an input (ADR 0004)" },
+]

@@ -33,17 +33,16 @@ played nor served.
 
 ## Sections
 
-Each section becomes its own file when the milestone that implements it
-lands. Until then the build brief is the working draft.
-
-| Section | File | Lands in |
+| Section | File | Status |
 |---|---|---|
-| Release manifest, signing, revocation | `manifest.md` | M1 |
-| Content states (release, local copy) | `states.md` | M1 |
+| Encoding, signing, release manifest, revocation | [`manifest.md`](manifest.md) | M1, implemented |
+| Content states (release, local copy), chunk verification | [`states.md`](states.md) | M1, implemented |
 | Transfer and verified streaming | `transfer.md` | M2 |
 | Taste-topology mesh and fetch order | `mesh.md` | M3–M4 |
 | Gossip: new versions and revocations | `gossip.md` | M4 |
 | Plays and settlement | `settlement.md` | M5 |
+
+Sections not yet written follow the build brief until their milestone lands.
 
 ## Conventions
 

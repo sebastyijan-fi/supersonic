@@ -7,3 +7,9 @@ accepted; a later ADR supersedes an earlier one.
 | # | Title | Status |
 |---|---|---|
 | [0001](0001-crate-naming-and-toolchain.md) | Crate naming and pinned toolchain | accepted |
+| [0002](0002-canonical-cbor.md) | Canonical CBOR with our own small codec | accepted |
+| [0003](0003-signing-and-domain-tags.md) | Ed25519 strict verification and domain tags | accepted |
+| [0004](0004-time-is-an-input.md) | Time is an input to core | accepted |
+| [0005](0005-release-identity-versions-revocation.md) | Release identity, version ordering and revocation scope | proposed |
+| [0006](0006-revocation-grace-period.md) | Revocation grace period: 24 hours | accepted |
+| [0007](0007-chunk-verification.md) | 16 KiB verification chunks on the BLAKE3 tree | accepted |

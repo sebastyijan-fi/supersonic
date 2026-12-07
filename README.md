@@ -41,5 +41,5 @@ cargo run -p supersonic-cli
 
 ## Status
 
-Milestone M0 (scaffold). See `docs/spec` for the protocol and
+Milestone M1 (core: manifests, signing, state machines). See `docs/spec` for the protocol and
 `docs/decisions` for the reasoning behind non-obvious choices.

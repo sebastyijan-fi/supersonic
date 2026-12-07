@@ -53,12 +53,15 @@ while the service built on it stays open (ADR 0008).
 |---|---|
 | `crates/core`, `crates/net`, `crates/node`, `crates/ffi` | MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) |
 | `crates/server`, `crates/sim`, `crates/ingest`, `apps/*` | AGPL-3.0-only ([LICENSE-AGPL](LICENSE-AGPL)) |
-| `docs/spec` | CC BY 4.0 ([docs/spec/LICENSE](docs/spec/LICENSE)) |
+| `docs/` (specification and decision records) | CC BY 4.0 ([docs/LICENSE](docs/LICENSE)) |
 
 The protocol libraries are permissive: embed them in any client or node. The
 backend, the simulator, the ingest tool and the apps are copyleft: if you run
 a modified version as a network service, you must offer its source to its
-users. The specification may be shared and adapted with attribution.
+users. The documentation may be shared and adapted with attribution.
+
+Contributions are welcome under the Developer Certificate of Origin: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 Permissively licensed crates never depend on AGPL crates.
 

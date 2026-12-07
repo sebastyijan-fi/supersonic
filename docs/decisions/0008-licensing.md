@@ -15,12 +15,15 @@ implement and embed it; the service built on top should not be taken closed.
 |---|---|
 | `crates/core`, `crates/net`, `crates/node`, `crates/ffi` | MIT OR Apache-2.0 |
 | `crates/server`, `crates/sim`, `crates/ingest`, `apps/*` | AGPL-3.0-only |
-| `docs/spec` | CC BY 4.0 |
+| `docs/` (the spec and the ADRs) | CC BY 4.0 |
 
 - Each crate states its license in its own `Cargo.toml`. `publish = false`
   stays for now.
 - The texts are in `LICENSE-MIT`, `LICENSE-APACHE`, `LICENSE-AGPL` and
-  `docs/spec/LICENSE`.
+  `docs/LICENSE`.
+- Contributions are accepted under the Developer Certificate of Origin
+  (DCO 1.1): every commit carries a `Signed-off-by` line, and CI enforces it.
+  See `CONTRIBUTING.md`. There is no CLA.
 - A permissively licensed crate must never depend on an AGPL crate. The
   reverse is fine.
 
@@ -30,6 +33,8 @@ implement and embed it; the service built on top should not be taken closed.
   the whole service.
 - **Everything AGPL** — would keep third parties from embedding the protocol
   in their own clients and nodes.
+- **A CLA instead of the DCO** — keeps the right to relicense, at the cost of
+  a hurdle for contributors and a central rights holder.
 
 ## Consequences
 
@@ -38,6 +43,10 @@ implement and embed it; the service built on top should not be taken closed.
 - The mobile and desktop apps are AGPL. App store distribution of AGPL code
   by the copyright holders is fine; third parties redistributing through app
   stores may run into store terms.
-- Not yet decided: contribution terms (DCO or CLA). Relicensing later needs
-  either a CLA or every contributor's consent.
-- Everything else under `docs/` (ADRs) is not covered by the table.
+- With the DCO and no CLA, contributors keep their copyright. **Relicensing
+  the AGPL parts, including offering them under a commercial license, would
+  need the consent of every contributor to those parts.** That is accepted:
+  it fits a project meant to have no middlemen. Switching to a CLA later
+  only covers contributions made after the switch.
+- Commits made before the DCO was adopted (2026-12-07) are all by the
+  founder.

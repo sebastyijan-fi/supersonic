@@ -36,6 +36,10 @@ version, and what exactly a revocation revokes.
   anyone, the artist's origin included. Manifests may spread early.
 - A copy is one bitrate across the whole release. Artwork joins the copy in
   M2.
+- Artwork is not audio: it may travel with the manifest before `release_at`,
+  so clients can show the cover of an upcoming release. A separate artwork
+  reveal date, for artists who keep the cover secret, is a possible later
+  manifest field.
 - A revocation names a release, covers every version, and is permanent. No
   manifest for that release is accepted afterwards.
 - Well-formedness limits (sizes, counts, text lengths) are in

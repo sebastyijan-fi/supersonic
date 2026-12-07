@@ -4,8 +4,9 @@ Thanks for wanting to help. A few rules keep the project healthy.
 
 ## Sign your commits (DCO)
 
-Every commit must carry a `Signed-off-by` line with your real name and an
-email address you can be reached at:
+Every commit must carry a `Signed-off-by` line with a name you are known by
+(a legal name or an established pseudonym) and an email address you can be
+reached at:
 
 ```
 Signed-off-by: Jane Example <jane@example.org>

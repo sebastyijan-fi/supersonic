@@ -100,8 +100,8 @@ audio chunk if and only if:
 The copy does not have to be complete.
 
 **No audio chunk is served before `release_at`, by anyone, the artist's
-origin included.** Signed manifests may be passed on before the release date,
-so that clients can show an upcoming release. Seeding audio ahead of release
+origin included.** Signed manifests and the artwork they name may be passed
+on before the release date, so that clients can show an upcoming release. Seeding audio ahead of release
 needs encryption and is not part of protocol version 0 (ADR 0009).
 
 A peer that has been unreachable for longer than the grace period keeps

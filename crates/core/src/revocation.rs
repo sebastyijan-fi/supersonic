@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 
 use crate::cbor::{CborError, Value};
-use crate::keys::{self, Domain, SecretKey};
+use crate::domain::Domain;
+use crate::keys::{self, SecretKey};
 use crate::schema::{Fields, SchemaError};
 use crate::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp};
 use crate::PROTOCOL_VERSION;

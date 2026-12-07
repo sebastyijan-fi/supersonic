@@ -15,6 +15,8 @@ verification also accepts some malleable signatures and small-order keys.
 - The signed bytes are `tag || 0x00 || body`. `body` is the canonical CBOR of
   the message without its signature field. Tags: `supersonic/manifest/v0` and
   `supersonic/revocation/v0`.
+- The tags are defined once, in `crates/core/src/domain.rs`, and nowhere
+  else.
 - Tags contain no zero byte, so the terminator makes the set of tags
   prefix-free: no input in one domain can equal an input in another, now or
   when tags are added.
@@ -38,6 +40,11 @@ verification also accepts some malleable signatures and small-order keys.
 
 ## Consequences
 
+- **The tags are frozen once real releases are signed.** They contain the
+  working name "supersonic"; every signature covers its tag, so changing a
+  tag afterwards invalidates every existing signature. If the product is
+  renamed, decide before launch whether the tags follow. Until then a rename
+  is a one-file change.
 - Every future signed message (play events in M5) needs its own tag.
 - Signing is deterministic, so the same manifest and key always give the same
   bytes and the same hash.

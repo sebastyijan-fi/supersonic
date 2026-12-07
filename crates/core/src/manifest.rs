@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 
 use crate::cbor::{CborError, Value};
-use crate::keys::{self, Domain, SecretKey};
+use crate::domain::Domain;
+use crate::keys::{self, SecretKey};
 use crate::schema::{Fields, SchemaError};
 use crate::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp, TrackId};
 use crate::PROTOCOL_VERSION;
@@ -533,6 +534,11 @@ impl SignedManifest {
     /// The release version.
     pub fn version(&self) -> u64 {
         self.manifest.version
+    }
+
+    /// The release date.
+    pub fn release_at(&self) -> Timestamp {
+        self.manifest.release_at
     }
 }
 

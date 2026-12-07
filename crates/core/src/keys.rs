@@ -1,6 +1,7 @@
 //! Ed25519 signing with domain separation.
 //!
-//! Every signature covers `tag || 0x00 || body`, where `tag` names the kind
+//! Every signature covers `tag || 0x00 || body`, where `tag` (defined in
+//! [`crate::domain`]) names the kind
 //! of message and the protocol version, and `body` is the canonical CBOR
 //! encoding of the message without its signature field. Tags never contain a
 //! zero byte, so no signing input for one domain can equal a signing input
@@ -12,36 +13,8 @@ use std::fmt;
 
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 
+use crate::domain::Domain;
 use crate::types::{PublicKey, Signature};
-
-/// The kind of message a signature is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Domain {
-    /// A release manifest.
-    Manifest,
-    /// A revocation.
-    Revocation,
-}
-
-impl Domain {
-    /// The domain tag. Never contains a zero byte.
-    pub const fn tag(self) -> &'static str {
-        match self {
-            Domain::Manifest => "supersonic/manifest/v0",
-            Domain::Revocation => "supersonic/revocation/v0",
-        }
-    }
-
-    /// The exact bytes that are signed for `body` in this domain.
-    pub fn signing_input(self, body: &[u8]) -> Vec<u8> {
-        let tag = self.tag().as_bytes();
-        let mut input = Vec::with_capacity(tag.len() + 1 + body.len());
-        input.extend_from_slice(tag);
-        input.push(0);
-        input.extend_from_slice(body);
-        input
-    }
-}
 
 /// The signature did not verify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -94,16 +67,6 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tags_are_distinct_and_have_no_zero_byte() {
-        let tags = [Domain::Manifest.tag(), Domain::Revocation.tag()];
-        assert_ne!(tags[0], tags[1]);
-        for tag in tags {
-            assert!(!tag.as_bytes().contains(&0));
-            assert!(tag.ends_with(&format!("/v{}", crate::PROTOCOL_VERSION)));
-        }
-    }
 
     #[test]
     fn signature_is_bound_to_key_domain_and_body() {

@@ -12,3 +12,11 @@ workspace = true
 
 [dependencies]
 supersonic-core.workspace = true
+iroh.workspace = true
+iroh-blobs.workspace = true
+n0-future.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

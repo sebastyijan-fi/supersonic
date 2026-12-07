@@ -41,3 +41,8 @@ blake3 = "=1.8.9"
 ed25519-dalek = "=3.0.0"
 thiserror = "=2.0.21"
 proptest = "=1.12.0"
+iroh = "=1.6.0"
+iroh-blobs = "=0.105.0"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal", "fs", "sync", "time"] }
+n0-future = "=0.3.2"
+tempfile = "=3.27.0"

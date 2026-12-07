@@ -35,7 +35,7 @@ root and grouping as `core` (ADR 0007).
 - Reachability defaults to `Direct`: no relay, no address lookup, no contact
   with any third party. `PublicRelays` (n0's public relays and discovery) is
   opt-in. Which relays production uses is an open architecture question.
-- Both crates are pinned to exact versions.
+- The exact versions of both crates are fixed by `Cargo.lock`.
 
 If iroh-blobs is not production-ready by launch we replace `IrohBlobs` with
 our own request/response over plain iroh streams, using the same bao-tree

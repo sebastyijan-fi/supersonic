@@ -19,8 +19,12 @@ be reproducible.
   reads the same file.
 - Workspace lints: `unsafe_code = "deny"`, `missing_docs = "warn"`, clippy
   `all`. CI turns every warning into an error.
-- External dependencies are declared once in `[workspace.dependencies]` with
-  exact versions, and `Cargo.lock` is committed.
+- External dependencies are declared once in `[workspace.dependencies]`, and
+  `Cargo.lock` is committed and enforced in CI with `--locked`. (Revised
+  after the M2 review: requirements are ordinary caret versions, not `=`
+  pins. Exact pins in library crates force every dependent onto one patch
+  release and block security updates; the lock file is where exact versions
+  belong.)
 - No `license` field and `publish = false` until licensing is decided.
 
 ## Alternatives

@@ -35,17 +35,18 @@ supersonic-sim = { path = "crates/sim" }
 supersonic-ingest = { path = "crates/ingest" }
 supersonic-server = { path = "crates/server" }
 
-# External dependencies, exact versions.
-bao-tree = { version = "=0.17.0", default-features = false }
-blake3 = "=1.8.9"
-ed25519-dalek = "=3.0.0"
-thiserror = "=2.0.21"
-proptest = "=1.12.0"
-iroh = "=1.6.0"
-iroh-blobs = "=0.105.0"
-tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal", "fs", "sync", "time"] }
-n0-future = "=0.3.2"
-getrandom = "=0.3.4"
-clap = { version = "=4.6.10", features = ["derive"] }
-anyhow = "=1.0.105"
-tempfile = "=3.27.0"
+# External dependencies. Minimum versions here; the exact versions built and
+# tested are the ones in Cargo.lock, which CI enforces with --locked.
+bao-tree = { version = "0.17.0", default-features = false }
+blake3 = "1.8.9"
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+thiserror = "2.0.21"
+proptest = "1.12.0"
+iroh = "1.6.0"
+iroh-blobs = "0.105.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "fs", "sync", "time"] }
+n0-future = "0.3.2"
+getrandom = "0.3.4"
+clap = { version = "4.6.10", features = ["derive"] }
+anyhow = "1.0.105"
+tempfile = "3.27.0"

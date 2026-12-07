@@ -20,23 +20,24 @@ draft -> scheduled -> published -> superseded
 ```
 
 The state belongs to one signed manifest (one version) of a release.
+"Outranks" and "live" are defined under "Versions" in `manifest.md`.
 
-| State | Meaning |
+| State | Condition (first match wins) |
 |---|---|
 | draft | Not yet signed. Exists only on the artist's side. |
-| scheduled | Signed, and `now < release_at`. May be held, MUST NOT be played. |
-| published | Signed, current, and `now >= release_at`. |
-| superseded | A manifest that outranks it is known (see "Versions" in `manifest.md`). |
 | revoked | A valid revocation of the release is known. |
+| superseded | A known manifest outranks it and that manifest's `release_at` has passed. |
+| scheduled | `now < release_at`. May be held and served, MUST NOT be played. |
+| published | Otherwise: it is the live manifest. |
 
 Allowed transitions: draft to scheduled or published (a draft signed after
 its release date is published at once); scheduled to published, superseded or
 revoked; published to superseded or revoked; superseded to revoked. Revoked
 is final.
 
-A newer manifest takes effect as soon as it is known, even if its own
-`release_at` is in the future: the older version becomes superseded
-immediately.
+A newer version with a future `release_at` is scheduled while the older
+version stays published. At the newer version's `release_at` the two switch:
+the newer becomes published and the older superseded.
 
 ## 2. Verification chunks
 
@@ -53,7 +54,7 @@ stored as verified, or served.
 ## 3. Local copy
 
 ```
-unverified -> verified -> playable (servable or not) -> expired | revoked
+unverified -> verified -> playable -> expired | revoked
 ```
 
 A local copy is one peer's copy of one signed manifest at one bitrate: one
@@ -62,31 +63,49 @@ blob per track.
 | State | Condition (first match wins) |
 |---|---|
 | revoked | A valid revocation of the release is known. |
-| expired | The copy's manifest is not the current manifest of the release. |
+| expired | The copy's manifest is superseded, or the peer does not hold that manifest. |
 | unverified | Not every chunk of every track has been verified. |
 | verified | `now < release_at`. |
 | playable | Otherwise. |
 
-So a copy is playable only if its manifest is valid and current, every chunk
-is verified, the release date has passed, and the release is not revoked.
-
-A playable copy is additionally **servable** only if the peer's last
-successful revocation check is at most the grace period ago (default 24
-hours, configurable; ADR 0006). A peer that has been unreachable for longer
-keeps playing its copies but MUST NOT serve them until it has checked again.
-A peer that has never checked does not serve.
-
-Expired and revoked copies MUST NOT be played or served. A revoked copy MUST
-be deleted.
+So a copy is playable only if its manifest is valid and live, every chunk is
+verified, and the release is not revoked.
 
 Allowed transitions: unverified to verified or playable; verified to
-playable; playable between servable and not servable in either direction;
-any of those to expired; anything to revoked. Revoked is final, and an
-expired copy never becomes playable again.
+playable; any of those to expired; anything to revoked. Revoked is final, and
+an expired copy never becomes playable again. A revoked copy MUST be deleted.
 
 ### Playing while downloading
 
 Playback may start before a copy is complete. A single chunk may be played
-if and only if that chunk is verified, the copy's manifest is current,
-`now >= release_at`, and the release is not revoked. An incomplete copy is
-never served.
+if and only if:
+
+- the chunk is verified;
+- the copy's manifest is live (its `release_at` has passed and it is not
+  superseded);
+- the release is not revoked.
+
+### Serving
+
+The unit of serving is the verified chunk, not the copy. A peer may serve a
+chunk if and only if:
+
+- the chunk is verified;
+- the copy's manifest is valid, held by the peer, and not superseded;
+- the release is not revoked;
+- the peer's last successful revocation check is at most the grace period
+  ago (default 24 hours, configurable; ADR 0006).
+
+The copy does not have to be complete, and the release date does not have to
+have passed: peers may hold a release before its date, so a scheduled release
+or a scheduled new version can be seeded ahead of time.
+
+A peer that has been unreachable for longer than the grace period keeps
+playing its copies but MUST NOT serve any chunk until it has checked again. A
+peer that has never checked does not serve.
+
+### Upgrading to a new version
+
+When a peer starts a copy of a new version, every blob that is identical in
+the old copy (same `blake3_root` and `size`) carries over with the chunks
+already verified. Unchanged tracks are not fetched again.

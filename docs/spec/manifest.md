@@ -110,13 +110,28 @@ served.
 
 ### Versions
 
-For one release, a manifest with a higher `version` replaces one with a lower
-`version`; a lower version never replaces a higher one, in whatever order
-they arrive. A peer does not need the intermediate versions.
+Manifests of one release are ordered by **rank**: a higher `version` ranks
+higher. If two different valid manifests carry the same `version` (the artist
+signed twice), the one whose hash is smaller as a big-endian number ranks
+higher.
 
-If two different valid manifests carry the same `version` (the artist signed
-twice), the one whose hash is smaller as a big-endian number wins. This makes
-all peers converge on the same manifest.
+**The live manifest of a release at time `now` is the highest-ranking known
+manifest with `release_at <= now`.** It follows that:
+
+- a lower version never replaces a higher one that is on air, in whatever
+  order they arrive;
+- a new version with a future `release_at` does not take the release off
+  air: the version on air stays live until the new version's `release_at`,
+  then the new one takes over;
+- peers that know the same manifests agree on the live one.
+
+A peer keeps every manifest that is live or may yet become live. It MAY
+discard a manifest once a higher-ranking manifest with the same or an earlier
+`release_at` is known, and any manifest ranking below the live one.
+
+Two different manifests with the same `version` are an anomaly. A peer that
+sees both SHOULD report it (a tooling bug or a compromised key); the rank
+rule still applies.
 
 `supersedes` links versions into a chain for auditing. Peers do not require
 the referenced manifest to be present.

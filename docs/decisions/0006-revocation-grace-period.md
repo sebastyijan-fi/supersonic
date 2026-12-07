@@ -14,8 +14,8 @@ served.
 
 - Default grace period: **24 hours** (`DEFAULT_REVOCATION_GRACE_SECS`),
   passed in by the caller so nodes and the simulator can configure it.
-- The peer records the time of its last successful revocation check. A copy
-  is servable while `now - last_check <= grace`.
+- The peer records the time of its last successful revocation check. Chunks
+  may be served while `now - last_check <= grace`.
 - A peer that has never checked does not serve.
 - Playback is unaffected by the grace period.
 

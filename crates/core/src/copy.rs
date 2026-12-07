@@ -1,7 +1,7 @@
 //! The state machine of a peer's local copy of a release.
 //!
 //! ```text
-//! unverified -> verified -> playable (servable or not) -> expired | revoked
+//! unverified -> verified -> playable -> expired | revoked
 //! ```
 //!
 //! A [`LocalCopy`] is one peer's copy of one signed manifest at one bitrate:
@@ -9,14 +9,21 @@
 //! [`CopyState`] is never stored: it is derived from the copy, the peer's
 //! [`ReleaseRecord`] for the release and a `now` supplied by the caller.
 //!
-//! Fail-closed: a copy is playable only while its manifest is the current
-//! one, every chunk is verified, the release date has passed and the release
-//! is not revoked. It is served to others only if, in addition, the peer has
-//! checked for revocations recently enough (ADR 0006).
+//! Fail-closed, in two separate questions:
+//!
+//! - **Playing.** A copy is playable only while its manifest is the live
+//!   one, every chunk is verified and the release is not revoked. While a
+//!   copy is still downloading, individual verified chunks may be played
+//!   under the same conditions ([`LocalCopy::may_play_chunk`]).
+//! - **Serving.** The unit of serving is the verified chunk
+//!   ([`LocalCopy::may_serve_chunk`]). A peer may serve any verified chunk,
+//!   of a complete or incomplete copy, as long as the manifest is valid and
+//!   not superseded, the release is not revoked, and the peer has checked
+//!   for revocations within the grace period (ADR 0006).
 
 use crate::chunk::{self, ChunkError, ChunkProof};
 use crate::manifest::SignedManifest;
-use crate::release::ReleaseRecord;
+use crate::release::{Rank, ReleaseRecord};
 use crate::types::{Blake3Hash, ReleaseKey, Timestamp};
 
 /// Default revocation grace period: 24 hours. See ADR 0006.
@@ -27,15 +34,13 @@ pub const DEFAULT_REVOCATION_GRACE_SECS: u64 = 24 * 60 * 60;
 pub enum CopyState {
     /// Not every chunk has been verified yet.
     Unverified,
-    /// Every chunk is verified, but the release date has not passed.
+    /// Every chunk is verified, but the manifest's release date has not
+    /// passed. Held, not played.
     Verified,
-    /// May be played. `servable` says whether it may also be served to other
-    /// peers: only while the revocation check is fresh.
-    Playable {
-        /// Whether the copy may be served to other peers.
-        servable: bool,
-    },
-    /// The copy's manifest is no longer the current one for the release.
+    /// Complete, and its manifest is the one on air. May be played.
+    Playable,
+    /// The copy's manifest has been replaced by a higher-ranking one that is
+    /// now on air, or the peer's record does not hold the manifest at all.
     Expired,
     /// The release was revoked. The copy must be dropped.
     Revoked,
@@ -44,12 +49,7 @@ pub enum CopyState {
 impl CopyState {
     /// Whether the copy may be played.
     pub fn is_playable(self) -> bool {
-        matches!(self, CopyState::Playable { .. })
-    }
-
-    /// Whether the copy may be served to other peers.
-    pub fn is_servable(self) -> bool {
-        matches!(self, CopyState::Playable { servable: true })
+        self == CopyState::Playable
     }
 
     /// Whether the state machine allows moving from `self` to `next`.
@@ -59,12 +59,10 @@ impl CopyState {
         self == next
             || matches!(
                 (self, next),
-                (Unverified, Verified | Playable { .. })
-                    | (Verified, Playable { .. })
-                    // Servability comes and goes with network reachability.
-                    | (Playable { .. }, Playable { .. })
-                    | (Unverified | Verified | Playable { .. }, Expired)
-                    | (Unverified | Verified | Playable { .. } | Expired, Revoked)
+                (Unverified, Verified | Playable)
+                    | (Verified, Playable)
+                    | (Unverified | Verified | Playable, Expired)
+                    | (Unverified | Verified | Playable | Expired, Revoked)
             )
     }
 }
@@ -79,8 +77,17 @@ pub struct CopyContext<'a> {
     /// When this peer last successfully checked the network for
     /// revocations, if ever.
     pub last_revocation_check: Option<Timestamp>,
-    /// How long after `last_revocation_check` copies stay servable.
+    /// How long after `last_revocation_check` chunks may still be served.
     pub revocation_grace_secs: u64,
+}
+
+impl CopyContext<'_> {
+    /// Whether the last revocation check is recent enough to serve. A peer
+    /// that has never checked does not serve.
+    pub fn revocation_check_is_fresh(&self) -> bool {
+        self.last_revocation_check
+            .is_some_and(|checked| self.now.saturating_since(checked) <= self.revocation_grace_secs)
+    }
 }
 
 /// Why a copy could not be created or a chunk not recorded.
@@ -151,6 +158,7 @@ impl Blob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCopy {
     key: ReleaseKey,
+    version: u64,
     manifest_hash: Blake3Hash,
     release_at: Timestamp,
     bitrate: u32,
@@ -184,6 +192,7 @@ impl LocalCopy {
             .collect::<Result<_, CopyError>>()?;
         Ok(Self {
             key: manifest.key(),
+            version: manifest.version(),
             manifest_hash: manifest.hash(),
             release_at: manifest.manifest().release_at,
             bitrate,
@@ -252,46 +261,81 @@ impl LocalCopy {
             .all(|blob| blob.progress == Progress::Complete)
     }
 
-    fn is_current(&self, record: &ReleaseRecord) -> bool {
+    /// Carries verified progress over from another copy of the same
+    /// release, typically the copy of the previous version when upgrading.
+    /// Every blob that is byte-identical in both (same root and size) keeps
+    /// the chunks already verified, so unchanged tracks are not fetched
+    /// again. Returns the number of blobs that carried anything over.
+    ///
+    /// Sound because a chunk verified against a root is verified for every
+    /// manifest that names that root.
+    pub fn carry_over_from(&mut self, other: &LocalCopy) -> usize {
+        let mut carried = 0;
+        for blob in &mut self.blobs {
+            let Some(source) = other
+                .blobs
+                .iter()
+                .find(|source| source.root == blob.root && source.size == blob.size)
+            else {
+                continue;
+            };
+            let before = blob.progress.clone();
+            for index in 0..source.chunk_count() {
+                if source.is_verified(index) {
+                    blob.mark(index).expect("same size, so same chunk count");
+                }
+            }
+            if blob.progress != before {
+                carried += 1;
+            }
+        }
+        carried
+    }
+
+    /// Whether the record vouches for this copy's manifest at `now`: it
+    /// holds the manifest and no higher-ranking manifest is on air.
+    fn is_backed(&self, record: &ReleaseRecord, now: Timestamp) -> bool {
         record.key() == self.key
-            && record
-                .current()
-                .is_some_and(|current| current.hash() == self.manifest_hash)
+            && record.holds(&self.manifest_hash)
+            && !record.is_superseded(Rank::new(self.version, self.manifest_hash), now)
     }
 
     /// The state of this copy.
-    ///
-    /// A copy whose manifest is not the record's current manifest is
-    /// `Expired`; that includes a record for another release or one that has
-    /// not seen the manifest at all.
     pub fn state(&self, ctx: &CopyContext<'_>) -> CopyState {
         if ctx.record.key() == self.key && ctx.record.is_revoked() {
-            return CopyState::Revoked;
+            CopyState::Revoked
+        } else if !self.is_backed(ctx.record, ctx.now) {
+            CopyState::Expired
+        } else if !self.is_complete() {
+            CopyState::Unverified
+        } else if ctx.now < self.release_at {
+            CopyState::Verified
+        } else {
+            CopyState::Playable
         }
-        if !self.is_current(ctx.record) {
-            return CopyState::Expired;
-        }
-        if !self.is_complete() {
-            return CopyState::Unverified;
-        }
-        if ctx.now < self.release_at {
-            return CopyState::Verified;
-        }
-        let servable = ctx
-            .last_revocation_check
-            .is_some_and(|checked| ctx.now.saturating_since(checked) <= ctx.revocation_grace_secs);
-        CopyState::Playable { servable }
     }
 
     /// Whether one chunk may be played right now, even though the copy as a
     /// whole may still be downloading. This is what lets playback start as
     /// soon as the first chunks are verified: the chunk must be verified,
-    /// the manifest current, the release date passed, and the release not
-    /// revoked.
+    /// the manifest on air (release date passed, not superseded), and the
+    /// release not revoked.
     pub fn may_play_chunk(&self, track: usize, index: u64, ctx: &CopyContext<'_>) -> bool {
         !ctx.record.is_revoked()
-            && self.is_current(ctx.record)
+            && self.is_backed(ctx.record, ctx.now)
             && ctx.now >= self.release_at
+            && self.is_chunk_verified(track, index)
+    }
+
+    /// Whether one chunk may be served to another peer right now. The copy
+    /// need not be complete, and the release date need not have passed
+    /// (peers may hold a release before its date). The chunk must be
+    /// verified, the manifest not superseded, the release not revoked, and
+    /// the revocation check fresh.
+    pub fn may_serve_chunk(&self, track: usize, index: u64, ctx: &CopyContext<'_>) -> bool {
+        !ctx.record.is_revoked()
+            && self.is_backed(ctx.record, ctx.now)
+            && ctx.revocation_check_is_fresh()
             && self.is_chunk_verified(track, index)
     }
 }
@@ -302,15 +346,16 @@ mod tests {
     use crate::chunk::{blob_root, prove_chunk, CHUNK_SIZE};
     use crate::keys::SecretKey;
     use crate::revocation::Revocation;
-    use crate::testutil::{sample_manifest, secret, SAMPLE_RELEASE_AT};
+    use crate::testutil::{sample_manifest, secret, signed_sample, SAMPLE_RELEASE_AT};
     use proptest::prelude::*;
 
-    const BEFORE: Timestamp = Timestamp(SAMPLE_RELEASE_AT.0 - 1);
+    const T: u64 = SAMPLE_RELEASE_AT.0;
+    const BEFORE: Timestamp = Timestamp(T - 1);
     const AFTER: Timestamp = SAMPLE_RELEASE_AT;
     const GRACE: u64 = DEFAULT_REVOCATION_GRACE_SECS;
 
     fn signed(key: &SecretKey, version: u64) -> SignedManifest {
-        sample_manifest(key, version).sign(key).unwrap()
+        signed_sample(key, version, SAMPLE_RELEASE_AT)
     }
 
     fn record_with(manifest: &SignedManifest) -> ReleaseRecord {
@@ -380,21 +425,42 @@ mod tests {
         );
         assert_eq!(
             copy.state(&ctx(&record, AFTER, Some(AFTER))),
-            CopyState::Playable { servable: true }
+            CopyState::Playable
         );
     }
 
     #[test]
-    fn never_playable_before_release_date() {
+    fn never_playable_before_release_date_but_may_be_seeded() {
         let key = secret(1);
         let manifest = signed(&key, 1);
         let record = record_with(&manifest);
         let mut copy = LocalCopy::new(&manifest, 128_000).unwrap();
         fill(&mut copy);
-        let state = copy.state(&ctx(&record, BEFORE, Some(BEFORE)));
-        assert_eq!(state, CopyState::Verified);
-        assert!(!state.is_playable() && !state.is_servable());
-        assert!(!copy.may_play_chunk(0, 0, &ctx(&record, BEFORE, Some(BEFORE))));
+        let now = ctx(&record, BEFORE, Some(BEFORE));
+        assert_eq!(copy.state(&now), CopyState::Verified);
+        assert!(!copy.state(&now).is_playable());
+        assert!(!copy.may_play_chunk(0, 0, &now));
+        // Peers may hold a release before its date, so it can be pre-seeded.
+        assert!(copy.may_serve_chunk(0, 0, &now));
+    }
+
+    #[test]
+    fn verified_chunks_of_an_incomplete_copy_are_served() {
+        let key = secret(1);
+        let manifest = signed(&key, 1);
+        let record = record_with(&manifest);
+        let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
+        copy.mark_chunk_verified(0, 1).unwrap();
+
+        let now = ctx(&record, AFTER, Some(AFTER));
+        assert_eq!(copy.state(&now), CopyState::Unverified);
+        assert!(copy.may_serve_chunk(0, 1, &now));
+        assert!(copy.may_play_chunk(0, 1, &now));
+        // Unverified, out-of-range and unknown-track chunks are not.
+        for (track, index) in [(0, 0), (1, 0), (0, 99), (9, 0)] {
+            assert!(!copy.may_serve_chunk(track, index, &now));
+            assert!(!copy.may_play_chunk(track, index, &now));
+        }
     }
 
     #[test]
@@ -406,30 +472,25 @@ mod tests {
         fill(&mut copy);
 
         let checked = AFTER;
-        let at = |offset: u64| Timestamp(checked.0 + offset);
-        assert_eq!(
-            copy.state(&ctx(&record, at(GRACE), Some(checked))),
-            CopyState::Playable { servable: true }
-        );
-        let stale = copy.state(&ctx(&record, at(GRACE + 1), Some(checked)));
-        assert_eq!(stale, CopyState::Playable { servable: false });
-        assert!(stale.is_playable() && !stale.is_servable());
+        let at = |offset: u64| Timestamp(T + offset);
+        let fresh = ctx(&record, at(GRACE), Some(checked));
+        assert_eq!(copy.state(&fresh), CopyState::Playable);
+        assert!(copy.may_serve_chunk(0, 0, &fresh));
+
+        let stale = ctx(&record, at(GRACE + 1), Some(checked));
+        assert_eq!(copy.state(&stale), CopyState::Playable);
+        assert!(copy.may_play_chunk(0, 0, &stale));
+        assert!(!copy.may_serve_chunk(0, 0, &stale));
 
         // Never checked at all: playable, not served.
-        assert_eq!(
-            copy.state(&ctx(&record, AFTER, None)),
-            CopyState::Playable { servable: false }
-        );
+        let never = ctx(&record, AFTER, None);
+        assert_eq!(copy.state(&never), CopyState::Playable);
+        assert!(!copy.may_serve_chunk(0, 0, &never));
+
         // Back online: served again.
-        assert_eq!(
-            copy.state(&ctx(&record, at(GRACE + 2), Some(at(GRACE + 2)))),
-            CopyState::Playable { servable: true }
-        );
+        assert!(copy.may_serve_chunk(0, 0, &ctx(&record, at(GRACE + 2), Some(at(GRACE + 2)))));
         // A check stamped in the future (clock moved back) counts as fresh.
-        assert_eq!(
-            copy.state(&ctx(&record, AFTER, Some(at(10)))),
-            CopyState::Playable { servable: true }
-        );
+        assert!(copy.may_serve_chunk(0, 0, &ctx(&record, AFTER, Some(at(10)))));
     }
 
     #[test]
@@ -440,49 +501,104 @@ mod tests {
         let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
         fill(&mut copy);
         assert!(copy.may_play_chunk(0, 0, &ctx(&record, AFTER, Some(AFTER))));
+        assert!(copy.may_serve_chunk(0, 0, &ctx(&record, AFTER, Some(AFTER))));
 
         revoke(&mut record, &key);
-        let state = copy.state(&ctx(&record, AFTER, Some(AFTER)));
-        assert_eq!(state, CopyState::Revoked);
-        assert!(!state.is_playable() && !state.is_servable());
-        assert!(!copy.may_play_chunk(0, 0, &ctx(&record, AFTER, Some(AFTER))));
+        let now = ctx(&record, AFTER, Some(AFTER));
+        assert_eq!(copy.state(&now), CopyState::Revoked);
+        assert!(!copy.state(&now).is_playable());
+        assert!(!copy.may_play_chunk(0, 0, &now));
+        assert!(!copy.may_serve_chunk(0, 0, &now));
     }
 
     #[test]
-    fn new_version_expires_the_copy() {
+    fn new_version_expires_the_copy_once_it_is_on_air() {
+        let key = secret(1);
+        let v1 = signed_sample(&key, 1, Timestamp(T));
+        let v2 = signed_sample(&key, 2, Timestamp(T + 100));
+        let mut record = record_with(&v1);
+        let mut old = LocalCopy::new(&v1, 64_000).unwrap();
+        fill(&mut old);
+        let mut new = LocalCopy::new(&v2, 64_000).unwrap();
+        fill(&mut new);
+
+        record.apply_manifest(v2).unwrap();
+
+        // Before v2's date: v1 keeps playing and both are seeded.
+        let during = ctx(&record, Timestamp(T + 99), Some(Timestamp(T + 99)));
+        assert_eq!(old.state(&during), CopyState::Playable);
+        assert_eq!(new.state(&during), CopyState::Verified);
+        assert!(old.may_serve_chunk(0, 0, &during));
+        assert!(new.may_serve_chunk(0, 0, &during));
+        assert!(!new.may_play_chunk(0, 0, &during));
+
+        // From v2's date: v1 is expired, v2 plays.
+        let after = ctx(&record, Timestamp(T + 100), Some(Timestamp(T + 100)));
+        assert_eq!(old.state(&after), CopyState::Expired);
+        assert!(!old.may_play_chunk(0, 0, &after));
+        assert!(!old.may_serve_chunk(0, 0, &after));
+        assert_eq!(new.state(&after), CopyState::Playable);
+
+        // The old manifest arriving again later does not bring it back.
+        let at = Timestamp(T + 100);
+        record.apply_manifest(v1).unwrap();
+        assert_eq!(old.state(&ctx(&record, at, Some(at))), CopyState::Expired);
+        // Nor does pruning change anything.
+        record.prune(at);
+        assert_eq!(old.state(&ctx(&record, at, Some(at))), CopyState::Expired);
+        assert_eq!(new.state(&ctx(&record, at, Some(at))), CopyState::Playable);
+    }
+
+    #[test]
+    fn upgrade_carries_over_unchanged_tracks() {
         let key = secret(1);
         let v1 = signed(&key, 1);
-        let mut record = record_with(&v1);
-        let mut copy = LocalCopy::new(&v1, 64_000).unwrap();
-        fill(&mut copy);
+        // v2 replaces track 2's audio and leaves track 1 untouched.
+        let mut next = sample_manifest(&key, 2);
+        next.tracks[1].renditions[0].blake3_root = Blake3Hash::from_bytes([0x77; 32]);
+        let v2 = next.sign(&key).unwrap();
 
-        record.apply_manifest(signed(&key, 2)).unwrap();
-        assert_eq!(
-            copy.state(&ctx(&record, AFTER, Some(AFTER))),
-            CopyState::Expired
-        );
-        assert!(!copy.may_play_chunk(0, 0, &ctx(&record, AFTER, Some(AFTER))));
+        let mut old = LocalCopy::new(&v1, 64_000).unwrap();
+        fill(&mut old);
+        let mut new = LocalCopy::new(&v2, 64_000).unwrap();
+        assert_eq!(new.carry_over_from(&old), 1);
 
-        // An older manifest arriving later does not bring it back.
-        record.apply_manifest(v1).unwrap();
-        assert_eq!(
-            copy.state(&ctx(&record, AFTER, Some(AFTER))),
-            CopyState::Expired
-        );
+        // Track 1 is complete without refetching; track 2 starts empty.
+        for index in 0..3 {
+            assert!(new.is_chunk_verified(0, index));
+        }
+        assert!(!new.is_chunk_verified(1, 0));
+        assert!(!new.is_complete());
+        new.mark_chunk_verified(1, 0).unwrap();
+        new.mark_chunk_verified(1, 1).unwrap();
+        assert!(new.is_complete());
+
+        // Partial progress carries over as partial progress.
+        let mut partial = LocalCopy::new(&v1, 64_000).unwrap();
+        partial.mark_chunk_verified(0, 2).unwrap();
+        let mut target = LocalCopy::new(&v2, 64_000).unwrap();
+        assert_eq!(target.carry_over_from(&partial), 1);
+        assert!(target.is_chunk_verified(0, 2));
+        assert!(!target.is_chunk_verified(0, 0));
+
+        // Nothing in common: nothing carried.
+        let mut other_bitrate = LocalCopy::new(&v2, 128_000).unwrap();
+        assert_eq!(other_bitrate.carry_over_from(&old), 0);
+        assert!(!other_bitrate.is_chunk_verified(0, 0));
     }
 
     #[test]
-    fn copy_without_a_matching_record_is_not_playable() {
+    fn copy_without_a_matching_record_is_not_playable_or_served() {
         let key = secret(1);
         let manifest = signed(&key, 1);
         let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
         fill(&mut copy);
 
         let empty = ReleaseRecord::new(manifest.key());
-        assert_eq!(
-            copy.state(&ctx(&empty, AFTER, Some(AFTER))),
-            CopyState::Expired
-        );
+        let now = ctx(&empty, AFTER, Some(AFTER));
+        assert_eq!(copy.state(&now), CopyState::Expired);
+        assert!(!copy.may_play_chunk(0, 0, &now));
+        assert!(!copy.may_serve_chunk(0, 0, &now));
 
         // A record for a different artist's release, even a revoked one,
         // says nothing about this copy except that it cannot vouch for it.
@@ -497,23 +613,7 @@ mod tests {
             copy.state(&ctx(&other, AFTER, Some(AFTER))),
             CopyState::Expired
         );
-    }
-
-    #[test]
-    fn streaming_plays_only_verified_chunks() {
-        let key = secret(1);
-        let manifest = signed(&key, 1);
-        let record = record_with(&manifest);
-        let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
-        copy.mark_chunk_verified(0, 0).unwrap();
-
-        let now = ctx(&record, AFTER, None);
-        assert_eq!(copy.state(&now), CopyState::Unverified);
-        assert!(copy.may_play_chunk(0, 0, &now));
-        assert!(!copy.may_play_chunk(0, 1, &now));
-        assert!(!copy.may_play_chunk(1, 0, &now));
-        assert!(!copy.may_play_chunk(0, 99, &now));
-        assert!(!copy.may_play_chunk(9, 0, &now));
+        assert!(!copy.may_serve_chunk(0, 0, &ctx(&other, AFTER, Some(AFTER))));
     }
 
     #[test]
@@ -561,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn tampered_chunk_is_rejected_and_blocks_playback() {
+    fn tampered_chunk_is_rejected_and_blocks_playback_and_serving() {
         let key = secret(1);
         let (manifest, blobs) = real_release(&key);
         let record = record_with(&manifest);
@@ -586,10 +686,11 @@ mod tests {
             }
         }
 
-        // The copy is not playable or servable, and that chunk never plays.
+        // The copy is not playable, and that chunk is never played or served.
         assert!(!copy.is_chunk_verified(bad_track, bad_index));
         assert_eq!(copy.state(&now), CopyState::Unverified);
         assert!(!copy.may_play_chunk(bad_track, bad_index, &now));
+        assert!(!copy.may_serve_chunk(bad_track, bad_index, &now));
         assert!(copy.may_play_chunk(bad_track, 0, &now));
 
         // A chunk from the wrong track is rejected too.
@@ -607,31 +708,23 @@ mod tests {
             &proof,
         )
         .unwrap();
-        assert_eq!(copy.state(&now), CopyState::Playable { servable: true });
+        assert_eq!(copy.state(&now), CopyState::Playable);
     }
 
     #[test]
     fn transition_table() {
         use CopyState::*;
-        let on = Playable { servable: true };
-        let off = Playable { servable: false };
-        let all = [Unverified, Verified, on, off, Expired, Revoked];
+        let all = [Unverified, Verified, Playable, Expired, Revoked];
         let allowed = [
             (Unverified, Verified),
-            (Unverified, on),
-            (Unverified, off),
+            (Unverified, Playable),
             (Unverified, Expired),
             (Unverified, Revoked),
-            (Verified, on),
-            (Verified, off),
+            (Verified, Playable),
             (Verified, Expired),
             (Verified, Revoked),
-            (on, off),
-            (on, Expired),
-            (on, Revoked),
-            (off, on),
-            (off, Expired),
-            (off, Revoked),
+            (Playable, Expired),
+            (Playable, Revoked),
             (Expired, Revoked),
         ];
         for from in all {
@@ -647,76 +740,109 @@ mod tests {
 
     #[derive(Clone, Debug)]
     enum Event {
-        Chunk(usize, u64),
+        /// A chunk of the copy of version `1 + n` arrives.
+        Chunk(usize, usize, u64),
         Advance(u64),
         RevocationCheck,
-        NewVersion,
+        /// The next version is published, going on air this far from now.
+        NewVersion(u64),
+        Prune,
         Revoke,
     }
 
     proptest! {
         /// Under any interleaving of chunks arriving, time passing, the peer
-        /// going on and offline, new versions and revocations, the copy only
-        /// moves along allowed edges and the fail-closed rules always hold.
+        /// going on and offline, new versions (immediate or scheduled) and
+        /// revocations, every copy only moves along allowed edges and the
+        /// fail-closed rules always hold.
         #[test]
         fn fail_closed_invariants_hold(
             events in proptest::collection::vec(
                 prop_oneof![
-                    10 => (0usize..2, 0u64..3).prop_map(|(t, i)| Event::Chunk(t, i)),
+                    12 => (0usize..3, 0usize..2, 0u64..3).prop_map(|(c, t, i)| Event::Chunk(c, t, i)),
                     6 => (0u64..GRACE).prop_map(Event::Advance),
                     3 => Just(Event::RevocationCheck),
-                    1 => Just(Event::NewVersion),
+                    2 => (0u64..2 * GRACE).prop_map(Event::NewVersion),
+                    1 => Just(Event::Prune),
                     1 => Just(Event::Revoke),
                 ],
-                0..40,
+                0..48,
             )
         ) {
             let key = secret(1);
             let v1 = signed(&key, 1);
             let mut record = record_with(&v1);
-            let mut copy = LocalCopy::new(&v1, 64_000).unwrap();
-            let mut now = Timestamp(SAMPLE_RELEASE_AT.0 - GRACE);
+            let mut manifests = vec![v1.clone()];
+            let mut copies = vec![LocalCopy::new(&v1, 64_000).unwrap()];
+            let mut now = Timestamp(T - GRACE);
             let mut checked = None;
-            let mut previous = copy.state(&ctx(&record, now, checked));
+            let mut previous = vec![copies[0].state(&ctx(&record, now, checked))];
 
             for event in events {
                 match event {
-                    Event::Chunk(track, index) => { let _ = copy.mark_chunk_verified(track, index); }
+                    Event::Chunk(copy, track, index) => {
+                        if let Some(copy) = copies.get_mut(copy) {
+                            let _ = copy.mark_chunk_verified(track, index);
+                        }
+                    }
                     Event::Advance(seconds) => now = Timestamp(now.0 + seconds),
                     Event::RevocationCheck => checked = Some(now),
-                    Event::NewVersion => {
-                        let next = record.current().unwrap().version() + 1;
+                    Event::NewVersion(delay) => {
+                        let version = manifests.len() as u64 + 1;
+                        let manifest = signed_sample(&key, version, Timestamp(now.0 + delay));
                         // Refused once the release is revoked.
-                        let _ = record.apply_manifest(signed(&key, next));
+                        if record.apply_manifest(manifest.clone()).is_ok() {
+                            let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
+                            copy.carry_over_from(copies.last().unwrap());
+                            previous.push(copy.state(&ctx(&record, now, checked)));
+                            copies.push(copy);
+                            manifests.push(manifest);
+                        }
                     }
+                    Event::Prune => record.prune(now),
                     Event::Revoke => revoke(&mut record, &key),
                 }
-                let state = copy.state(&ctx(&record, now, checked));
-                prop_assert!(previous.can_become(state), "{:?} -> {:?}", previous, state);
-                previous = state;
 
-                if state.is_playable() {
-                    prop_assert!(copy.is_complete());
-                    prop_assert!(now >= SAMPLE_RELEASE_AT);
-                    prop_assert!(!record.is_revoked());
-                    prop_assert_eq!(record.current().unwrap().hash(), v1.hash());
-                }
-                if state.is_servable() {
-                    prop_assert!(state.is_playable());
-                    prop_assert!(now.saturating_since(checked.unwrap()) <= GRACE);
-                }
-                if record.is_revoked() {
-                    prop_assert_eq!(state, CopyState::Revoked);
-                }
-                for track in 0..2 {
-                    for index in 0..3 {
-                        if copy.may_play_chunk(track, index, &ctx(&record, now, checked)) {
-                            prop_assert!(copy.is_chunk_verified(track, index));
-                            prop_assert!(now >= SAMPLE_RELEASE_AT);
-                            prop_assert!(!record.is_revoked());
+                let context = ctx(&record, now, checked);
+                let mut playable = 0;
+                for ((copy, manifest), previous) in
+                    copies.iter().zip(&manifests).zip(previous.iter_mut())
+                {
+                    let state = copy.state(&context);
+                    prop_assert!(previous.can_become(state), "{:?} -> {:?}", previous, state);
+                    *previous = state;
+
+                    if state.is_playable() {
+                        playable += 1;
+                        prop_assert!(copy.is_complete());
+                        prop_assert!(now >= manifest.release_at());
+                        prop_assert!(!record.is_revoked());
+                        // Playable means: this is the manifest on air.
+                        prop_assert_eq!(record.live(now), Some(manifest));
+                    }
+                    if record.is_revoked() {
+                        prop_assert_eq!(state, CopyState::Revoked);
+                    }
+                    for track in 0..2 {
+                        for index in 0..3 {
+                            if copy.may_play_chunk(track, index, &context) {
+                                prop_assert!(copy.is_chunk_verified(track, index));
+                                prop_assert_eq!(record.live(now), Some(manifest));
+                            }
+                            if copy.may_serve_chunk(track, index, &context) {
+                                prop_assert!(copy.is_chunk_verified(track, index));
+                                prop_assert!(!record.is_revoked());
+                                prop_assert!(now.saturating_since(checked.unwrap()) <= GRACE);
+                                prop_assert!(!matches!(
+                                    state,
+                                    CopyState::Expired | CopyState::Revoked
+                                ));
+                            }
                         }
                     }
                 }
+                // At most one version of a release is playable at a time.
+                prop_assert!(playable <= 1);
             }
         }
     }

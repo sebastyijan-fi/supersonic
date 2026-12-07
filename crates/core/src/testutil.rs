@@ -1,4 +1,8 @@
 //! Shared fixtures and proptest strategies for the unit tests.
+//!
+//! TEST ONLY. This module is compiled only under `cfg(test)`. The keys here
+//! are derived from fixed, public seeds: they are not secret and must never
+//! sign anything real.
 
 use proptest::prelude::*;
 
@@ -6,7 +10,7 @@ use crate::keys::SecretKey;
 use crate::manifest::{Credit, Manifest, ReleaseKind, Rendition, Track};
 use crate::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
 
-/// A fixed test key.
+/// A fixed TEST-ONLY key from a public seed (`[n; 32]`). Not a secret.
 pub(crate) fn secret(n: u8) -> SecretKey {
     SecretKey::from_seed([n; 32])
 }
@@ -142,4 +146,15 @@ pub(crate) fn arb_manifest() -> impl Strategy<Value = ([u8; 32], Manifest)> {
                 (seed, manifest)
             },
         )
+}
+
+/// [`sample_manifest`] with a chosen release date, signed.
+pub(crate) fn signed_sample(
+    key: &SecretKey,
+    version: u64,
+    release_at: Timestamp,
+) -> crate::manifest::SignedManifest {
+    let mut manifest = sample_manifest(key, version);
+    manifest.release_at = release_at;
+    manifest.sign(key).unwrap()
 }

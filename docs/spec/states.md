@@ -59,13 +59,14 @@ unverified -> verified -> playable -> expired | revoked
 ```
 
 A local copy is one peer's copy of one signed manifest at one bitrate: one
-blob per track.
+audio blob per track, plus the artwork. The manifest names the artwork by
+hash only, so it is verified as a whole rather than chunk by chunk.
 
 | State | Condition (first match wins) |
 |---|---|
 | revoked | A valid revocation of the release is known. |
 | expired | The copy's manifest is superseded, or the peer does not hold that manifest. |
-| unverified | Not every chunk of every track has been verified. |
+| unverified | Not every chunk of every track, or not the artwork, has been verified. |
 | verified | `now < release_at`. |
 | playable | Otherwise. |
 

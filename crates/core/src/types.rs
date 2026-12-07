@@ -2,6 +2,11 @@
 
 use std::fmt;
 
+/// A string that is not the hex encoding of a value of the expected length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("not a hex string of the expected length")]
+pub struct ParseHexError;
+
 macro_rules! byte_newtype {
     ($(#[$meta:meta])* $name:ident, $len:expr) => {
         $(#[$meta])*
@@ -29,6 +34,25 @@ macro_rules! byte_newtype {
                     write!(f, "{byte:02x}")?;
                 }
                 Ok(())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = ParseHexError;
+
+            /// Parses the lowercase or uppercase hex form printed by
+            /// `Display`.
+            fn from_str(s: &str) -> Result<Self, ParseHexError> {
+                let s = s.as_bytes();
+                if s.len() != 2 * $len {
+                    return Err(ParseHexError);
+                }
+                let mut bytes = [0u8; $len];
+                for (byte, pair) in bytes.iter_mut().zip(s.chunks_exact(2)) {
+                    let digit = |c: u8| (c as char).to_digit(16).ok_or(ParseHexError);
+                    *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+                }
+                Ok(Self(bytes))
             }
         }
 
@@ -97,5 +121,21 @@ impl Timestamp {
     /// actually earlier.
     pub const fn saturating_since(self, earlier: Timestamp) -> u64 {
         self.0.saturating_sub(earlier.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trip() {
+        let id = ReleaseId::from_bytes([0xab; 16]);
+        assert_eq!(id.to_string(), "ab".repeat(16));
+        assert_eq!(id.to_string().parse(), Ok(id));
+        assert_eq!("AB".repeat(16).parse(), Ok(id));
+        assert_eq!("ab".repeat(15).parse::<ReleaseId>(), Err(ParseHexError));
+        assert_eq!("zz".repeat(16).parse::<ReleaseId>(), Err(ParseHexError));
+        assert_eq!("+1".repeat(16).parse::<ReleaseId>(), Err(ParseHexError));
     }
 }

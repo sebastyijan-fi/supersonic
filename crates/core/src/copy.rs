@@ -5,7 +5,8 @@
 //! ```
 //!
 //! A [`LocalCopy`] is one peer's copy of one signed manifest at one bitrate:
-//! one blob per track. It records which chunks have been verified. Its
+//! one audio blob per track, plus the artwork. It records which audio chunks
+//! have been verified and whether the artwork has. Its
 //! [`CopyState`] is never stored: it is derived from the copy, the peer's
 //! [`ReleaseRecord`] for the release and a `now` supplied by the caller.
 //!
@@ -164,6 +165,8 @@ pub struct LocalCopy {
     release_at: Timestamp,
     bitrate: u32,
     blobs: Vec<Blob>,
+    artwork: Blake3Hash,
+    artwork_verified: bool,
 }
 
 impl LocalCopy {
@@ -198,6 +201,8 @@ impl LocalCopy {
             release_at: manifest.manifest().release_at,
             bitrate,
             blobs,
+            artwork: manifest.manifest().artwork,
+            artwork_verified: false,
         })
     }
 
@@ -255,23 +260,48 @@ impl LocalCopy {
             .is_some_and(|blob| blob.is_verified(index))
     }
 
-    /// Whether every chunk of every track has been verified.
+    /// The BLAKE3 root of the release artwork, which is part of the copy.
+    pub fn artwork(&self) -> Blake3Hash {
+        self.artwork
+    }
+
+    /// Records that the artwork has been fetched and verified against
+    /// [`artwork`](Self::artwork). Same trust requirement as
+    /// [`mark_chunk_verified`](Self::mark_chunk_verified). The manifest does
+    /// not carry the artwork's size, so it is tracked as a whole.
+    pub fn mark_artwork_verified(&mut self) {
+        self.artwork_verified = true;
+    }
+
+    /// Whether the artwork has been verified.
+    pub fn is_artwork_verified(&self) -> bool {
+        self.artwork_verified
+    }
+
+    /// Whether the copy is complete: every chunk of every track and the
+    /// artwork have been verified.
     pub fn is_complete(&self) -> bool {
-        self.blobs
-            .iter()
-            .all(|blob| blob.progress == Progress::Complete)
+        self.artwork_verified
+            && self
+                .blobs
+                .iter()
+                .all(|blob| blob.progress == Progress::Complete)
     }
 
     /// Carries verified progress over from another copy of the same
     /// release, typically the copy of the previous version when upgrading.
     /// Every blob that is byte-identical in both (same root and size) keeps
     /// the chunks already verified, so unchanged tracks are not fetched
-    /// again. Returns the number of blobs that carried anything over.
+    /// again. Unchanged artwork carries over too. Returns the number of audio
+    /// blobs that carried anything over.
     ///
     /// Sound because a chunk verified against a root is verified for every
     /// manifest that names that root.
     pub fn carry_over_from(&mut self, other: &LocalCopy) -> usize {
         let mut carried = 0;
+        if other.artwork_verified && other.artwork == self.artwork {
+            self.artwork_verified = true;
+        }
         for blob in &mut self.blobs {
             let Some(source) = other
                 .blobs
@@ -337,7 +367,48 @@ impl LocalCopy {
     /// origin included: unencrypted audio on other people's devices ahead of
     /// release is a leak. Only the manifest may spread early.
     pub fn may_serve_chunk(&self, track: usize, index: u64, ctx: &CopyContext<'_>) -> bool {
-        self.may_play_chunk(track, index, ctx) && ctx.revocation_check_is_fresh()
+        self.serving_allowed(ctx) && self.is_chunk_verified(track, index)
+    }
+
+    /// The part of [`may_serve_chunk`](Self::may_serve_chunk) that does not
+    /// depend on the chunk: whether this copy's verified chunks may be
+    /// served at all right now. For a transport that itself guarantees it
+    /// only ever sends verified chunks.
+    pub fn serving_allowed(&self, ctx: &CopyContext<'_>) -> bool {
+        !ctx.record.is_revoked()
+            && self.is_backed(ctx.record, ctx.now)
+            && ctx.now >= self.release_at
+            && ctx.revocation_check_is_fresh()
+    }
+
+    /// The BLAKE3 root and size of the blob held for each track, in track
+    /// order.
+    pub fn blobs(&self) -> impl Iterator<Item = (Blake3Hash, u64)> + '_ {
+        self.blobs.iter().map(|blob| (blob.root, blob.size))
+    }
+
+    /// Records as verified every chunk of `track` that lies entirely within
+    /// the given verified byte range of its blob. Same trust requirement as
+    /// [`mark_chunk_verified`](Self::mark_chunk_verified).
+    pub fn mark_range_verified(
+        &mut self,
+        track: usize,
+        bytes: std::ops::Range<u64>,
+    ) -> Result<(), CopyError> {
+        let blob = self.blobs.get_mut(track).ok_or(CopyError::NoSuchTrack)?;
+        let end = bytes.end.min(blob.size);
+        let first = bytes.start.div_ceil(chunk::CHUNK_SIZE);
+        // A chunk counts if it ends within the range; the last chunk of the
+        // blob may be short.
+        let last = if end == blob.size {
+            blob.chunk_count()
+        } else {
+            end / chunk::CHUNK_SIZE
+        };
+        for index in first..last {
+            blob.mark(index)?;
+        }
+        Ok(())
     }
 }
 
@@ -386,6 +457,7 @@ mod tests {
     }
 
     fn fill(copy: &mut LocalCopy) {
+        copy.mark_artwork_verified();
         for track in 0..copy.blobs.len() {
             for index in 0..copy.chunk_count(track).unwrap() {
                 copy.mark_chunk_verified(track, index).unwrap();
@@ -419,6 +491,15 @@ mod tests {
         );
 
         copy.mark_chunk_verified(1, 1).unwrap();
+        // Every audio chunk is in, but the artwork is part of the copy too.
+        assert!(!copy.is_complete());
+        assert_eq!(
+            copy.state(&ctx(&record, AFTER, Some(AFTER))),
+            CopyState::Unverified
+        );
+        assert_eq!(copy.artwork(), manifest.manifest().artwork);
+        copy.mark_artwork_verified();
+        assert!(copy.is_artwork_verified());
         assert!(copy.is_complete());
         assert_eq!(
             copy.state(&ctx(&record, BEFORE, Some(BEFORE))),
@@ -582,6 +663,8 @@ mod tests {
         }
         assert!(!new.is_chunk_verified(1, 0));
         assert!(!new.is_complete());
+        // The artwork did not change, so it carried over as well.
+        assert!(new.is_artwork_verified());
         new.mark_chunk_verified(1, 0).unwrap();
         new.mark_chunk_verified(1, 1).unwrap();
         assert!(new.is_complete());
@@ -627,6 +710,38 @@ mod tests {
             CopyState::Expired
         );
         assert!(!copy.may_serve_chunk(0, 0, &ctx(&other, AFTER, Some(AFTER))));
+    }
+
+    #[test]
+    fn marking_byte_ranges_only_counts_whole_chunks() {
+        let key = secret(1);
+        let manifest = signed(&key, 1);
+        // Track 0 is 40 000 bytes: chunks of 16 384, 16 384 and 7 232.
+        let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
+        copy.mark_range_verified(0, 1..CHUNK_SIZE * 2 - 1).unwrap();
+        assert!((0..3).all(|i| !copy.is_chunk_verified(0, i)));
+        copy.mark_range_verified(0, CHUNK_SIZE..CHUNK_SIZE * 2)
+            .unwrap();
+        assert!(copy.is_chunk_verified(0, 1));
+        assert!(!copy.is_chunk_verified(0, 0) && !copy.is_chunk_verified(0, 2));
+        // The short last chunk counts once the range reaches the end.
+        copy.mark_range_verified(0, CHUNK_SIZE * 2..39_999).unwrap();
+        assert!(!copy.is_chunk_verified(0, 2));
+        copy.mark_range_verified(0, CHUNK_SIZE * 2..u64::MAX)
+            .unwrap();
+        assert!(copy.is_chunk_verified(0, 2));
+        copy.mark_range_verified(0, 0..40_000).unwrap();
+        copy.mark_range_verified(1, 0..20_000).unwrap();
+        copy.mark_artwork_verified();
+        assert!(copy.is_complete());
+        assert_eq!(
+            copy.mark_range_verified(5, 0..1),
+            Err(CopyError::NoSuchTrack)
+        );
+        assert_eq!(
+            copy.blobs().map(|(_, size)| size).collect::<Vec<_>>(),
+            [40_000, 20_000]
+        );
     }
 
     #[test]
@@ -679,6 +794,7 @@ mod tests {
         let (manifest, blobs) = real_release(&key);
         let record = record_with(&manifest);
         let mut copy = LocalCopy::new(&manifest, 64_000).unwrap();
+        copy.mark_artwork_verified();
         let now = ctx(&record, AFTER, Some(AFTER));
 
         // Deliver everything, but one chunk has a single flipped bit.
@@ -782,6 +898,7 @@ mod tests {
             let mut record = record_with(&v1);
             let mut manifests = vec![v1.clone()];
             let mut copies = vec![LocalCopy::new(&v1, 64_000).unwrap()];
+            copies[0].mark_artwork_verified();
             let mut now = Timestamp(T - GRACE);
             let mut checked = None;
             let mut previous = vec![copies[0].state(&ctx(&record, now, checked))];

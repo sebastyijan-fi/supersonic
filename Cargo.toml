@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.91"
 publish = false
 # The license differs per crate (ADR 0008), so it is set in each Cargo.toml.
 

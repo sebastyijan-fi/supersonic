@@ -15,7 +15,7 @@ be reproducible.
 
 - Folders keep the brief's names (`crates/core`, ...). Packages are prefixed:
   `supersonic-core`, `supersonic-net`, etc. The CLI binary is `supersonic`.
-- The toolchain is pinned in `rust-toolchain.toml` (currently 1.90.0). CI
+- The toolchain is pinned in `rust-toolchain.toml` (currently 1.100.1). CI
   reads the same file.
 - Workspace lints: `unsafe_code = "deny"`, `missing_docs = "warn"`, clippy
   `all`. CI turns every warning into an error.
@@ -32,8 +32,10 @@ be reproducible.
 
 ## Consequences
 
-- Bumping the compiler is a deliberate one-line commit. iroh 1.x may require
-  a newer compiler than 1.90; if so the pin is raised in M2.
+- Bumping the compiler is a deliberate one-line commit. The pin was raised
+  from 1.90.0 to 1.100.1 at the start of M2: iroh 1.6, iroh-blobs 0.105 and
+  iroh-gossip 0.103 require Rust 1.91 or newer, and 1.100.1 was the current
+  stable release.
 - `unsafe_code` is `deny`, not `forbid`: `forbid` cannot be relaxed at crate
   level, and uniffi's generated code uses `unsafe`. `crates/ffi` will opt out
   with `#![allow(unsafe_code)]` in M6; every other crate stays strict.

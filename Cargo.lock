@@ -3268,6 +3268,8 @@ name = "supersonic-ingest"
 version = "0.0.0"
 dependencies = [
  "supersonic-core",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

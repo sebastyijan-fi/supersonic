@@ -22,6 +22,10 @@ jobs:
       # rustup reads rust-toolchain.toml, so CI and local use the same pinned
       # toolchain and components.
       - run: rustup toolchain install
+      # Ingest shells out to ffmpeg (with libopus); its tests need the real
+      # tool. See docs/decisions/0011-ingest-ffmpeg-and-gain.md.
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - uses: Swatinem/rust-cache@v2
       - name: fmt
         run: cargo fmt --all -- --check

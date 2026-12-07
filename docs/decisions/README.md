@@ -14,3 +14,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0006](0006-revocation-grace-period.md) | Revocation grace period: 24 hours | accepted |
 | [0007](0007-chunk-verification.md) | 16 KiB verification chunks on the BLAKE3 tree | accepted |
 | [0008](0008-licensing.md) | Licensing | accepted |
+| [0009](0009-encrypted-pre-seeding.md) | Encrypted pre-seeding | proposed |

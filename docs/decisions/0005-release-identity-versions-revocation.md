@@ -29,9 +29,11 @@ version, and what exactly a revocation revokes.
   with an unchanged root and size carry their verified chunks over
   (`LocalCopy::carry_over_from`).
 - **Changed in review:** the unit of serving is the verified chunk. Any
-  verified chunk may be served, from a complete or incomplete copy, before or
-  after the release date, while the manifest is not superseded, the release
-  is not revoked and the revocation check is fresh.
+  verified chunk may be served, from a complete or incomplete copy, while the
+  manifest is live, the release is not revoked and the revocation check is
+  fresh.
+- **Changed in review:** no audio chunk is served before `release_at`, by
+  anyone, the artist's origin included. Manifests may spread early.
 - A copy is one bitrate across the whole release. Artwork joins the copy in
   M2.
 - A revocation names a release, covers every version, and is permanent. No
@@ -56,13 +58,16 @@ version, and what exactly a revocation revokes.
 ## Consequences
 
 - The only way to take a release off air is to revoke it.
-- If several scheduled versions are pending, each goes on air at its own
-  date unless a higher version is dated the same or earlier. An artist who
-  wants to cancel a scheduled version publishes a higher one dated no later.
+- **Known limitation (accepted for v0):** if several scheduled versions are
+  pending, each goes on air at its own date unless a higher version is dated
+  the same or earlier. An artist who wants to cancel a scheduled version has
+  to publish a higher one dated no later. A signed "withdraw this scheduled
+  version" message can be added if artists turn out to need it.
 - An artist cannot undo a revocation, only re-release under a new id. Play
   history then splits across the two ids.
-- Serving before the release date means pre-release audio sits on peers'
-  devices. That is inherent in "peers may hold the release before its date";
-  keeping it secret until then would need encryption, which is out of scope.
+- Because nothing is served before the release date, every peer fetches a
+  new release on release day, and the origin carries the first wave. The
+  simulator (M3) should measure that. Encrypted pre-seeding would remove the
+  cost (ADR 0009, proposed).
 - **Before public launch:** revisit adding a signed, ignorable `extensions`
   field, so that later additions do not all require a protocol version bump.

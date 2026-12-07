@@ -17,9 +17,10 @@
 //!   under the same conditions ([`LocalCopy::may_play_chunk`]).
 //! - **Serving.** The unit of serving is the verified chunk
 //!   ([`LocalCopy::may_serve_chunk`]). A peer may serve any verified chunk,
-//!   of a complete or incomplete copy, as long as the manifest is valid and
-//!   not superseded, the release is not revoked, and the peer has checked
-//!   for revocations within the grace period (ADR 0006).
+//!   of a complete or incomplete copy, as long as the manifest is on air
+//!   (release date passed, not superseded), the release is not revoked, and
+//!   the peer has checked for revocations within the grace period
+//!   (ADR 0006). Nothing is served before the release date.
 
 use crate::chunk::{self, ChunkError, ChunkProof};
 use crate::manifest::SignedManifest;
@@ -328,15 +329,15 @@ impl LocalCopy {
     }
 
     /// Whether one chunk may be served to another peer right now. The copy
-    /// need not be complete, and the release date need not have passed
-    /// (peers may hold a release before its date). The chunk must be
-    /// verified, the manifest not superseded, the release not revoked, and
+    /// need not be complete. The chunk must be verified, the manifest on air
+    /// (release date passed, not superseded), the release not revoked, and
     /// the revocation check fresh.
+    ///
+    /// No audio is served before the release date, by anyone, the artist's
+    /// origin included: unencrypted audio on other people's devices ahead of
+    /// release is a leak. Only the manifest may spread early.
     pub fn may_serve_chunk(&self, track: usize, index: u64, ctx: &CopyContext<'_>) -> bool {
-        !ctx.record.is_revoked()
-            && self.is_backed(ctx.record, ctx.now)
-            && ctx.revocation_check_is_fresh()
-            && self.is_chunk_verified(track, index)
+        self.may_play_chunk(track, index, ctx) && ctx.revocation_check_is_fresh()
     }
 }
 
@@ -430,17 +431,28 @@ mod tests {
     }
 
     #[test]
-    fn never_playable_before_release_date_but_may_be_seeded() {
+    fn nothing_is_played_or_served_before_the_release_date() {
         let key = secret(1);
         let manifest = signed(&key, 1);
         let record = record_with(&manifest);
         let mut copy = LocalCopy::new(&manifest, 128_000).unwrap();
         fill(&mut copy);
+
+        // One second before the date, with a fresh revocation check: the
+        // copy is complete and verified, yet no chunk is played or served.
         let now = ctx(&record, BEFORE, Some(BEFORE));
         assert_eq!(copy.state(&now), CopyState::Verified);
         assert!(!copy.state(&now).is_playable());
-        assert!(!copy.may_play_chunk(0, 0, &now));
-        // Peers may hold a release before its date, so it can be pre-seeded.
+        for track in 0..2 {
+            for index in 0..copy.chunk_count(track).unwrap() {
+                assert!(!copy.may_play_chunk(track, index, &now));
+                assert!(!copy.may_serve_chunk(track, index, &now));
+            }
+        }
+
+        // At the date, both open up.
+        let now = ctx(&record, AFTER, Some(AFTER));
+        assert!(copy.may_play_chunk(0, 0, &now));
         assert!(copy.may_serve_chunk(0, 0, &now));
     }
 
@@ -524,12 +536,13 @@ mod tests {
 
         record.apply_manifest(v2).unwrap();
 
-        // Before v2's date: v1 keeps playing and both are seeded.
+        // Before v2's date: v1 keeps playing and being served. v2 is held
+        // but neither played nor served.
         let during = ctx(&record, Timestamp(T + 99), Some(Timestamp(T + 99)));
         assert_eq!(old.state(&during), CopyState::Playable);
         assert_eq!(new.state(&during), CopyState::Verified);
         assert!(old.may_serve_chunk(0, 0, &during));
-        assert!(new.may_serve_chunk(0, 0, &during));
+        assert!(!new.may_serve_chunk(0, 0, &during));
         assert!(!new.may_play_chunk(0, 0, &during));
 
         // From v2's date: v1 is expired, v2 plays.
@@ -833,6 +846,9 @@ mod tests {
                                 prop_assert!(copy.is_chunk_verified(track, index));
                                 prop_assert!(!record.is_revoked());
                                 prop_assert!(now.saturating_since(checked.unwrap()) <= GRACE);
+                                // Never before the release date.
+                                prop_assert!(now >= manifest.release_at());
+                                prop_assert_eq!(record.live(now), Some(manifest));
                                 prop_assert!(!matches!(
                                     state,
                                     CopyState::Expired | CopyState::Revoked

@@ -27,7 +27,7 @@ The state belongs to one signed manifest (one version) of a release.
 | draft | Not yet signed. Exists only on the artist's side. |
 | revoked | A valid revocation of the release is known. |
 | superseded | A known manifest outranks it and that manifest's `release_at` has passed. |
-| scheduled | `now < release_at`. May be held and served, MUST NOT be played. |
+| scheduled | `now < release_at`. The manifest may be held and passed on. Its audio may be held but MUST NOT be played or served. |
 | published | Otherwise: it is the live manifest. |
 
 Allowed transitions: draft to scheduled or published (a draft signed after
@@ -87,18 +87,22 @@ if and only if:
 
 ### Serving
 
-The unit of serving is the verified chunk, not the copy. A peer may serve a
-chunk if and only if:
+The unit of serving is the verified chunk, not the copy. A peer may serve an
+audio chunk if and only if:
 
 - the chunk is verified;
-- the copy's manifest is valid, held by the peer, and not superseded;
+- the copy's manifest is live (its `release_at` has passed and it is not
+  superseded);
 - the release is not revoked;
 - the peer's last successful revocation check is at most the grace period
   ago (default 24 hours, configurable; ADR 0006).
 
-The copy does not have to be complete, and the release date does not have to
-have passed: peers may hold a release before its date, so a scheduled release
-or a scheduled new version can be seeded ahead of time.
+The copy does not have to be complete.
+
+**No audio chunk is served before `release_at`, by anyone, the artist's
+origin included.** Signed manifests may be passed on before the release date,
+so that clients can show an upcoming release. Seeding audio ahead of release
+needs encryption and is not part of protocol version 0 (ADR 0009).
 
 A peer that has been unreachable for longer than the grace period keeps
 playing its copies but MUST NOT serve any chunk until it has checked again. A

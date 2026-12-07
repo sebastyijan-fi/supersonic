@@ -1,0 +1,140 @@
+# Manifests, signing and revocation
+
+Protocol version 0. Implemented in `crates/core` (`cbor`, `keys`,
+`manifest`, `revocation`).
+
+## 1. Encoding
+
+Every signed message is a CBOR map (RFC 8949) in the **core deterministic
+encoding** (RFC 8949 section 4.2.1), restricted to this subset:
+
+- unsigned integers, negative integers, byte strings, text strings (UTF-8),
+  arrays, and maps whose keys are unsigned integers;
+- every integer and length in its shortest form;
+- map keys in strictly ascending order, no duplicates;
+- no indefinite lengths, tags, floats or simple values;
+- nesting at most 8 levels deep.
+
+A receiver MUST reject input that is not the canonical encoding of a value in
+this subset, including input followed by trailing bytes. Consequently a
+message has exactly one valid encoding: decoding and re-encoding any accepted
+message yields the identical bytes.
+
+A receiver MUST also reject a message that contains a field it does not know
+or lacks a required field. New fields require a new protocol version.
+
+## 2. Signatures
+
+Signatures are Ed25519. The signed bytes are
+
+```
+tag || 0x00 || body
+```
+
+where `tag` is the ASCII domain tag for the kind of message and `body` is the
+canonical encoding of the message map **without** its signature field.
+
+| Message | Domain tag |
+|---|---|
+| Release manifest | `supersonic/manifest/v0` |
+| Revocation | `supersonic/revocation/v0` |
+
+Tags never contain a zero byte, so signing inputs of different domains can
+never be equal: a signature made for one kind of message is never valid for
+another. The `v0` suffix is the protocol version.
+
+Verification MUST be strict: the signature must be canonical (`s` reduced),
+and neither the public key nor the signature's `R` may be a small-order
+point (`verify_strict` in ed25519-dalek).
+
+The **hash** of a signed message is the BLAKE3 hash of its full canonical
+encoding, signature included.
+
+## 3. Release manifest
+
+A release is named globally by the pair (`artist_pubkey`, `release_id`).
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `format` | uint | Protocol version. MUST be 0. |
+| 1 | `artist_pubkey` | bytes(32) | Ed25519 public key of the artist. |
+| 2 | `release_id` | bytes(16) | Chosen by the artist; unique among their releases. |
+| 3 | `version` | uint | At least 1. |
+| 4 | `kind` | uint | 0 single, 1 EP, 2 album. |
+| 5 | `title` | text | 1 to 256 bytes. |
+| 6 | `release_at` | uint | Seconds since the Unix epoch, UTC. |
+| 7 | `artwork` | bytes(32) | BLAKE3 root of the artwork image. |
+| 8 | `credits` | array of credit | At most 256. |
+| 9 | `tracks` | array of track | 1 to 512, in play order. `track_id`s unique. |
+| 10 | `supersedes` | bytes(32) | Hash of the previous signed manifest. Absent when `version` is 1, required otherwise. |
+| 11 | `signature` | bytes(64) | Over keys 0 to 10, per section 2. |
+
+Credit:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `name` | text | 1 to 256 bytes. |
+| 1 | `role` | text | 1 to 256 bytes. |
+
+Track:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `track_id` | bytes(16) | Stable across versions of the release. |
+| 1 | `title` | text | 1 to 256 bytes. |
+| 2 | `duration_ms` | uint | Greater than 0. |
+| 3 | `gain_db` | int | Playback gain in **hundredths of a dB**, from the EBU R128 measurement at ingest. Between -6000 and 6000. |
+| 4 | `renditions` | array of rendition | 1 to 8, in strictly ascending `bitrate` order. |
+
+Rendition:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `bitrate` | uint | Bits per second, 1 to 2^32-1. |
+| 1 | `blake3_root` | bytes(32) | BLAKE3 hash of the Ogg Opus file. |
+| 2 | `size` | uint | File size in bytes, greater than 0. |
+
+A signed manifest MUST NOT exceed 1 MiB.
+
+### Validity
+
+A manifest is valid if and only if:
+
+1. it is canonically encoded (section 1) and within the size limit;
+2. it has exactly the fields above, each of the stated type;
+3. every rule in the tables holds;
+4. the signature verifies against `artist_pubkey` (section 2).
+
+An invalid manifest is ignored entirely. Nothing it describes is played or
+served.
+
+### Versions
+
+For one release, a manifest with a higher `version` replaces one with a lower
+`version`; a lower version never replaces a higher one, in whatever order
+they arrive. A peer does not need the intermediate versions.
+
+If two different valid manifests carry the same `version` (the artist signed
+twice), the one whose hash is smaller as a big-endian number wins. This makes
+all peers converge on the same manifest.
+
+`supersedes` links versions into a chain for auditing. Peers do not require
+the referenced manifest to be present.
+
+## 4. Revocation
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `format` | uint | Protocol version. MUST be 0. |
+| 1 | `artist_pubkey` | bytes(32) | The artist revoking. |
+| 2 | `release_id` | bytes(16) | The release revoked. |
+| 3 | `revoked_at` | uint | When it was issued, Unix seconds. Informational. |
+| 4 | `signature` | bytes(64) | Over keys 0 to 3, in the revocation domain. |
+
+A signed revocation MUST NOT exceed 256 bytes.
+
+A valid revocation withdraws the **whole release, every version, for good**.
+It takes effect as soon as a peer learns of it, regardless of `revoked_at`.
+After it, the peer MUST NOT play or serve any copy of the release and MUST
+NOT accept further manifests for it. To publish the material again the artist
+uses a new `release_id`.

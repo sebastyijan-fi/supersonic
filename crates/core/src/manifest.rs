@@ -1,0 +1,850 @@
+//! Release manifests: the signed description of one version of a release.
+//!
+//! A [`Manifest`] is the unsigned body (a draft). Signing it produces a
+//! [`SignedManifest`], and the only other way to obtain a `SignedManifest`
+//! is [`SignedManifest::decode`], which checks encoding, well-formedness and
+//! the signature. So a `SignedManifest` in hand is always valid.
+//!
+//! Wire format and rules: `docs/spec/manifest.md`.
+
+use std::collections::BTreeMap;
+
+use crate::cbor::{CborError, Value};
+use crate::keys::{self, Domain, SecretKey};
+use crate::schema::{Fields, SchemaError};
+use crate::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp, TrackId};
+use crate::PROTOCOL_VERSION;
+
+/// Largest accepted signed manifest, in bytes.
+pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
+/// Longest accepted title, credit name or credit role, in UTF-8 bytes.
+pub const MAX_TEXT_BYTES: usize = 256;
+/// Most tracks in one release.
+pub const MAX_TRACKS: usize = 512;
+/// Most credits in one release.
+pub const MAX_CREDITS: usize = 256;
+/// Most renditions of one track.
+pub const MAX_RENDITIONS: usize = 8;
+/// Largest absolute gain, in hundredths of a dB (60 dB).
+pub const MAX_ABS_GAIN_CENTI_DB: i32 = 6000;
+
+// Map keys of the manifest and its nested structures.
+mod key {
+    pub const FORMAT: u64 = 0;
+    pub const ARTIST_PUBKEY: u64 = 1;
+    pub const RELEASE_ID: u64 = 2;
+    pub const VERSION: u64 = 3;
+    pub const KIND: u64 = 4;
+    pub const TITLE: u64 = 5;
+    pub const RELEASE_AT: u64 = 6;
+    pub const ARTWORK: u64 = 7;
+    pub const CREDITS: u64 = 8;
+    pub const TRACKS: u64 = 9;
+    pub const SUPERSEDES: u64 = 10;
+    pub const SIGNATURE: u64 = 11;
+
+    pub const CREDIT_NAME: u64 = 0;
+    pub const CREDIT_ROLE: u64 = 1;
+
+    pub const TRACK_ID: u64 = 0;
+    pub const TRACK_TITLE: u64 = 1;
+    pub const TRACK_DURATION_MS: u64 = 2;
+    pub const TRACK_GAIN: u64 = 3;
+    pub const TRACK_RENDITIONS: u64 = 4;
+
+    pub const RENDITION_BITRATE: u64 = 0;
+    pub const RENDITION_BLAKE3_ROOT: u64 = 1;
+    pub const RENDITION_SIZE: u64 = 2;
+}
+
+/// What kind of release this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReleaseKind {
+    /// A single.
+    Single,
+    /// An EP.
+    Ep,
+    /// An album.
+    Album,
+}
+
+impl ReleaseKind {
+    fn code(self) -> u64 {
+        match self {
+            ReleaseKind::Single => 0,
+            ReleaseKind::Ep => 1,
+            ReleaseKind::Album => 2,
+        }
+    }
+
+    fn from_code(code: u64) -> Option<Self> {
+        match code {
+            0 => Some(ReleaseKind::Single),
+            1 => Some(ReleaseKind::Ep),
+            2 => Some(ReleaseKind::Album),
+            _ => None,
+        }
+    }
+}
+
+/// One credit line: who did what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credit {
+    /// The credited person or group.
+    pub name: String,
+    /// Their role, as free text ("producer", "mastering", ...).
+    pub role: String,
+}
+
+/// One encoding of a track's audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rendition {
+    /// Nominal bitrate in bits per second (64000, 128000).
+    pub bitrate: u32,
+    /// BLAKE3 root hash of the Ogg Opus file.
+    pub blake3_root: Blake3Hash,
+    /// Size of the file in bytes.
+    pub size: u64,
+}
+
+/// One track of a release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    /// Identifies the track within the release, stable across versions.
+    pub track_id: TrackId,
+    /// Track title.
+    pub title: String,
+    /// Duration in milliseconds.
+    pub duration_ms: u64,
+    /// Playback gain from the EBU R128 measurement at ingest, in hundredths
+    /// of a dB. An integer so that the encoding stays deterministic.
+    pub gain_centi_db: i32,
+    /// The available encodings, in strictly ascending bitrate order.
+    pub renditions: Vec<Rendition>,
+}
+
+/// The unsigned body of a release manifest. An unsigned manifest is a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    /// The artist's public key. The signature must verify against it.
+    pub artist_pubkey: PublicKey,
+    /// The artist-chosen release id.
+    pub release_id: ReleaseId,
+    /// Version of this release, starting at 1. Higher replaces lower.
+    pub version: u64,
+    /// Single, EP or album.
+    pub kind: ReleaseKind,
+    /// Release title.
+    pub title: String,
+    /// The release date. Before it, peers may hold the release but must not
+    /// play it.
+    pub release_at: Timestamp,
+    /// BLAKE3 root hash of the artwork image.
+    pub artwork: Blake3Hash,
+    /// Credits, in display order.
+    pub credits: Vec<Credit>,
+    /// Tracks, in play order.
+    pub tracks: Vec<Track>,
+    /// Hash of the signed manifest this version replaces. Absent on
+    /// version 1, required on every later version.
+    pub supersedes: Option<Blake3Hash>,
+}
+
+/// A manifest whose fields are not well-formed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ValidationError {
+    /// `version` is zero.
+    #[error("version must be at least 1")]
+    ZeroVersion,
+    /// Version 1 names a predecessor, or a later version does not.
+    #[error("`supersedes` must be absent on version 1 and present on later versions")]
+    SupersedesMismatch,
+    /// A title, credit name or credit role is empty or too long.
+    #[error("text is empty or longer than {MAX_TEXT_BYTES} bytes")]
+    BadText,
+    /// More than [`MAX_CREDITS`] credits.
+    #[error("too many credits")]
+    TooManyCredits,
+    /// No tracks, or more than [`MAX_TRACKS`].
+    #[error("track count must be between 1 and {MAX_TRACKS}")]
+    BadTrackCount,
+    /// Two tracks share a `track_id`.
+    #[error("duplicate track id")]
+    DuplicateTrackId,
+    /// A track has zero duration.
+    #[error("track duration must be positive")]
+    ZeroDuration,
+    /// A gain beyond ±[`MAX_ABS_GAIN_CENTI_DB`].
+    #[error("gain out of range")]
+    GainOutOfRange,
+    /// A track with no renditions, or more than [`MAX_RENDITIONS`].
+    #[error("rendition count must be between 1 and {MAX_RENDITIONS}")]
+    BadRenditionCount,
+    /// Renditions not in strictly ascending bitrate order (or duplicated).
+    #[error("renditions must be in strictly ascending bitrate order")]
+    UnsortedRenditions,
+    /// A rendition with zero bitrate or zero size.
+    #[error("rendition bitrate and size must be positive")]
+    EmptyRendition,
+}
+
+/// Why a manifest could not be signed or accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ManifestError {
+    /// The signed manifest is larger than [`MAX_MANIFEST_BYTES`].
+    #[error("manifest larger than {MAX_MANIFEST_BYTES} bytes")]
+    TooLarge,
+    /// Not canonical CBOR.
+    #[error("encoding: {0}")]
+    Cbor(#[from] CborError),
+    /// Canonical CBOR, but not shaped like a manifest.
+    #[error("schema: {0}")]
+    Schema(#[from] SchemaError),
+    /// A protocol version this implementation does not speak.
+    #[error("unsupported protocol version {0}")]
+    UnsupportedVersion(u64),
+    /// The fields are not well-formed.
+    #[error("invalid manifest: {0}")]
+    Invalid(#[from] ValidationError),
+    /// The signature does not verify against `artist_pubkey`.
+    #[error("signature does not verify against the artist key")]
+    BadSignature,
+    /// Signing with a key other than `artist_pubkey`.
+    #[error("signing key does not match `artist_pubkey`")]
+    KeyMismatch,
+}
+
+fn check_text(text: &str) -> Result<(), ValidationError> {
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+        return Err(ValidationError::BadText);
+    }
+    Ok(())
+}
+
+impl Manifest {
+    /// The global name of the release this manifest describes.
+    pub fn key(&self) -> ReleaseKey {
+        ReleaseKey {
+            artist_pubkey: self.artist_pubkey,
+            release_id: self.release_id,
+        }
+    }
+
+    /// Checks that the fields are well-formed.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.version == 0 {
+            return Err(ValidationError::ZeroVersion);
+        }
+        if (self.version == 1) != self.supersedes.is_none() {
+            return Err(ValidationError::SupersedesMismatch);
+        }
+        check_text(&self.title)?;
+        if self.credits.len() > MAX_CREDITS {
+            return Err(ValidationError::TooManyCredits);
+        }
+        for credit in &self.credits {
+            check_text(&credit.name)?;
+            check_text(&credit.role)?;
+        }
+        if self.tracks.is_empty() || self.tracks.len() > MAX_TRACKS {
+            return Err(ValidationError::BadTrackCount);
+        }
+        let mut track_ids: Vec<&TrackId> = self.tracks.iter().map(|t| &t.track_id).collect();
+        track_ids.sort_unstable();
+        if track_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ValidationError::DuplicateTrackId);
+        }
+        for track in &self.tracks {
+            check_text(&track.title)?;
+            if track.duration_ms == 0 {
+                return Err(ValidationError::ZeroDuration);
+            }
+            if track.gain_centi_db.unsigned_abs() > MAX_ABS_GAIN_CENTI_DB.unsigned_abs() {
+                return Err(ValidationError::GainOutOfRange);
+            }
+            if track.renditions.is_empty() || track.renditions.len() > MAX_RENDITIONS {
+                return Err(ValidationError::BadRenditionCount);
+            }
+            if track
+                .renditions
+                .windows(2)
+                .any(|pair| pair[0].bitrate >= pair[1].bitrate)
+            {
+                return Err(ValidationError::UnsortedRenditions);
+            }
+            if track
+                .renditions
+                .iter()
+                .any(|r| r.bitrate == 0 || r.size == 0)
+            {
+                return Err(ValidationError::EmptyRendition);
+            }
+        }
+        Ok(())
+    }
+
+    /// Signs the manifest with the artist's key.
+    ///
+    /// Fails if the manifest is not well-formed or `key` is not the key named
+    /// in `artist_pubkey`.
+    pub fn sign(self, key: &SecretKey) -> Result<SignedManifest, ManifestError> {
+        self.validate()?;
+        if key.public() != self.artist_pubkey {
+            return Err(ManifestError::KeyMismatch);
+        }
+        let mut fields = self.to_fields();
+        let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
+        fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
+        let bytes = Value::Map(fields).encode();
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(ManifestError::TooLarge);
+        }
+        Ok(SignedManifest {
+            hash: Blake3Hash::of(&bytes),
+            manifest: self,
+            signature,
+            bytes,
+        })
+    }
+
+    fn to_fields(&self) -> BTreeMap<u64, Value> {
+        let bytes = |b: &[u8]| Value::Bytes(b.to_vec());
+        let credits = self
+            .credits
+            .iter()
+            .map(|credit| {
+                Value::Map(BTreeMap::from([
+                    (key::CREDIT_NAME, Value::Text(credit.name.clone())),
+                    (key::CREDIT_ROLE, Value::Text(credit.role.clone())),
+                ]))
+            })
+            .collect();
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|track| {
+                let renditions = track
+                    .renditions
+                    .iter()
+                    .map(|rendition| {
+                        Value::Map(BTreeMap::from([
+                            (
+                                key::RENDITION_BITRATE,
+                                Value::Uint(rendition.bitrate.into()),
+                            ),
+                            (
+                                key::RENDITION_BLAKE3_ROOT,
+                                bytes(rendition.blake3_root.as_bytes()),
+                            ),
+                            (key::RENDITION_SIZE, Value::Uint(rendition.size)),
+                        ]))
+                    })
+                    .collect();
+                Value::Map(BTreeMap::from([
+                    (key::TRACK_ID, bytes(track.track_id.as_bytes())),
+                    (key::TRACK_TITLE, Value::Text(track.title.clone())),
+                    (key::TRACK_DURATION_MS, Value::Uint(track.duration_ms)),
+                    (key::TRACK_GAIN, Value::from_i64(track.gain_centi_db.into())),
+                    (key::TRACK_RENDITIONS, Value::Array(renditions)),
+                ]))
+            })
+            .collect();
+        let mut fields = BTreeMap::from([
+            (key::FORMAT, Value::Uint(PROTOCOL_VERSION)),
+            (key::ARTIST_PUBKEY, bytes(self.artist_pubkey.as_bytes())),
+            (key::RELEASE_ID, bytes(self.release_id.as_bytes())),
+            (key::VERSION, Value::Uint(self.version)),
+            (key::KIND, Value::Uint(self.kind.code())),
+            (key::TITLE, Value::Text(self.title.clone())),
+            (key::RELEASE_AT, Value::Uint(self.release_at.0)),
+            (key::ARTWORK, bytes(self.artwork.as_bytes())),
+            (key::CREDITS, Value::Array(credits)),
+            (key::TRACKS, Value::Array(tracks)),
+        ]);
+        if let Some(supersedes) = &self.supersedes {
+            fields.insert(key::SUPERSEDES, bytes(supersedes.as_bytes()));
+        }
+        fields
+    }
+
+    /// Reads the body from a decoded map that no longer holds the signature.
+    fn from_fields(mut fields: Fields) -> Result<Self, ManifestError> {
+        let format = fields.uint(key::FORMAT)?;
+        if format != PROTOCOL_VERSION {
+            return Err(ManifestError::UnsupportedVersion(format));
+        }
+        let artist_pubkey = PublicKey::from_bytes(fields.bytes(key::ARTIST_PUBKEY)?);
+        let release_id = ReleaseId::from_bytes(fields.bytes(key::RELEASE_ID)?);
+        let version = fields.uint(key::VERSION)?;
+        let kind = ReleaseKind::from_code(fields.uint(key::KIND)?)
+            .ok_or(SchemaError::OutOfRange(key::KIND))?;
+        let title = fields.text(key::TITLE)?;
+        let release_at = Timestamp(fields.uint(key::RELEASE_AT)?);
+        let artwork = Blake3Hash::from_bytes(fields.bytes(key::ARTWORK)?);
+        let credits = fields
+            .array(key::CREDITS)?
+            .into_iter()
+            .map(credit_from_value)
+            .collect::<Result<_, _>>()?;
+        let tracks = fields
+            .array(key::TRACKS)?
+            .into_iter()
+            .map(track_from_value)
+            .collect::<Result<_, _>>()?;
+        let supersedes = fields
+            .optional_bytes(key::SUPERSEDES)?
+            .map(Blake3Hash::from_bytes);
+        fields.finish()?;
+        Ok(Manifest {
+            artist_pubkey,
+            release_id,
+            version,
+            kind,
+            title,
+            release_at,
+            artwork,
+            credits,
+            tracks,
+            supersedes,
+        })
+    }
+}
+
+fn credit_from_value(value: Value) -> Result<Credit, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let credit = Credit {
+        name: fields.text(key::CREDIT_NAME)?,
+        role: fields.text(key::CREDIT_ROLE)?,
+    };
+    fields.finish()?;
+    Ok(credit)
+}
+
+fn track_from_value(value: Value) -> Result<Track, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let track = Track {
+        track_id: TrackId::from_bytes(fields.bytes(key::TRACK_ID)?),
+        title: fields.text(key::TRACK_TITLE)?,
+        duration_ms: fields.uint(key::TRACK_DURATION_MS)?,
+        gain_centi_db: i32::try_from(fields.int(key::TRACK_GAIN)?)
+            .map_err(|_| SchemaError::OutOfRange(key::TRACK_GAIN))?,
+        renditions: fields
+            .array(key::TRACK_RENDITIONS)?
+            .into_iter()
+            .map(rendition_from_value)
+            .collect::<Result<_, _>>()?,
+    };
+    fields.finish()?;
+    Ok(track)
+}
+
+fn rendition_from_value(value: Value) -> Result<Rendition, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let rendition = Rendition {
+        bitrate: u32::try_from(fields.uint(key::RENDITION_BITRATE)?)
+            .map_err(|_| SchemaError::OutOfRange(key::RENDITION_BITRATE))?,
+        blake3_root: Blake3Hash::from_bytes(fields.bytes(key::RENDITION_BLAKE3_ROOT)?),
+        size: fields.uint(key::RENDITION_SIZE)?,
+    };
+    fields.finish()?;
+    Ok(rendition)
+}
+
+/// A manifest together with a verified artist signature.
+///
+/// Can only be built by [`Manifest::sign`] or [`SignedManifest::decode`], so
+/// holding one is proof that it is canonical, well-formed and signed by
+/// `artist_pubkey`.
+#[derive(Clone, Debug)]
+pub struct SignedManifest {
+    manifest: Manifest,
+    signature: Signature,
+    bytes: Vec<u8>,
+    hash: Blake3Hash,
+}
+
+impl SignedManifest {
+    /// Decodes and fully verifies a signed manifest. Fail-closed: anything
+    /// that is not the canonical encoding of a well-formed manifest with a
+    /// valid signature is rejected.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ManifestError> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(ManifestError::TooLarge);
+        }
+        let Value::Map(mut fields) = Value::decode(bytes)? else {
+            return Err(SchemaError::NotAMap.into());
+        };
+        let signature = match fields.remove(&key::SIGNATURE) {
+            Some(Value::Bytes(signature)) => Signature::from_bytes(
+                signature
+                    .try_into()
+                    .map_err(|_| SchemaError::WrongType(key::SIGNATURE))?,
+            ),
+            Some(_) => return Err(SchemaError::WrongType(key::SIGNATURE).into()),
+            None => return Err(SchemaError::MissingField(key::SIGNATURE).into()),
+        };
+        // The input was canonical, so re-encoding the map without the
+        // signature yields exactly the bytes the artist signed.
+        let body = Value::Map(fields);
+        let body_bytes = body.encode();
+        let manifest = Manifest::from_fields(Fields::new(body)?)?;
+        manifest.validate()?;
+        keys::verify(
+            &manifest.artist_pubkey,
+            Domain::Manifest,
+            &body_bytes,
+            &signature,
+        )
+        .map_err(|_| ManifestError::BadSignature)?;
+        Ok(SignedManifest {
+            manifest,
+            signature,
+            hash: Blake3Hash::of(bytes),
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    /// The manifest body.
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The artist's signature.
+    pub fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    /// The canonical wire encoding, signature included.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// BLAKE3 hash of the wire encoding. Names this exact signed manifest;
+    /// it is what a later version's `supersedes` refers to.
+    pub fn hash(&self) -> Blake3Hash {
+        self.hash
+    }
+
+    /// The global name of the release.
+    pub fn key(&self) -> ReleaseKey {
+        self.manifest.key()
+    }
+
+    /// The release version.
+    pub fn version(&self) -> u64 {
+        self.manifest.version
+    }
+}
+
+impl PartialEq for SignedManifest {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for SignedManifest {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::revocation::Revocation;
+    use crate::testutil::{arb_manifest, sample_manifest, secret};
+    use proptest::prelude::*;
+
+    /// Re-signs an arbitrary field map with `key`, bypassing validation, to
+    /// build manifests that are correctly signed but malformed.
+    fn sign_fields(key: &SecretKey, mut fields: BTreeMap<u64, Value>) -> Vec<u8> {
+        fields.remove(&key::SIGNATURE);
+        let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
+        fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
+        Value::Map(fields).encode()
+    }
+
+    #[test]
+    fn sign_then_decode_round_trips() {
+        let key = secret(1);
+        let signed = sample_manifest(&key, 1).sign(&key).unwrap();
+        let decoded = SignedManifest::decode(signed.as_bytes()).unwrap();
+        assert_eq!(decoded, signed);
+        assert_eq!(decoded.manifest(), signed.manifest());
+        assert_eq!(decoded.hash(), signed.hash());
+        assert_eq!(decoded.as_bytes(), signed.as_bytes());
+    }
+
+    #[test]
+    fn signing_is_deterministic() {
+        let key = secret(1);
+        let a = sample_manifest(&key, 1).sign(&key).unwrap();
+        let b = sample_manifest(&key, 1).sign(&key).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
+    }
+
+    #[test]
+    fn every_single_byte_change_is_rejected() {
+        let key = secret(1);
+        let signed = sample_manifest(&key, 2).sign(&key).unwrap();
+        let original = signed.as_bytes();
+        for position in 0..original.len() {
+            for xor in [0x01, 0x80, 0xff] {
+                let mut tampered = original.to_vec();
+                tampered[position] ^= xor;
+                assert!(
+                    SignedManifest::decode(&tampered).is_err(),
+                    "accepted a manifest with byte {position} xor {xor:#04x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn truncation_and_extension_are_rejected() {
+        let key = secret(1);
+        let signed = sample_manifest(&key, 1).sign(&key).unwrap();
+        let bytes = signed.as_bytes();
+        for len in 0..bytes.len() {
+            assert!(SignedManifest::decode(&bytes[..len]).is_err());
+        }
+        let mut extended = bytes.to_vec();
+        extended.push(0);
+        assert_eq!(
+            SignedManifest::decode(&extended),
+            Err(ManifestError::Cbor(CborError::TrailingBytes))
+        );
+    }
+
+    #[test]
+    fn wrong_key_is_rejected() {
+        let artist = secret(1);
+        let attacker = secret(2);
+
+        // Signing someone else's manifest is refused outright.
+        assert_eq!(
+            sample_manifest(&artist, 1).sign(&attacker),
+            Err(ManifestError::KeyMismatch)
+        );
+
+        // A manifest naming the artist but signed by the attacker.
+        let forged = sign_fields(&attacker, sample_manifest(&artist, 1).to_fields());
+        assert_eq!(
+            SignedManifest::decode(&forged),
+            Err(ManifestError::BadSignature)
+        );
+
+        // A genuine signature moved onto a manifest naming another key.
+        let genuine = sample_manifest(&artist, 1).sign(&artist).unwrap();
+        let mut fields = genuine.manifest().to_fields();
+        fields.insert(
+            key::ARTIST_PUBKEY,
+            Value::Bytes(attacker.public().as_bytes().to_vec()),
+        );
+        fields.insert(
+            key::SIGNATURE,
+            Value::Bytes(genuine.signature().as_bytes().to_vec()),
+        );
+        assert_eq!(
+            SignedManifest::decode(&Value::Map(fields).encode()),
+            Err(ManifestError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn revocation_signature_replayed_as_manifest_is_rejected() {
+        let key = secret(1);
+        let manifest = sample_manifest(&key, 1);
+        let body = Value::Map(manifest.to_fields()).encode();
+
+        // The strongest form of the attack: the artist key signs the exact
+        // manifest body, but in the revocation domain.
+        let cross_domain = key.sign(Domain::Revocation, &body);
+        let mut fields = manifest.to_fields();
+        fields.insert(
+            key::SIGNATURE,
+            Value::Bytes(cross_domain.as_bytes().to_vec()),
+        );
+        assert_eq!(
+            SignedManifest::decode(&Value::Map(fields).encode()),
+            Err(ManifestError::BadSignature)
+        );
+
+        // And a real revocation's signature pasted onto the manifest.
+        let revocation = Revocation {
+            artist_pubkey: key.public(),
+            release_id: manifest.release_id,
+            revoked_at: Timestamp(1),
+        }
+        .sign(&key)
+        .unwrap();
+        let mut fields = manifest.to_fields();
+        fields.insert(
+            key::SIGNATURE,
+            Value::Bytes(revocation.signature().as_bytes().to_vec()),
+        );
+        assert_eq!(
+            SignedManifest::decode(&Value::Map(fields).encode()),
+            Err(ManifestError::BadSignature)
+        );
+
+        // A whole signed revocation is not a manifest either.
+        assert!(SignedManifest::decode(revocation.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn correctly_signed_but_malformed_is_rejected() {
+        let key = secret(1);
+        let base = sample_manifest(&key, 1).to_fields();
+
+        let mut unknown_field = base.clone();
+        unknown_field.insert(99, Value::Uint(1));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, unknown_field)),
+            Err(ManifestError::Schema(SchemaError::UnknownField(99)))
+        );
+
+        let mut missing_title = base.clone();
+        missing_title.remove(&key::TITLE);
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, missing_title)),
+            Err(ManifestError::Schema(SchemaError::MissingField(key::TITLE)))
+        );
+
+        let mut future_format = base.clone();
+        future_format.insert(key::FORMAT, Value::Uint(1));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, future_format)),
+            Err(ManifestError::UnsupportedVersion(1))
+        );
+
+        let mut bad_kind = base.clone();
+        bad_kind.insert(key::KIND, Value::Uint(3));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, bad_kind)),
+            Err(ManifestError::Schema(SchemaError::OutOfRange(key::KIND)))
+        );
+
+        let mut short_key = base.clone();
+        short_key.insert(key::RELEASE_ID, Value::Bytes(vec![0; 15]));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, short_key)),
+            Err(ManifestError::Schema(SchemaError::WrongType(
+                key::RELEASE_ID
+            )))
+        );
+
+        let mut zero_version = base.clone();
+        zero_version.insert(key::VERSION, Value::Uint(0));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, zero_version)),
+            Err(ManifestError::Invalid(ValidationError::ZeroVersion))
+        );
+
+        let mut no_tracks = base.clone();
+        no_tracks.insert(key::TRACKS, Value::Array(vec![]));
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, no_tracks)),
+            Err(ManifestError::Invalid(ValidationError::BadTrackCount))
+        );
+    }
+
+    #[test]
+    fn validation_rules() {
+        let key = secret(1);
+        let check = |edit: fn(&mut Manifest), expected: ValidationError| {
+            let mut manifest = sample_manifest(&secret(1), 1);
+            edit(&mut manifest);
+            assert_eq!(manifest.validate(), Err(expected));
+            assert_eq!(
+                manifest.sign(&secret(1)),
+                Err(ManifestError::Invalid(expected))
+            );
+        };
+        assert_eq!(sample_manifest(&key, 1).validate(), Ok(()));
+        assert_eq!(sample_manifest(&key, 5).validate(), Ok(()));
+
+        check(|m| m.version = 0, ValidationError::ZeroVersion);
+        check(
+            |m| m.supersedes = Some(Blake3Hash::from_bytes([0; 32])),
+            ValidationError::SupersedesMismatch,
+        );
+        check(|m| m.version = 2, ValidationError::SupersedesMismatch);
+        check(|m| m.title.clear(), ValidationError::BadText);
+        check(
+            |m| m.title = "x".repeat(MAX_TEXT_BYTES + 1),
+            ValidationError::BadText,
+        );
+        check(|m| m.credits[0].role.clear(), ValidationError::BadText);
+        check(|m| m.tracks.clear(), ValidationError::BadTrackCount);
+        check(
+            |m| m.tracks[1].track_id = m.tracks[0].track_id,
+            ValidationError::DuplicateTrackId,
+        );
+        check(
+            |m| m.tracks[0].duration_ms = 0,
+            ValidationError::ZeroDuration,
+        );
+        check(
+            |m| m.tracks[0].gain_centi_db = MAX_ABS_GAIN_CENTI_DB + 1,
+            ValidationError::GainOutOfRange,
+        );
+        check(
+            |m| m.tracks[0].gain_centi_db = i32::MIN,
+            ValidationError::GainOutOfRange,
+        );
+        check(
+            |m| m.tracks[0].renditions.clear(),
+            ValidationError::BadRenditionCount,
+        );
+        check(
+            |m| m.tracks[0].renditions.reverse(),
+            ValidationError::UnsortedRenditions,
+        );
+        check(
+            |m| m.tracks[0].renditions[1].bitrate = m.tracks[0].renditions[0].bitrate,
+            ValidationError::UnsortedRenditions,
+        );
+        check(
+            |m| m.tracks[0].renditions[0].size = 0,
+            ValidationError::EmptyRendition,
+        );
+    }
+
+    #[test]
+    fn oversized_manifest_is_rejected() {
+        assert_eq!(
+            SignedManifest::decode(&vec![0; MAX_MANIFEST_BYTES + 1]),
+            Err(ManifestError::TooLarge)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_manifests_round_trip((seed, manifest) in arb_manifest()) {
+            let key = SecretKey::from_seed(seed);
+            let signed = manifest.clone().sign(&key).unwrap();
+            let decoded = SignedManifest::decode(signed.as_bytes()).unwrap();
+            prop_assert_eq!(decoded.manifest(), &manifest);
+            prop_assert_eq!(decoded.as_bytes(), signed.as_bytes());
+
+            // Decode, re-encode through the generic CBOR layer: identical.
+            let value = Value::decode(signed.as_bytes()).unwrap();
+            prop_assert_eq!(value.encode(), signed.as_bytes());
+        }
+
+        #[test]
+        fn any_byte_change_is_rejected(
+            (seed, manifest) in arb_manifest(),
+            position in any::<proptest::sample::Index>(),
+            xor in 1u8..,
+        ) {
+            let signed = manifest.sign(&SecretKey::from_seed(seed)).unwrap();
+            let mut tampered = signed.as_bytes().to_vec();
+            let position = position.index(tampered.len());
+            tampered[position] ^= xor;
+            prop_assert!(SignedManifest::decode(&tampered).is_err());
+        }
+
+        #[test]
+        fn random_bytes_never_decode(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            prop_assert!(SignedManifest::decode(&bytes).is_err());
+        }
+    }
+}

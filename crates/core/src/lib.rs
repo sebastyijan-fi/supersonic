@@ -10,6 +10,16 @@
 //! The normative description of everything here lives in `docs/spec`.
 
 pub mod cbor;
+pub mod keys;
+pub mod manifest;
+pub mod revocation;
+mod schema;
+pub mod types;
+
+#[cfg(test)]
+mod testutil;
+
+pub use schema::SchemaError;
 
 /// Version of the Supersonic wire protocol implemented by this crate.
 ///

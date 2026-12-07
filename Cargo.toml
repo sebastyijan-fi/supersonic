@@ -34,3 +34,9 @@ supersonic-node = { path = "crates/node" }
 supersonic-sim = { path = "crates/sim" }
 supersonic-ingest = { path = "crates/ingest" }
 supersonic-server = { path = "crates/server" }
+
+# External dependencies, exact versions.
+blake3 = "=1.8.9"
+ed25519-dalek = "=3.0.0"
+thiserror = "=2.0.21"
+proptest = "=1.12.0"

@@ -201,7 +201,7 @@ async fn no_audio_is_served_or_played_before_the_release_date() {
     let audio_root = release.manifest.manifest().tracks[0].renditions[1].blake3_root;
     assert!(b
         .transport()
-        .fetch(&a.addr(), audio_root, &mut |_| {})
+        .fetch(&a.addr(), audio_root, ANY, &mut |_| {})
         .await
         .is_err());
     assert!(b
@@ -244,7 +244,7 @@ async fn unknown_and_bad_requests_fail_closed() {
     let (stray_root, _) = a.transport().add_file(&stray).await.unwrap();
     assert!(b
         .transport()
-        .fetch(&a.addr(), stray_root, &mut |_| {})
+        .fetch(&a.addr(), stray_root, ANY, &mut |_| {})
         .await
         .is_err());
 
@@ -298,10 +298,11 @@ async fn tampering_peer_is_rejected_and_the_fetch_completes_from_another_source(
     // for one flipped bit in the sixth chunk of track 1.
     let target = release.manifest.manifest().tracks[0].renditions[1].blake3_root;
     let bad_offset = 5 * 16_384 + 100;
-    let mut blobs = release.audio_128k.clone();
-    blobs.push(release.manifest.as_bytes().to_vec());
-    blobs.push(release.artwork_bytes.clone());
-    let bad = tamper::TamperingPeer::start(blobs, target, bad_offset).await;
+    let flip = Misbehaviour::FlipBit {
+        root: target,
+        offset: bad_offset,
+    };
+    let bad = RawPeer::start(blobs_of(&release), flip).await;
 
     // The bad peer is asked first.
     let mut events = Vec::new();

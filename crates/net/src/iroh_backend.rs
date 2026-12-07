@@ -1,30 +1,45 @@
 //! [`BlobTransport`] on top of `iroh` and `iroh-blobs`.
 //!
-//! Everything that names an `iroh_blobs` type lives in this file.
+//! Everything that names an `iroh_blobs` type lives in this file (and, for
+//! tests, in `testing.rs`).
 
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{presets, Connection};
 use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use iroh_blobs::api::remote::GetProgressItem;
+use iroh_blobs::get::request::get_verified_size;
 use iroh_blobs::get::{fsm::DecodeError, GetError};
 use iroh_blobs::provider::events::{
     AbortReason, EventMask, EventSender, ProviderMessage, RequestMode,
 };
+use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::fs::FsStore;
-use iroh_blobs::ticket::BlobTicket;
-use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
+use iroh_blobs::store::GcConfig;
+use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
-use supersonic_core::types::Blake3Hash;
+use supersonic_core::types::{Blake3Hash, PublicKey};
 
 use crate::transport::{
-    BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, ServeGate, TransportError,
+    BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, ServeGate, SizeLimit,
+    TransportError,
 };
+
+/// Default limit on the time to establish a connection to a peer.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default limit on how long a peer may send nothing during a transfer.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Default interval at which deleted blobs are reclaimed from disk.
+pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Most connections kept open for reuse.
+const MAX_CACHED_CONNECTIONS: usize = 32;
 
 /// How a node makes itself reachable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,13 +64,38 @@ pub struct IrohBlobsConfig {
     pub reachability: Reachability,
     /// Decides which blobs may be served.
     pub gate: ServeGate,
+    /// Limit on the time to establish a connection.
+    pub connect_timeout: Duration,
+    /// Limit on how long a peer may send nothing before it is given up on.
+    pub idle_timeout: Duration,
+    /// How often deleted blobs are reclaimed from disk.
+    pub gc_interval: Duration,
+}
+
+impl IrohBlobsConfig {
+    /// Direct connections and the default timeouts.
+    pub fn new(store_dir: impl Into<PathBuf>, node_key_seed: [u8; 32], gate: ServeGate) -> Self {
+        Self {
+            store_dir: store_dir.into(),
+            node_key_seed,
+            reachability: Reachability::Direct,
+            gate,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            gc_interval: DEFAULT_GC_INTERVAL,
+        }
+    }
 }
 
 /// The iroh-blobs transport.
 pub struct IrohBlobs {
     router: Router,
     store: FsStore,
+    /// Open connections by peer, for reuse. Bounded; closed ones are dropped
+    /// whenever the cache is touched.
     connections: Mutex<HashMap<EndpointId, Connection>>,
+    connect_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 fn hash(root: Blake3Hash) -> Hash {
@@ -66,19 +106,35 @@ fn err(error: impl fmt::Display) -> TransportError {
     TransportError(format!("{error:#}"))
 }
 
-pub(crate) fn format_peer_addr(addr: &PeerAddr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    // A blob ticket for the all-zero hash: a compact, checksummed text form
-    // of an endpoint address that iroh already knows how to parse.
-    let ticket = BlobTicket::new(addr.0.clone(), Hash::from_bytes([0; 32]), BlobFormat::Raw);
-    write!(f, "{ticket}")
+/// The store keeps a blob for as long as a tag names it. Ours are named
+/// after the blob itself, so that deleting is removing one tag.
+fn tag(root: Blake3Hash) -> String {
+    format!("blob-{root}")
 }
 
-pub(crate) fn parse_peer_addr(s: &str) -> Result<PeerAddr, TransportError> {
-    let ticket: BlobTicket = s
-        .trim()
-        .parse()
-        .map_err(|e| TransportError(format!("not a peer address: {e}")))?;
-    Ok(PeerAddr(ticket.addr().clone()))
+pub(crate) fn peer_addr(addr: &EndpointAddr) -> PeerAddr {
+    PeerAddr::new(
+        PublicKey::from_bytes(*addr.id.as_bytes()),
+        addr.ip_addrs().copied().collect(),
+        addr.relay_urls().map(|url| url.to_string()).collect(),
+    )
+}
+
+fn endpoint_addr(peer: &PeerAddr) -> Result<EndpointAddr, FetchError> {
+    let unreachable = |what: &str| FetchError::Unreachable(format!("peer address: {what}"));
+    let id = EndpointId::from_bytes(peer.id().as_bytes())
+        .map_err(|_| unreachable("not a valid public key"))?;
+    let mut addrs: Vec<TransportAddr> = peer
+        .direct()
+        .iter()
+        .copied()
+        .map(TransportAddr::Ip)
+        .collect();
+    for relay in peer.relays() {
+        let url: RelayUrl = relay.parse().map_err(|_| unreachable("bad relay URL"))?;
+        addrs.push(TransportAddr::Relay(url));
+    }
+    Ok(EndpointAddr::from_parts(id, addrs))
 }
 
 /// Answers every incoming get request by asking the gate. Requests for
@@ -113,7 +169,14 @@ fn gated_events(gate: ServeGate) -> EventSender {
 impl IrohBlobs {
     /// Opens the store, binds the endpoint and starts serving.
     pub async fn start(config: IrohBlobsConfig) -> Result<Self, TransportError> {
-        let store = FsStore::load(&config.store_dir).await.map_err(err)?;
+        let mut options = Options::new(&config.store_dir);
+        options.gc = Some(GcConfig {
+            interval: config.gc_interval,
+            add_protected: None,
+        });
+        let store = FsStore::load_with_opts(config.store_dir.join("blobs.db"), options)
+            .await
+            .map_err(err)?;
         let secret = SecretKey::from_bytes(&config.node_key_seed);
         let builder = match config.reachability {
             Reachability::Direct => {
@@ -121,7 +184,15 @@ impl IrohBlobs {
             }
             Reachability::PublicRelays => Endpoint::builder(presets::N0),
         };
-        let endpoint = builder.secret_key(secret).bind().await.map_err(err)?;
+        let endpoint = match builder.secret_key(secret).bind().await {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                // Do not leave the store's threads and files open behind a
+                // start that failed.
+                store.shutdown().await.ok();
+                return Err(err(error));
+            }
+        };
         if config.reachability == Reachability::PublicRelays {
             endpoint.online().await;
         }
@@ -133,46 +204,110 @@ impl IrohBlobs {
             router,
             store,
             connections: Mutex::new(HashMap::new()),
+            connect_timeout: config.connect_timeout,
+            idle_timeout: config.idle_timeout,
         })
     }
 
-    async fn connection(&self, peer: &EndpointAddr) -> Result<Connection, FetchError> {
-        let cached = self.connections.lock().unwrap().get(&peer.id).cloned();
-        if let Some(connection) = cached {
-            if connection.close_reason().is_none() {
-                return Ok(connection);
-            }
-        }
-        let connection = self
-            .router
-            .endpoint()
-            .connect(peer.clone(), iroh_blobs::ALPN)
-            .await
-            .map_err(|e| FetchError::Unreachable(format!("{e:#}")))?;
+    /// The connection cache. A panic elsewhere while it was held cannot have
+    /// left it inconsistent (every use is one map operation), so a poisoned
+    /// lock is simply taken over.
+    fn cache(&self) -> MutexGuard<'_, HashMap<EndpointId, Connection>> {
         self.connections
             .lock()
-            .unwrap()
-            .insert(peer.id, connection.clone());
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn connection(&self, peer: &PeerAddr) -> Result<Connection, FetchError> {
+        let addr = endpoint_addr(peer)?;
+        let id = addr.id;
+        {
+            let mut cache = self.cache();
+            cache.retain(|_, connection| connection.close_reason().is_none());
+            if let Some(connection) = cache.get(&id) {
+                return Ok(connection.clone());
+            }
+        }
+        let connecting = self.router.endpoint().connect(addr, iroh_blobs::ALPN);
+        let connection = match tokio::time::timeout(self.connect_timeout, connecting).await {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(error)) => return Err(FetchError::Unreachable(format!("{error:#}"))),
+            Err(_) => {
+                return Err(FetchError::Unreachable(format!(
+                    "no connection within {:?}",
+                    self.connect_timeout
+                )))
+            }
+        };
+        let mut cache = self.cache();
+        if cache.len() >= MAX_CACHED_CONNECTIONS && !cache.contains_key(&id) {
+            // Full of live connections: make room. Whoever still uses the
+            // evicted one keeps its own handle; it is just not reused.
+            if let Some(evicted) = cache.keys().next().copied() {
+                cache.remove(&evicted);
+            }
+        }
+        cache.insert(id, connection.clone());
         Ok(connection)
     }
 
-    fn forget_connection(&self, peer: &EndpointAddr) {
-        self.connections.lock().unwrap().remove(&peer.id);
+    /// Drops a connection that failed or stalled, and closes it so that the
+    /// peer's side and any stuck stream are released.
+    fn abandon(&self, connection: &Connection) {
+        self.cache().remove(&connection.remote_id());
+        connection.close(0u32.into(), b"abandoned");
+    }
+
+    /// Runs one step of an exchange with a peer under the idle timeout.
+    async fn within_idle<T>(&self, step: impl Future<Output = T>) -> Result<T, FetchError> {
+        tokio::time::timeout(self.idle_timeout, step)
+            .await
+            .map_err(|_| {
+                FetchError::Unreachable(format!("peer sent nothing for {:?}", self.idle_timeout))
+            })
+    }
+
+    /// Asks the peer for the end of the blob and verifies it against the
+    /// root, which establishes the blob's true size.
+    async fn verified_size(
+        &self,
+        connection: &Connection,
+        root: Blake3Hash,
+    ) -> Result<u64, FetchError> {
+        let asked = self
+            .within_idle(get_verified_size(connection, &hash(root)))
+            .await;
+        match asked {
+            Ok(Ok((size, _))) => Ok(size),
+            Ok(Err(error)) => {
+                self.abandon(connection);
+                Err(classify(error))
+            }
+            Err(stalled) => {
+                self.abandon(connection);
+                Err(stalled)
+            }
+        }
     }
 }
 
 /// Sorts an iroh-blobs failure into the categories callers act on.
+///
+/// While decoding a response: a hash that does not match is tampering. A
+/// response that simply ends ("not found") is how a refusal or a missing
+/// blob looks on the wire, so it is unavailability. A broken connection is
+/// unreachability. Anything else in a response is a malformed answer, and a
+/// peer that answers with garbage is treated like one that tampers.
 fn classify(error: GetError) -> FetchError {
     let text = format!("{error:#}");
     match error {
         GetError::Decode { source, .. } => match source {
-            DecodeError::LeafHashMismatch { .. } | DecodeError::ParentHashMismatch { .. } => {
-                FetchError::Tampered(text)
-            }
             DecodeError::ChunkNotFound { .. }
             | DecodeError::LeafNotFound { .. }
             | DecodeError::ParentNotFound { .. } => FetchError::Unavailable(text),
-            _ => FetchError::Unreachable(text),
+            DecodeError::Read { .. } => FetchError::Unreachable(text),
+            DecodeError::Write { .. } => FetchError::Local(text),
+            _ => FetchError::Tampered(text),
         },
         GetError::LocalFailure { .. } | GetError::IrpcSend { .. } => FetchError::Local(text),
         GetError::AtBlobHeaderNext { .. } => FetchError::Unavailable(text),
@@ -182,19 +317,39 @@ fn classify(error: GetError) -> FetchError {
 
 impl BlobTransport for IrohBlobs {
     fn addr(&self) -> PeerAddr {
-        PeerAddr(self.router.endpoint().addr())
+        peer_addr(&self.router.endpoint().addr())
     }
 
     async fn add_bytes(&self, data: Vec<u8>) -> Result<Blake3Hash, TransportError> {
-        let tag = self.store.blobs().add_bytes(data).await.map_err(err)?;
-        Ok(Blake3Hash::from_bytes(*tag.hash.as_bytes()))
+        let root = Blake3Hash::of(&data);
+        self.store
+            .blobs()
+            .add_bytes(data)
+            .with_named_tag(tag(root))
+            .await
+            .map_err(err)?;
+        Ok(root)
     }
 
     async fn add_file(&self, path: &Path) -> Result<(Blake3Hash, u64), TransportError> {
         let path = std::path::absolute(path).map_err(err)?;
-        let size = tokio::fs::metadata(&path).await.map_err(err)?.len();
-        let tag = self.store.blobs().add_path(path).await.map_err(err)?;
-        Ok((Blake3Hash::from_bytes(*tag.hash.as_bytes()), size))
+        // Held until the permanent tag exists, so the blob cannot be
+        // reclaimed in between.
+        let guard = self
+            .store
+            .blobs()
+            .add_path(path)
+            .temp_tag()
+            .await
+            .map_err(err)?;
+        let root = Blake3Hash::from_bytes(*guard.hash().as_bytes());
+        self.store
+            .tags()
+            .set(tag(root), guard.hash())
+            .await
+            .map_err(err)?;
+        let size = self.local(root).await?.size.unwrap_or_default();
+        Ok((root, size))
     }
 
     async fn local(&self, root: Blake3Hash) -> Result<LocalBlob, TransportError> {
@@ -240,19 +395,71 @@ impl BlobTransport for IrohBlobs {
             .map_err(err)
     }
 
+    async fn delete(&self, roots: &[Blake3Hash]) -> Result<(), TransportError> {
+        for root in roots {
+            self.store.tags().delete(tag(*root)).await.map_err(err)?;
+        }
+        Ok(())
+    }
+
+    async fn probe(&self, peer: &PeerAddr, root: Blake3Hash) -> Result<u64, FetchError> {
+        let connection = self.connection(peer).await?;
+        self.verified_size(&connection, root).await
+    }
+
     async fn fetch(
         &self,
         peer: &PeerAddr,
         root: Blake3Hash,
+        limit: SizeLimit,
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<FetchStats, FetchError> {
         let started = Instant::now();
-        let connection = self.connection(&peer.0).await?;
-        let mut stream = self.store.remote().fetch(connection, hash(root)).stream();
+        let local = |error: TransportError| FetchError::Local(error.0);
         let mut stats = FetchStats::default();
+
+        // Already here: nothing to ask anyone.
+        let held = self.local(root).await.map_err(local)?;
+        if held.complete {
+            let size = held.size.unwrap_or_default();
+            if !limit.allows(size) {
+                return Err(FetchError::WrongSize { actual: size });
+            }
+            stats.elapsed = started.elapsed();
+            return Ok(stats);
+        }
+
+        // Size first. The peer proves the blob's size by sending its last
+        // chunk, which is verified against the root. Only if that size is
+        // what the caller agreed to is any content requested.
+        let connection = self.connection(peer).await?;
+        let size = self.verified_size(&connection, root).await?;
+        if !limit.allows(size) {
+            return Err(FetchError::WrongSize { actual: size });
+        }
+
+        // Protect the blob before its first byte lands, so that partial
+        // progress survives for the next source.
+        let keep = self.store.tags().set(tag(root), hash(root)).await;
+        keep.map_err(|error| FetchError::Local(format!("{error:#}")))?;
+
+        let mut stream = self
+            .store
+            .remote()
+            .fetch(connection.clone(), hash(root))
+            .stream();
         let result = loop {
-            match stream.next().await {
+            let item = match self.within_idle(stream.next()).await {
+                Ok(item) => item,
+                Err(stalled) => break Err(stalled),
+            };
+            match item {
                 Some(GetProgressItem::Progress(bytes)) => {
+                    // Cannot happen once the size is verified, but the cap
+                    // holds during the transfer regardless.
+                    if bytes > limit.max() {
+                        break Err(FetchError::WrongSize { actual: bytes });
+                    }
                     if bytes > 0 && stats.time_to_first_bytes.is_none() {
                         stats.time_to_first_bytes = Some(started.elapsed());
                     }
@@ -264,17 +471,26 @@ impl BlobTransport for IrohBlobs {
                 None => break Err(FetchError::Local("fetch ended without a result".into())),
             }
         };
+        drop(stream);
         stats.elapsed = started.elapsed();
         match result {
             Ok(()) => Ok(stats),
             Err(error) => {
-                self.forget_connection(&peer.0);
+                self.abandon(&connection);
+                if matches!(error, FetchError::WrongSize { .. }) {
+                    self.delete(&[root]).await.map_err(local)?;
+                }
                 Err(error)
             }
         }
     }
 
     async fn shutdown(&self) {
+        let connections: Vec<Connection> = self.cache().drain().map(|(_, c)| c).collect();
+        for connection in connections {
+            connection.close(0u32.into(), b"shutdown");
+        }
         self.router.shutdown().await.ok();
+        self.store.shutdown().await.ok();
     }
 }

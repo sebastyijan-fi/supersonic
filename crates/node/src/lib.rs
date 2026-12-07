@@ -1,10 +1,15 @@
 //! Supersonic peer runtime: `core` + `net` + local storage.
 //!
 //! A [`Node`] owns a data directory and a [`BlobTransport`]. It keeps the
-//! signed manifests it has verified, tracks its local copies with the
-//! `core` state machines, and decides through `core` alone what may be
-//! played and what may be served. The same runtime is the artist's origin,
-//! a listener's peer and the always-on supporter node.
+//! signed manifests and revocations it has verified, tracks its local
+//! copies with the `core` state machines, and decides through `core` alone
+//! what may be played and what may be served. The same runtime is the
+//! artist's origin, a listener's peer and the always-on supporter node.
+//!
+//! Everything that reaches a node from outside is untrusted, signed or not
+//! (`docs/spec/threats.md`): a manifest's sizes are capped by `core` before
+//! the node sees them and are passed to the transport as hard limits, and
+//! serving is decided per release, never by "some manifest names this blob".
 //!
 //! Core never reads the clock, so the node passes in the time. Tests can
 //! supply their own clock.
@@ -15,21 +20,26 @@ mod storage;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use supersonic_core::copy::{CopyState, LocalCopy, DEFAULT_REVOCATION_GRACE_SECS};
 use supersonic_core::keys::SecretKey;
-use supersonic_core::manifest::{ManifestError, SignedManifest};
-use supersonic_core::release::ReleaseState;
+use supersonic_core::manifest::{ManifestError, SignedManifest, MAX_MANIFEST_BYTES};
+use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseState};
+use supersonic_core::revocation::{
+    Revocation, RevocationError, SignedRevocation, MAX_REVOCATION_BYTES,
+};
 use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 use supersonic_net::{
     BlobTransport, IrohBlobs, IrohBlobsConfig, PeerAddr, Reachability, TransportError,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_GC_INTERVAL, DEFAULT_IDLE_TIMEOUT,
 };
 
 pub use fetch::{FetchEvent, FetchReport, SourceOutcome, SourceReport};
 use state::State;
-pub use storage::random_seed;
+use storage::Signed;
+pub use storage::{random_seed, KEY_FILES_ARE_PRIVATE};
 
 /// Supplies the current time to the node.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
@@ -54,17 +64,26 @@ pub struct NodeConfig {
     pub revocation_grace_secs: u64,
     /// Source of the current time.
     pub clock: Clock,
+    /// Limit on the time to establish a connection to a peer.
+    pub connect_timeout: Duration,
+    /// Limit on how long a peer may send nothing before it is given up on.
+    pub idle_timeout: Duration,
+    /// How often deleted blobs are reclaimed from disk.
+    pub gc_interval: Duration,
 }
 
 impl NodeConfig {
-    /// Defaults: direct connections only, the default grace period, the wall
-    /// clock.
+    /// Defaults: direct connections only, the default grace period and
+    /// timeouts, the wall clock.
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
             reachability: Reachability::Direct,
             revocation_grace_secs: DEFAULT_REVOCATION_GRACE_SECS,
             clock: system_clock(),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            gc_interval: DEFAULT_GC_INTERVAL,
         }
     }
 }
@@ -81,6 +100,9 @@ pub enum NodeError {
     /// A manifest did not verify.
     #[error("manifest rejected: {0}")]
     Manifest(#[from] ManifestError),
+    /// A revocation did not verify or could not be signed.
+    #[error("revocation rejected: {0}")]
+    Revocation(#[from] RevocationError),
     /// A file handed to `publish` is not what the manifest describes.
     #[error("{path} does not match the manifest: {reason}")]
     FileMismatch {
@@ -92,24 +114,36 @@ pub enum NodeError {
     /// No manifest with that hash is held.
     #[error("no manifest {0} on this node")]
     UnknownManifest(Blake3Hash),
+    /// Nothing is known about that release.
+    #[error("no such release on this node")]
+    UnknownRelease,
+    /// This node does not hold the secret key of that artist.
+    #[error("this node does not hold the key of artist {0}")]
+    NoArtistKey(PublicKey),
     /// The release has no rendition at that bitrate.
     #[error("the release has no {0} bit/s rendition for every track")]
     NoSuchBitrate(u32),
     /// The release is revoked.
     #[error("the release has been revoked")]
     Revoked,
+    /// The manifest is older than one this node already holds for the
+    /// release and can never be on air again. It is not kept.
+    #[error("the manifest is superseded by a version this node already holds")]
+    Stale,
     /// No source could supply something that was needed.
     #[error("could not fetch {what} from any source")]
     NoSource {
         /// What could not be fetched.
         what: String,
     },
-    /// A source supplied a blob whose size contradicts the signed manifest.
-    #[error("{what} has size {actual}, but the manifest says {expected}")]
+    /// The blob a signed manifest names is not the size the manifest says.
+    /// The manifest is lying or was made carelessly; either way no source
+    /// can supply what it describes.
+    #[error("{what} is {actual} bytes, but the manifest says {expected}")]
     SizeMismatch {
         /// Which blob.
         what: String,
-        /// The size the manifest states.
+        /// The size the manifest states (for a manifest: the maximum).
         expected: u64,
         /// The verified size of the blob with that root.
         actual: u64,
@@ -117,9 +151,6 @@ pub enum NodeError {
     /// The copy may not be played, so it is not exported.
     #[error("the copy is not playable (state: {0:?})")]
     NotPlayable(CopyState),
-    /// A stored key file is malformed.
-    #[error("key file {0} is malformed")]
-    BadKeyFile(PathBuf),
 }
 
 /// A summary of one manifest held by the node.
@@ -145,87 +176,150 @@ pub struct Node<T: BlobTransport = IrohBlobs> {
     state: Arc<Mutex<State>>,
     data_dir: PathBuf,
     clock: Clock,
+    /// Files moved to `quarantine/` while starting.
+    quarantined: Vec<PathBuf>,
+}
+
+/// The node's state behind its lock. Every update is applied in one call
+/// that either completes or returns before changing anything, so a lock
+/// poisoned by a panic elsewhere is taken over rather than propagated.
+fn locked(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Node<IrohBlobs> {
     /// Opens (or creates) the node in `config.data_dir` and starts serving.
     pub async fn open(config: NodeConfig) -> Result<Self, NodeError> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let node_key_seed = storage::load_or_create_seed(&config.data_dir.join("node.key"))?;
+        let mut quarantined = Vec::new();
+        let node_key_seed = storage::load_or_create_seed(
+            &config.data_dir,
+            &config.data_dir.join("node.key"),
+            &mut quarantined,
+        )?;
         let state = Arc::new(Mutex::new(State::new(config.revocation_grace_secs)));
 
         // The serve gate: every incoming request is decided by core state.
         let gate_state = state.clone();
         let gate_clock = config.clock.clone();
         let transport = IrohBlobs::start(IrohBlobsConfig {
-            store_dir: config.data_dir.join("blobs"),
-            node_key_seed,
             reachability: config.reachability,
-            gate: Arc::new(move |root| gate_state.lock().unwrap().may_serve(root, gate_clock())),
+            connect_timeout: config.connect_timeout,
+            idle_timeout: config.idle_timeout,
+            gc_interval: config.gc_interval,
+            ..IrohBlobsConfig::new(
+                config.data_dir.join("blobs"),
+                *node_key_seed,
+                Arc::new(move |root| locked(&gate_state).may_serve(root, gate_clock())),
+            )
         })
         .await?;
 
-        let node = Self {
+        let mut node = Self {
             transport,
             state,
             data_dir: config.data_dir,
             clock: config.clock,
+            quarantined,
         };
-        node.load().await?;
+        // The endpoint is bound and the store is open. If loading fails,
+        // release both rather than leave them behind a failed start.
+        if let Err(error) = node.load().await {
+            node.transport.shutdown().await;
+            return Err(error);
+        }
         Ok(node)
     }
 }
 
 impl<T: BlobTransport> Node<T> {
-    /// Reloads manifests, keys and copy progress from the data directory.
-    async fn load(&self) -> Result<(), NodeError> {
-        for key in storage::load_artist_keys(&self.data_dir)? {
-            self.state.lock().unwrap().add_authority(key.public());
+    fn state(&self) -> MutexGuard<'_, State> {
+        locked(&self.state)
+    }
+
+    /// Reloads keys, manifests, revocations and copies from the data
+    /// directory. Everything is verified again. A file that does not verify
+    /// is quarantined and loading goes on.
+    async fn load(&mut self) -> Result<(), NodeError> {
+        let dir = self.data_dir.clone();
+        let mut quarantined = std::mem::take(&mut self.quarantined);
+
+        for key in storage::load_artist_keys(&dir, &mut quarantined)? {
+            self.state().add_authority(key.public());
         }
-        for bytes in storage::load_manifests(&self.data_dir)? {
-            // Stored manifests are verified again on every start.
-            let manifest = SignedManifest::decode(&bytes)?;
-            self.state.lock().unwrap().apply_manifest(manifest).ok();
-        }
-        let manifests = self.state.lock().unwrap().manifests();
-        for manifest in manifests {
-            for bitrate in state::common_bitrates(&manifest) {
-                let mut copy = LocalCopy::new(&manifest, bitrate)
-                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
-                if self.sync_copy(&mut copy).await? {
-                    self.state.lock().unwrap().put_copy(copy);
+        let manifests =
+            storage::load_signed(&dir, Signed::Manifest, MAX_MANIFEST_BYTES, &mut quarantined)?;
+        for (path, bytes) in manifests {
+            match SignedManifest::decode(&bytes) {
+                // Order does not matter: the record keeps what ranks.
+                Ok(manifest) => {
+                    self.state().apply_manifest(manifest).ok();
                 }
+                Err(_) => quarantined.push(storage::quarantine(&dir, &path)?),
             }
         }
+        // Revocations after manifests, so that they also account for every
+        // blob of what they revoke.
+        let revocations = storage::load_signed(
+            &dir,
+            Signed::Revocation,
+            MAX_REVOCATION_BYTES,
+            &mut quarantined,
+        )?;
+        for (path, bytes) in revocations {
+            match SignedRevocation::decode(&bytes) {
+                // Deleting again finishes a deletion that was interrupted.
+                Ok(revocation) => {
+                    self.apply_revocation(&revocation).await?;
+                }
+                Err(_) => quarantined.push(storage::quarantine(&dir, &path)?),
+            }
+        }
+        for (manifest_hash, bitrate) in storage::marked_copies(&dir)? {
+            let manifest = self.state().manifest(&manifest_hash);
+            let copy = manifest
+                .filter(|manifest| !self.state().is_revoked(&manifest.key()))
+                .and_then(|manifest| LocalCopy::new(&manifest, bitrate).ok());
+            match copy {
+                Some(mut copy) => {
+                    self.sync_copy(&mut copy).await?;
+                    self.state().put_copy(copy);
+                }
+                None => storage::unmark_copy(&dir, manifest_hash, bitrate),
+            }
+        }
+        self.quarantined = quarantined;
         Ok(())
     }
 
     /// Brings a copy's verified marks in line with what the store holds.
-    /// The store only ever holds bytes verified against their root. Returns
-    /// whether the copy holds any audio at all.
-    async fn sync_copy(&self, copy: &mut LocalCopy) -> Result<bool, NodeError> {
-        let mut any = false;
+    /// The store only ever holds bytes verified against their root; a blob
+    /// whose size is not the one the manifest states counts for nothing.
+    async fn sync_copy(&self, copy: &mut LocalCopy) -> Result<(), NodeError> {
         let blobs: Vec<(Blake3Hash, u64)> = copy.blobs().collect();
         for (track, (root, size)) in blobs.into_iter().enumerate() {
             let local = self.transport.local(root).await?;
-            if let Some(actual) = local.size {
-                if actual != size {
-                    return Err(NodeError::SizeMismatch {
-                        what: format!("track {}", track + 1),
-                        expected: size,
-                        actual,
-                    });
-                }
+            if local.size.is_some_and(|actual| actual != size) {
+                continue;
             }
             for range in local.verified {
-                any = true;
                 copy.mark_range_verified(track, range).ok();
             }
         }
-        if self.transport.local(copy.artwork()).await?.complete {
+        let artwork = self.transport.local(copy.artwork()).await?;
+        if artwork.complete && artwork.size == Some(copy.artwork_size()) {
             copy.mark_artwork_verified();
         }
-        Ok(any)
+        Ok(())
+    }
+
+    /// Starts keeping a copy: remembers it across restarts and records what
+    /// the store already holds of it.
+    async fn keep_copy(&self, mut copy: LocalCopy) -> Result<(), NodeError> {
+        storage::mark_copy(&self.data_dir, copy.manifest_hash(), copy.bitrate())?;
+        self.sync_copy(&mut copy).await?;
+        self.state().put_copy(copy);
+        Ok(())
     }
 
     /// The current time, from the node's clock.
@@ -243,102 +337,221 @@ impl<T: BlobTransport> Node<T> {
         &self.transport
     }
 
+    /// Files that could not be read or did not verify when the node
+    /// started, and were moved to `quarantine/` in the data directory.
+    pub fn quarantined(&self) -> &[PathBuf] {
+        &self.quarantined
+    }
+
+    /// Cases seen of two different manifests claiming the same version of a
+    /// release: a sign of a compromised or careless artist key. Kept in
+    /// memory for reporting.
+    pub fn anomalies(&self) -> Vec<Anomaly> {
+        self.state().anomalies()
+    }
+
     /// Stores an artist key in the data directory and treats this node as an
-    /// authority for that artist's releases: the artist's own node learns of
-    /// a revocation the moment it is made, so its revocation check is always
-    /// fresh.
+    /// authority for that artist's releases: the artist's own node is where
+    /// a revocation is made, so its revocation check is always fresh.
     pub fn add_artist_key(&self, seed: [u8; 32]) -> Result<PublicKey, NodeError> {
-        let key = SecretKey::from_seed(seed);
-        storage::store_artist_key(&self.data_dir, &seed, &key.public())?;
-        self.state.lock().unwrap().add_authority(key.public());
-        Ok(key.public())
+        let seed = zeroize::Zeroizing::new(seed);
+        let public = storage::store_artist_key(&self.data_dir, &seed)?;
+        self.state().add_authority(public);
+        Ok(public)
     }
 
     /// The artist keys stored on this node.
     pub fn artist_keys(&self) -> Result<Vec<SecretKey>, NodeError> {
-        storage::load_artist_keys(&self.data_dir)
+        Ok(storage::load_artist_keys(&self.data_dir, &mut Vec::new())?)
+    }
+
+    /// The highest-ranking manifest this node knows for a release.
+    pub fn latest_manifest(&self, release: &ReleaseKey) -> Option<SignedManifest> {
+        self.state().latest(release)
     }
 
     /// Publishes a release from this node: stores the signed manifest, the
-    /// artwork and every rendition, after checking each file against the
-    /// manifest. `files` maps a rendition's BLAKE3 root to its file.
+    /// artwork and every rendition. `files` maps a rendition's BLAKE3 root
+    /// to its file.
+    ///
+    /// Every file is hashed and measured against the manifest first, and the
+    /// manifest is checked against what the node already knows. Only if all
+    /// of it is right is anything stored.
     pub async fn publish(
         &self,
         manifest: &SignedManifest,
         files: &HashMap<Blake3Hash, PathBuf>,
         artwork: &Path,
     ) -> Result<(), NodeError> {
-        let mismatch = |path: &Path, reason: &str| NodeError::FileMismatch {
-            path: path.to_owned(),
-            reason: reason.to_owned(),
+        let body = manifest.manifest();
+        // What must be stored: (file, root, size, what it is).
+        let mut wanted = vec![(
+            artwork,
+            body.artwork.blake3_root,
+            body.artwork.size,
+            "the artwork".to_owned(),
+        )];
+        for track in &body.tracks {
+            for rendition in &track.renditions {
+                let what = format!("\"{}\" at {} bit/s", track.title, rendition.bitrate);
+                let path = files
+                    .get(&rendition.blake3_root)
+                    .ok_or(NodeError::NoSource { what: what.clone() })?;
+                wanted.push((path, rendition.blake3_root, rendition.size, what));
+            }
+        }
+        let check = |path: &Path, root, size, what: &str, actual: (Blake3Hash, u64)| {
+            let reason = if actual.0 != root {
+                "hash"
+            } else if actual.1 != size {
+                "size"
+            } else {
+                return Ok(());
+            };
+            Err(NodeError::FileMismatch {
+                path: path.to_owned(),
+                reason: format!("its {reason} is not that of {what}"),
+            })
         };
-        // Check everything before storing anything.
-        for track in &manifest.manifest().tracks {
-            for rendition in &track.renditions {
-                if !files.contains_key(&rendition.blake3_root) {
-                    return Err(NodeError::NoSource {
-                        what: format!("\"{}\" at {} bit/s", track.title, rendition.bitrate),
-                    });
+        for (path, root, size, what) in &wanted {
+            check(path, *root, *size, what, storage::hash_file(path)?)?;
+        }
+        if self.state().is_revoked(&manifest.key()) {
+            return Err(NodeError::Revoked);
+        }
+
+        // Store. A file can still change under us between the check and
+        // now, so the store's own answer is checked too, and a failure
+        // takes back what this call added.
+        let mut added = Vec::new();
+        let stored = async {
+            for (path, root, size, what) in &wanted {
+                if self.transport.local(*root).await?.complete {
+                    continue;
                 }
+                let actual = self.transport.add_file(path).await?;
+                added.push(actual.0);
+                check(path, *root, *size, what, actual)?;
             }
+            self.accept_manifest(manifest).await?;
+            Ok::<(), NodeError>(())
         }
-        let (artwork_root, _) = self.transport.add_file(artwork).await?;
-        if artwork_root != manifest.manifest().artwork.blake3_root {
-            return Err(mismatch(
-                artwork,
-                "its hash is not the manifest's artwork hash",
-            ));
+        .await;
+        if let Err(error) = stored {
+            self.discard(&added).await?;
+            return Err(error);
         }
-        for track in &manifest.manifest().tracks {
-            for rendition in &track.renditions {
-                let path = &files[&rendition.blake3_root];
-                let (root, size) = self.transport.add_file(path).await?;
-                if root != rendition.blake3_root {
-                    return Err(mismatch(path, "its hash is not the rendition's root"));
-                }
-                if size != rendition.size {
-                    return Err(mismatch(path, "its size is not the rendition's size"));
-                }
-            }
-        }
-        self.accept_manifest(manifest).await?;
         for bitrate in state::common_bitrates(manifest) {
-            let mut copy =
+            let copy =
                 LocalCopy::new(manifest, bitrate).map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
-            self.sync_copy(&mut copy).await?;
-            self.state.lock().unwrap().put_copy(copy);
+            self.keep_copy(copy).await?;
         }
         Ok(())
     }
 
-    /// Records a verified manifest: in the release record, on disk, and in
-    /// the blob store so other peers can fetch it by hash.
-    async fn accept_manifest(&self, manifest: &SignedManifest) -> Result<(), NodeError> {
-        self.state
-            .lock()
-            .unwrap()
+    /// Deletes blobs that turned out not to be wanted, sparing any that a
+    /// standing release accounts for.
+    async fn discard(&self, roots: &[Blake3Hash]) -> Result<(), NodeError> {
+        let unreferenced: Vec<Blake3Hash> = {
+            let state = self.state();
+            roots
+                .iter()
+                .copied()
+                .filter(|root| !state.is_referenced(root))
+                .collect()
+        };
+        Ok(self.transport.delete(&unreferenced).await?)
+    }
+
+    /// Takes a verified manifest into the node: the release record, the
+    /// data directory, and the blob store so that other peers can fetch it
+    /// by hash.
+    ///
+    /// The record's verdict is acted on. A manifest of a revoked release is
+    /// refused. A stale one (a higher version that this node holds is
+    /// already on air, so this one never will be again) is refused and not
+    /// kept. When two different manifests claim one version, the conflict
+    /// is recorded for reporting whichever of them ranks higher.
+    async fn accept_manifest(&self, manifest: &SignedManifest) -> Result<Applied, NodeError> {
+        let applied = self
+            .state()
             .apply_manifest(manifest.clone())
             .map_err(|_| NodeError::Revoked)?;
-        storage::store_manifest(&self.data_dir, manifest)?;
+        if applied.outcome == ManifestOutcome::Stale {
+            return Err(NodeError::Stale);
+        }
+        storage::store_signed(
+            &self.data_dir,
+            Signed::Manifest,
+            manifest.hash(),
+            manifest.as_bytes(),
+        )?;
         let root = self
             .transport
             .add_bytes(manifest.as_bytes().to_vec())
             .await?;
         debug_assert_eq!(root, manifest.hash());
-        Ok(())
+        Ok(applied)
+    }
+
+    /// Revokes a release of an artist whose key this node holds: signs the
+    /// revocation, applies it here and returns it. Spreading it to other
+    /// peers is the job of gossip (M4); until then they stop serving when
+    /// they can no longer confirm the release with a peer that serves it.
+    pub async fn revoke(&self, release: ReleaseKey) -> Result<SignedRevocation, NodeError> {
+        if !self.state().knows(&release) {
+            return Err(NodeError::UnknownRelease);
+        }
+        let key = self
+            .artist_keys()?
+            .into_iter()
+            .find(|key| key.public() == release.artist_pubkey)
+            .ok_or(NodeError::NoArtistKey(release.artist_pubkey))?;
+        let revocation = Revocation {
+            artist_pubkey: release.artist_pubkey,
+            release_id: release.release_id,
+            revoked_at: self.now(),
+        }
+        .sign(&key)?;
+        self.apply_revocation(&revocation).await?;
+        Ok(revocation)
+    }
+
+    /// Applies a verified revocation, from this node's own artist or from
+    /// anyone else. The release is revoked for good: its copies are dropped,
+    /// its manifests are no longer served, and its blobs are deleted from
+    /// the store unless a release that still stands names them too. The
+    /// revocation is kept, so the release stays revoked across restarts and
+    /// its manifests are refused if they are offered again. Returns whether
+    /// the revocation was news.
+    pub async fn apply_revocation(&self, revocation: &SignedRevocation) -> Result<bool, NodeError> {
+        // On disk first: once any effect is visible, a restart must not
+        // forget the cause.
+        storage::store_signed(
+            &self.data_dir,
+            Signed::Revocation,
+            revocation.hash(),
+            revocation.as_bytes(),
+        )?;
+        let revoked = self
+            .state()
+            .apply_revocation(revocation.clone())
+            .expect("a record is looked up by the revocation's own release key");
+        for (manifest_hash, bitrate) in &revoked.dropped {
+            storage::unmark_copy(&self.data_dir, *manifest_hash, *bitrate);
+        }
+        self.transport.delete(&revoked.orphans).await?;
+        Ok(revoked.new)
     }
 
     /// Every manifest held, with its state and local copies.
     pub fn releases(&self) -> Vec<ReleaseInfo> {
-        self.state.lock().unwrap().releases(self.now())
+        self.state().releases(self.now())
     }
 
     /// The state of the local copy of a manifest at a bitrate, if any.
     pub fn copy_state(&self, manifest_hash: Blake3Hash, bitrate: u32) -> Option<CopyState> {
-        self.state
-            .lock()
-            .unwrap()
-            .copy_state(manifest_hash, bitrate, self.now())
+        self.state().copy_state(manifest_hash, bitrate, self.now())
     }
 
     /// Writes the tracks of a playable copy to `out_dir` as Ogg Opus files,
@@ -351,7 +564,7 @@ impl<T: BlobTransport> Node<T> {
         out_dir: &Path,
     ) -> Result<Vec<PathBuf>, NodeError> {
         let (manifest, copy_state) = {
-            let state = self.state.lock().unwrap();
+            let state = self.state();
             let manifest = state
                 .manifest(&manifest_hash)
                 .ok_or(NodeError::UnknownManifest(manifest_hash))?;

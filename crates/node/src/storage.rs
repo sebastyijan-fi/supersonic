@@ -2,46 +2,38 @@
 //!
 //! ```text
 //! <data_dir>/
-//!   node.key            network identity seed (hex), created on first start
-//!   artist-keys/<pubkey>.key   artist signing key seeds (hex)
-//!   manifests/<hash>.manifest  signed manifests, canonical CBOR
-//!   blobs/              the transport's blob store
+//!   node.key                          network identity seed (hex)
+//!   artist-keys/<pubkey>.key          artist signing key seeds (hex)
+//!   manifests/<hash>.manifest         signed manifests, canonical CBOR
+//!   revocations/<hash>.revocation     signed revocations, canonical CBOR
+//!   copies/<manifest hash>-<bitrate>.copy   marks a copy this node keeps
+//!   quarantine/                       files that could not be read
+//!   blobs/                            the transport's blob store
 //! ```
 //!
-//! Key files are created readable by the owner only.
+//! Every file is written whole or not at all: to a temporary file in the
+//! same directory first, then moved into place. A file that cannot be read
+//! or does not verify is moved to `quarantine/` and the node carries on;
+//! one bad file must not keep a node from starting.
+//!
+//! Key files are created readable by the owner only (on Unix), are never
+//! overwritten, and their contents are wiped from memory after use.
 
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use supersonic_core::keys::SecretKey;
-use supersonic_core::manifest::SignedManifest;
 use supersonic_core::types::{Blake3Hash, PublicKey};
+use zeroize::Zeroizing;
 
-use crate::NodeError;
+/// Whether key files are protected by file permissions on this platform.
+/// Where this is `false` (anything but Unix) a key file is as readable as
+/// its directory, and the user has to be told.
+pub const KEY_FILES_ARE_PRIVATE: bool = cfg!(unix);
 
-fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(contents.as_bytes())
-}
-
-fn read_seed(path: &Path) -> Result<[u8; 32], NodeError> {
-    // A seed has the same shape as a BLAKE3 hash: 32 bytes of hex.
-    std::fs::read_to_string(path)?
-        .trim()
-        .parse::<Blake3Hash>()
-        .map(|seed| *seed.as_bytes())
-        .map_err(|_| NodeError::BadKeyFile(path.to_owned()))
-}
-
-fn hex(seed: &[u8; 32]) -> String {
-    Blake3Hash::from_bytes(*seed).to_string()
-}
+/// A 32-byte secret that is wiped when dropped.
+pub(crate) type Seed = Zeroizing<[u8; 32]>;
 
 /// Fresh key material from the operating system.
 pub fn random_seed() -> [u8; 32] {
@@ -50,34 +42,167 @@ pub fn random_seed() -> [u8; 32] {
     seed
 }
 
-pub(crate) fn load_or_create_seed(path: &Path) -> Result<[u8; 32], NodeError> {
-    if path.exists() {
-        return read_seed(path);
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Lowercase hex of a seed, in a buffer that is wiped when dropped. Secrets
+/// do not pass through `String` or the formatting machinery.
+fn seed_to_hex(seed: &[u8; 32]) -> Zeroizing<[u8; 64]> {
+    let mut hex = Zeroizing::new([0u8; 64]);
+    for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(seed) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 0x0f)];
     }
-    let seed = random_seed();
-    write_private(path, &hex(&seed))?;
-    Ok(seed)
+    hex
 }
 
-pub(crate) fn store_artist_key(
+/// The seed in a key file's contents: exactly 64 hex digits, optionally
+/// followed by whitespace.
+fn seed_from_hex(text: &[u8]) -> Option<Seed> {
+    let end = text
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(0, |last| last + 1);
+    let text = &text[..end];
+    if text.len() != 64 {
+        return None;
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    let mut seed = Zeroizing::new([0u8; 32]);
+    for (byte, pair) in seed.iter_mut().zip(text.as_chunks::<2>().0) {
+        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(seed)
+}
+
+fn temp_path(target: &Path) -> PathBuf {
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).expect("the operating system provides randomness");
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    target.with_file_name(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(nonce)))
+}
+
+fn write_new(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+/// Writes `contents` to `path`, replacing what is there, so that a reader
+/// (or a crash) sees either the old file or the complete new one.
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = temp_path(path);
+    let written = write_new(&temp, contents, false).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        fs::remove_file(&temp).ok();
+    }
+    written
+}
+
+/// Creates the private file `path` with `contents`, complete or not at all,
+/// and never over an existing file. Returns `false`, leaving the existing
+/// file alone, if there already is one. There is no window between checking
+/// and creating: the link step fails if the name is taken.
+fn create_private(path: &Path, contents: &[u8]) -> io::Result<bool> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = temp_path(path);
+    let created = write_new(&temp, contents, true).and_then(|()| fs::hard_link(&temp, path));
+    fs::remove_file(&temp).ok();
+    match created {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_seed(path: &Path) -> io::Result<Option<Seed>> {
+    let mut contents = Zeroizing::new(Vec::new());
+    File::open(path)?.take(1024).read_to_end(&mut contents)?;
+    Ok(seed_from_hex(&contents))
+}
+
+/// Moves a file that cannot be used out of the way, keeping it for the
+/// user to look at. Returns where it went.
+pub(crate) fn quarantine(data_dir: &Path, path: &Path) -> io::Result<PathBuf> {
+    let dir = data_dir.join("quarantine");
+    fs::create_dir_all(&dir)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "unnamed".to_owned());
+    let mut target = dir.join(&name);
+    let mut n = 1;
+    while target.exists() {
+        target = dir.join(format!("{name}.{n}"));
+        n += 1;
+    }
+    fs::rename(path, &target)?;
+    Ok(target)
+}
+
+/// The node's network identity: read from `path`, or created there on first
+/// start. A file that is not a seed is quarantined and replaced; a network
+/// identity, unlike an artist key, is not worth refusing to start over.
+pub(crate) fn load_or_create_seed(
     data_dir: &Path,
-    seed: &[u8; 32],
-    public: &PublicKey,
-) -> Result<(), NodeError> {
-    let dir = data_dir.join("artist-keys");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{public}.key"));
-    if !path.exists() {
-        write_private(&path, &hex(seed))?;
+    path: &Path,
+    quarantined: &mut Vec<PathBuf>,
+) -> io::Result<Seed> {
+    loop {
+        match read_seed(path) {
+            Ok(Some(seed)) => return Ok(seed),
+            Ok(None) => quarantined.push(quarantine(data_dir, path)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let seed = Zeroizing::new(random_seed());
+                // If another process got there first, read what it wrote.
+                if create_private(path, &seed_to_hex(&seed)[..])? {
+                    return Ok(seed);
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
-    Ok(())
 }
 
-fn files_in(dir: &Path, extension: &str) -> Result<Vec<PathBuf>, NodeError> {
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?
+fn artist_key_path(data_dir: &Path, public: &PublicKey) -> PathBuf {
+    data_dir.join("artist-keys").join(format!("{public}.key"))
+}
+
+/// Stores an artist key. An existing file for the same key is left alone.
+pub(crate) fn store_artist_key(data_dir: &Path, seed: &[u8; 32]) -> io::Result<PublicKey> {
+    let public = SecretKey::from_seed(*seed).public();
+    create_private(&artist_key_path(data_dir, &public), &seed_to_hex(seed)[..])?;
+    Ok(public)
+}
+
+fn files_in(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths: Vec<PathBuf> = entries
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .map(|entry| entry.path())
@@ -87,28 +212,126 @@ fn files_in(dir: &Path, extension: &str) -> Result<Vec<PathBuf>, NodeError> {
     Ok(paths)
 }
 
-pub(crate) fn load_artist_keys(data_dir: &Path) -> Result<Vec<SecretKey>, NodeError> {
-    files_in(&data_dir.join("artist-keys"), "key")?
-        .iter()
-        .map(|path| read_seed(path).map(SecretKey::from_seed))
-        .collect()
+/// The artist keys stored on this node. A key file that is unreadable, is
+/// not a seed, or is not the key its name says is quarantined.
+pub(crate) fn load_artist_keys(
+    data_dir: &Path,
+    quarantined: &mut Vec<PathBuf>,
+) -> io::Result<Vec<SecretKey>> {
+    let mut keys = Vec::new();
+    for path in files_in(&data_dir.join("artist-keys"), "key")? {
+        let key = read_seed(&path)
+            .ok()
+            .flatten()
+            .map(|seed| SecretKey::from_seed(*seed))
+            .filter(|key| path == artist_key_path(data_dir, &key.public()));
+        match key {
+            Some(key) => keys.push(key),
+            None => quarantined.push(quarantine(data_dir, &path)?),
+        }
+    }
+    Ok(keys)
 }
 
-pub(crate) fn store_manifest(data_dir: &Path, manifest: &SignedManifest) -> Result<(), NodeError> {
-    let dir = data_dir.join("manifests");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join(format!("{}.manifest", manifest.hash())),
-        manifest.as_bytes(),
-    )?;
-    Ok(())
+/// The two kinds of signed message kept as files.
+#[derive(Clone, Copy)]
+pub(crate) enum Signed {
+    Manifest,
+    Revocation,
 }
 
-pub(crate) fn load_manifests(data_dir: &Path) -> Result<Vec<Vec<u8>>, NodeError> {
-    files_in(&data_dir.join("manifests"), "manifest")?
-        .iter()
-        .map(|path| std::fs::read(path).map_err(NodeError::from))
-        .collect()
+impl Signed {
+    fn dir(self) -> &'static str {
+        match self {
+            Signed::Manifest => "manifests",
+            Signed::Revocation => "revocations",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Signed::Manifest => "manifest",
+            Signed::Revocation => "revocation",
+        }
+    }
+}
+
+pub(crate) fn store_signed(
+    data_dir: &Path,
+    kind: Signed,
+    hash: Blake3Hash,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let name = format!("{hash}.{}", kind.extension());
+    write_atomic(&data_dir.join(kind.dir()).join(name), bytes)
+}
+
+/// Every stored message of one kind, with the file it came from. Files that
+/// cannot be read are quarantined; whether the contents verify is for the
+/// caller to decide (and to quarantine).
+pub(crate) fn load_signed(
+    data_dir: &Path,
+    kind: Signed,
+    max_bytes: usize,
+    quarantined: &mut Vec<PathBuf>,
+) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut loaded = Vec::new();
+    for path in files_in(&data_dir.join(kind.dir()), kind.extension())? {
+        let too_large = fs::metadata(&path).is_ok_and(|meta| meta.len() > max_bytes as u64);
+        match fs::read(&path) {
+            Ok(bytes) if !too_large => loaded.push((path, bytes)),
+            _ => quarantined.push(quarantine(data_dir, &path)?),
+        }
+    }
+    Ok(loaded)
+}
+
+fn copy_marker(data_dir: &Path, manifest_hash: Blake3Hash, bitrate: u32) -> PathBuf {
+    data_dir
+        .join("copies")
+        .join(format!("{manifest_hash}-{bitrate}.copy"))
+}
+
+/// Records that this node keeps a copy of a manifest at a bitrate. What the
+/// copy holds is read back from the blob store; the marker is what makes a
+/// copy that holds little or nothing yet survive a restart.
+pub(crate) fn mark_copy(
+    data_dir: &Path,
+    manifest_hash: Blake3Hash,
+    bitrate: u32,
+) -> io::Result<()> {
+    write_atomic(&copy_marker(data_dir, manifest_hash, bitrate), b"")
+}
+
+pub(crate) fn unmark_copy(data_dir: &Path, manifest_hash: Blake3Hash, bitrate: u32) {
+    fs::remove_file(copy_marker(data_dir, manifest_hash, bitrate)).ok();
+}
+
+/// The copies this node keeps. Markers that cannot be understood are
+/// removed: they hold no information.
+pub(crate) fn marked_copies(data_dir: &Path) -> io::Result<Vec<(Blake3Hash, u32)>> {
+    let mut copies = Vec::new();
+    for path in files_in(&data_dir.join("copies"), "copy")? {
+        let parsed = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.split_once('-'))
+            .and_then(|(hash, bitrate)| Some((hash.parse().ok()?, bitrate.parse().ok()?)));
+        match parsed {
+            Some(copy) => copies.push(copy),
+            None => {
+                fs::remove_file(&path).ok();
+            }
+        }
+    }
+    Ok(copies)
+}
+
+/// BLAKE3 hash and size of a file, read in pieces.
+pub(crate) fn hash_file(path: &Path) -> io::Result<(Blake3Hash, u64)> {
+    let mut hasher = blake3::Hasher::new();
+    let size = io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok((Blake3Hash::from_bytes(*hasher.finalize().as_bytes()), size))
 }
 
 /// A track title made safe to use as a file name.
@@ -146,35 +369,129 @@ mod tests {
     }
 
     #[test]
-    fn seed_is_created_once_and_kept_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("node.key");
-        let first = load_or_create_seed(&path).unwrap();
-        assert_eq!(load_or_create_seed(&path).unwrap(), first);
-        assert_ne!(first, [0; 32]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+    fn seed_hex_round_trips_and_rejects_everything_else() {
+        // TEST-ONLY seeds.
+        for seed in [[0u8; 32], [0xff; 32], core::array::from_fn(|i| i as u8 * 7)] {
+            let hex = seed_to_hex(&seed);
+            assert!(hex
+                .iter()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            assert_eq!(*seed_from_hex(&hex[..]).unwrap(), seed);
         }
-        std::fs::write(&path, "not hex").unwrap();
-        assert!(matches!(
-            load_or_create_seed(&path),
-            Err(NodeError::BadKeyFile(_))
-        ));
+        let hex = seed_to_hex(&[0xab; 32]);
+        let mut with_newline = hex.to_vec();
+        with_newline.extend_from_slice(b"\r\n");
+        assert_eq!(*seed_from_hex(&with_newline).unwrap(), [0xab; 32]);
+        assert_eq!(*seed_from_hex(&b"AB".repeat(32)).unwrap(), [0xab; 32]);
+        assert!(seed_from_hex(b"").is_none());
+        assert!(seed_from_hex(&hex[..63]).is_none());
+        assert!(seed_from_hex(&b"ab".repeat(33)).is_none());
+        assert!(seed_from_hex(&b"zz".repeat(32)).is_none());
+        assert!(seed_from_hex(&b"+1".repeat(32)).is_none());
+        let mut inner_space = hex.to_vec();
+        inner_space[10] = b' ';
+        assert!(seed_from_hex(&inner_space).is_none());
     }
 
     #[test]
-    fn artist_keys_round_trip() {
+    fn seed_is_created_once_and_kept_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.key");
+        let mut quarantined = Vec::new();
+        let first = load_or_create_seed(dir.path(), &path, &mut quarantined).unwrap();
+        let again = load_or_create_seed(dir.path(), &path, &mut quarantined).unwrap();
+        assert_eq!(*again, *first);
+        assert_ne!(*first, [0; 32]);
+        assert!(quarantined.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // No temporary files are left behind.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_key_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("some.key");
+        assert!(create_private(&path, b"first").unwrap());
+        assert!(!create_private(&path, b"second").unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+    }
+
+    #[test]
+    fn a_corrupt_identity_is_quarantined_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.key");
+        fs::write(&path, "not hex").unwrap();
+        let mut quarantined = Vec::new();
+        let seed = load_or_create_seed(dir.path(), &path, &mut quarantined).unwrap();
+        assert_eq!(quarantined, vec![dir.path().join("quarantine/node.key")]);
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), b"not hex");
+        assert_eq!(*read_seed(&path).unwrap().unwrap(), *seed);
+    }
+
+    #[test]
+    fn artist_keys_round_trip_and_bad_ones_are_quarantined() {
         let dir = tempfile::tempdir().unwrap();
         // TEST-ONLY key from a fixed public seed.
         let seed = [7u8; 32];
-        let public = SecretKey::from_seed(seed).public();
-        store_artist_key(dir.path(), &seed, &public).unwrap();
-        store_artist_key(dir.path(), &seed, &public).unwrap();
-        let keys = load_artist_keys(dir.path()).unwrap();
+        let public = store_artist_key(dir.path(), &seed).unwrap();
+        assert_eq!(store_artist_key(dir.path(), &seed).unwrap(), public);
+        assert_eq!(public, SecretKey::from_seed(seed).public());
+
+        let keys_dir = dir.path().join("artist-keys");
+        // Garbage, and a valid seed filed under the wrong name.
+        fs::write(keys_dir.join("garbage.key"), "hello").unwrap();
+        let other = PublicKey::from_bytes([1; 32]);
+        fs::write(
+            keys_dir.join(format!("{other}.key")),
+            &seed_to_hex(&[8; 32])[..],
+        )
+        .unwrap();
+
+        let mut quarantined = Vec::new();
+        let keys = load_artist_keys(dir.path(), &mut quarantined).unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].public(), public);
+        assert_eq!(quarantined.len(), 2);
+        assert_eq!(files_in(&keys_dir, "key").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn atomic_writes_replace_whole_files_and_leave_no_temporaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/file.bin");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two, longer").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two, longer");
+        assert_eq!(fs::read_dir(dir.path().join("sub")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_markers_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = Blake3Hash::of(b"manifest");
+        mark_copy(dir.path(), hash, 128_000).unwrap();
+        mark_copy(dir.path(), hash, 64_000).unwrap();
+        mark_copy(dir.path(), hash, 64_000).unwrap();
+        fs::write(dir.path().join("copies/nonsense.copy"), "").unwrap();
+        let mut copies = marked_copies(dir.path()).unwrap();
+        copies.sort();
+        assert_eq!(copies, vec![(hash, 64_000), (hash, 128_000)]);
+        unmark_copy(dir.path(), hash, 64_000);
+        assert_eq!(marked_copies(dir.path()).unwrap(), vec![(hash, 128_000)]);
+    }
+
+    #[test]
+    fn files_are_hashed_without_loading_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        let data = vec![5u8; 200_000];
+        fs::write(&path, &data).unwrap();
+        assert_eq!(hash_file(&path).unwrap(), (Blake3Hash::of(&data), 200_000));
     }
 }

@@ -7,13 +7,19 @@
 //! when a source fails the next one continues where it stopped. A source
 //! that sends data not matching the hash is rejected for the rest of the
 //! fetch.
+//!
+//! Nothing is asked for without a size limit. A manifest is at most
+//! `MAX_MANIFEST_BYTES`; everything else has its exact size stated in the
+//! manifest, which core has already capped. The transport establishes a
+//! blob's real size before requesting its content and refuses a mismatch.
 
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, LocalCopy};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
+use supersonic_core::release::Anomaly;
 use supersonic_core::types::Blake3Hash;
-use supersonic_net::{BlobTransport, FetchError, PeerAddr};
+use supersonic_net::{BlobTransport, FetchError, PeerAddr, SizeLimit};
 
 use crate::{Node, NodeError};
 
@@ -26,8 +32,8 @@ pub enum SourceOutcome {
     Ok,
     /// Sent data that did not match its hash. Rejected; not asked again.
     Rejected(String),
-    /// Failed at least once for another reason (unreachable, refused, did
-    /// not have the blob).
+    /// Failed at least once for another reason (unreachable, stalled,
+    /// refused, did not have the blob).
     Failed(String),
 }
 
@@ -58,6 +64,12 @@ pub struct FetchReport {
     pub sources: Vec<SourceReport>,
     /// How many times a source's data failed hash verification.
     pub hash_failures: u32,
+    /// Whether a source confirmed, in this fetch, that it serves the
+    /// release. Only that counts as a revocation check.
+    pub revocation_checked: bool,
+    /// Set if this manifest claims a version that a different manifest
+    /// already held also claims.
+    pub anomaly: Option<Anomaly>,
     /// The state of the local copy afterwards.
     pub state: CopyState,
 }
@@ -100,15 +112,29 @@ struct Session<'a, T: BlobTransport> {
 }
 
 impl<T: BlobTransport> Session<'_, T> {
-    /// Fetches one blob from the first source able to supply it.
+    /// Fetches one blob from the first source able to supply it. Returns
+    /// whether a source actually supplied any of it (`false`: it was all
+    /// here already, and nobody was asked).
     async fn blob(
         &mut self,
         root: Blake3Hash,
+        limit: SizeLimit,
         what: &str,
         is_audio: bool,
-    ) -> Result<(), NodeError> {
-        if !self.transport.local(root).await?.complete {
-            let mut done = false;
+    ) -> Result<bool, NodeError> {
+        let wrong_size = |actual| NodeError::SizeMismatch {
+            what: what.to_owned(),
+            expected: limit.max(),
+            actual,
+        };
+        let held = self.transport.local(root).await?;
+        let mut supplied = false;
+        if held.complete {
+            let size = held.size.unwrap_or_default();
+            if !limit.allows(size) {
+                return Err(wrong_size(size));
+            }
+        } else {
             for index in 0..self.sources.len() {
                 if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
                     continue;
@@ -119,7 +145,7 @@ impl<T: BlobTransport> Session<'_, T> {
                 let started = self.started;
                 let result = self
                     .transport
-                    .fetch(&peer, root, &mut |bytes| {
+                    .fetch(&peer, root, limit, &mut |bytes| {
                         if bytes > 0 && first_bytes_at.is_none() {
                             first_bytes_at = Some(started.elapsed());
                         }
@@ -139,7 +165,7 @@ impl<T: BlobTransport> Session<'_, T> {
                         if source.outcome == SourceOutcome::Unused {
                             source.outcome = SourceOutcome::Ok;
                         }
-                        done = true;
+                        supplied = true;
                         break;
                     }
                     Err(FetchError::Tampered(reason)) => {
@@ -150,10 +176,14 @@ impl<T: BlobTransport> Session<'_, T> {
                             what: what.to_owned(),
                         });
                     }
+                    // A fact about the blob, proven against its hash: no
+                    // other source can do better. The peer did nothing
+                    // wrong by having it.
+                    Err(FetchError::WrongSize { actual }) => return Err(wrong_size(actual)),
                     Err(error) => source.outcome = SourceOutcome::Failed(error.to_string()),
                 }
             }
-            if !done {
+            if !supplied {
                 return Err(NodeError::NoSource {
                     what: what.to_owned(),
                 });
@@ -162,7 +192,35 @@ impl<T: BlobTransport> Session<'_, T> {
         (self.on_event)(FetchEvent::BlobDone {
             what: what.to_owned(),
         });
-        Ok(())
+        Ok(supplied)
+    }
+
+    /// Asks the sources, in order, whether one of them serves the blob right
+    /// now. Used when nothing needed fetching, so that "it was all on disk"
+    /// is never mistaken for having checked with anyone.
+    async fn confirm(&mut self, root: Blake3Hash) -> bool {
+        for index in 0..self.sources.len() {
+            if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
+                continue;
+            }
+            let peer = self.sources[index].peer.clone();
+            match self.transport.probe(&peer, root).await {
+                Ok(_) => {
+                    if self.sources[index].outcome == SourceOutcome::Unused {
+                        self.sources[index].outcome = SourceOutcome::Ok;
+                    }
+                    return true;
+                }
+                Err(FetchError::Tampered(reason)) => {
+                    self.sources[index].outcome = SourceOutcome::Rejected(reason);
+                    self.hash_failures += 1;
+                }
+                Err(error) => {
+                    self.sources[index].outcome = SourceOutcome::Failed(error.to_string())
+                }
+            }
+        }
+        false
     }
 }
 
@@ -197,66 +255,95 @@ impl<T: BlobTransport> Node<T> {
             on_event,
         };
 
-        // 1. The manifest: content-addressed by its hash, then fully
-        //    verified (encoding, well-formedness, artist signature).
-        session.blob(manifest_hash, "the manifest", false).await?;
-        let local = self.transport.local(manifest_hash).await?;
-        if local
-            .size
-            .is_none_or(|size| size > MAX_MANIFEST_BYTES as u64)
-        {
-            return Err(supersonic_core::manifest::ManifestError::TooLarge.into());
+        // 1. The manifest: named by its hash, at most MAX_MANIFEST_BYTES,
+        //    then fully verified (encoding, limits, artist signature) and
+        //    weighed against what is already known of the release. If it
+        //    fails any of that, the bytes just fetched are thrown away.
+        let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
+        let from_a_peer = session
+            .blob(manifest_hash, limit, "the manifest", false)
+            .await?;
+        let accepted = async {
+            let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
+            let applied = self.accept_manifest(&manifest).await?;
+            Ok::<_, NodeError>((manifest, applied))
         }
-        let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
-        self.accept_manifest(&manifest).await?;
-        // Reaching a peer that holds the release is this node's revocation
-        // check until revocations travel by gossip (M4).
-        self.state.lock().unwrap().note_revocation_check(self.now());
+        .await;
+        let (manifest, applied) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                self.discard(&[manifest_hash]).await?;
+                return Err(error);
+            }
+        };
         let time_to_manifest = session.started.elapsed();
         (session.on_event)(FetchEvent::Manifest {
             title: manifest.manifest().title.clone(),
             tracks: manifest.manifest().tracks.len(),
         });
 
-        // 2. The copy, carrying over anything already held of this release.
-        let mut copy =
-            LocalCopy::new(&manifest, bitrate).map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
-        let existing = self.state.lock().unwrap().copies_of(manifest.key());
-        for other in &existing {
-            copy.carry_over_from(other);
+        // 2. The revocation check. Until revocations travel by gossip (M4),
+        //    the check is a peer confirming, now and to us, that it serves
+        //    this release's manifest; an honest peer does not serve the
+        //    manifest of a release it knows to be revoked. Having the
+        //    manifest on disk already confirms nothing, so in that case a
+        //    source is asked explicitly. No answer means no check, and the
+        //    grace period keeps running.
+        let revocation_checked = from_a_peer || session.confirm(manifest_hash).await;
+        if revocation_checked {
+            self.state()
+                .note_revocation_check(manifest.key(), self.now());
         }
 
-        // 3. Artwork may travel before the release date.
-        session
-            .blob(
-                manifest.manifest().artwork.blake3_root,
-                "the artwork",
-                false,
-            )
-            .await?;
+        // 3. The copy: the one already kept, or a new one that carries over
+        //    whatever is held of other versions of the release. It is
+        //    remembered from here on, however little it holds.
+        let kept = self.state().copy(manifest_hash, bitrate);
+        let mut copy = match kept {
+            Some(copy) => copy,
+            None => {
+                let mut copy = LocalCopy::new(&manifest, bitrate)
+                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
+                let others = self.state().copies_of(manifest.key());
+                for other in &others {
+                    copy.carry_over_from(other);
+                }
+                copy
+            }
+        };
+        self.keep_copy(copy.clone()).await?;
 
-        // 4. Audio, only once the release date has passed. Before it no
-        //    honest peer serves audio, so there is no point in asking.
-        if self.now() < manifest.release_at() {
-            (session.on_event)(FetchEvent::NotYetReleased);
-        } else {
+        // 4. Artwork, at exactly the size the manifest states. It may travel
+        //    before the release date. Then audio, only once the release
+        //    date has passed: before it no honest peer serves audio, so
+        //    there is no point in asking.
+        let artwork = manifest.manifest().artwork;
+        let fetched = async {
+            let limit = SizeLimit::Exactly(artwork.size);
+            session
+                .blob(artwork.blake3_root, limit, "the artwork", false)
+                .await?;
+            if self.now() < manifest.release_at() {
+                (session.on_event)(FetchEvent::NotYetReleased);
+                return Ok(());
+            }
             let blobs: Vec<(Blake3Hash, u64)> = copy.blobs().collect();
-            for (index, (root, _)) in blobs.into_iter().enumerate() {
+            for (index, (root, size)) in blobs.into_iter().enumerate() {
                 let title = &manifest.manifest().tracks[index].title;
                 let what = format!("track {} \"{title}\"", index + 1);
-                let fetched = session.blob(root, &what, true).await;
-                if fetched.is_err() {
-                    // Keep what was verified so a later fetch resumes.
-                    self.sync_copy(&mut copy).await?;
-                    self.state.lock().unwrap().put_copy(copy);
-                    return fetched.map(|()| unreachable!());
-                }
+                session
+                    .blob(root, SizeLimit::Exactly(size), &what, true)
+                    .await?;
             }
+            Ok::<(), NodeError>(())
         }
+        .await;
 
-        // 5. Record what the store now verifiably holds.
+        // 5. Record what the store now verifiably holds, also when the
+        //    fetch failed part-way, so that a later fetch resumes.
         self.sync_copy(&mut copy).await?;
-        self.state.lock().unwrap().put_copy(copy);
+        self.state().put_copy(copy);
+        fetched?;
         let state = self
             .copy_state(manifest_hash, bitrate)
             .expect("the copy was just stored");
@@ -268,6 +355,8 @@ impl<T: BlobTransport> Node<T> {
             elapsed: session.started.elapsed(),
             sources: session.sources,
             hash_failures: session.hash_failures,
+            revocation_checked,
+            anomaly: applied.anomaly,
             state,
         })
     }

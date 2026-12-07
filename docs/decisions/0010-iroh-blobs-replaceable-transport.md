@@ -1,6 +1,6 @@
 # 0010 — iroh-blobs as a replaceable transport
 
-- **Status:** accepted
+- **Status:** accepted; revised 2026-12-07 after the external M2 review
 - **Date:** 2026-12-07
 - **Milestone:** M2
 
@@ -40,6 +40,27 @@ root and grouping as `core` (ADR 0007).
 If iroh-blobs is not production-ready by launch we replace `IrohBlobs` with
 our own request/response over plain iroh streams, using the same bao-tree
 encoding `core` already verifies. Nothing above `net` changes.
+
+### Revision after the M2 review
+
+- `PeerAddr` used to print and parse as an iroh-blobs ticket, which put an
+  iroh-blobs format in every address users exchange and broke the promise
+  above. It now has a text form of our own: the public key in hex, then
+  `@` and a comma-separated list of socket addresses and `https://` relay
+  URLs. Nothing outside `net` depends on iroh, iroh-blobs or bao-tree, test
+  code included: the misbehaving test peer lives in `net` behind the
+  `test-util` feature.
+- `fetch` takes a `SizeLimit`. The transport first has the peer prove the
+  blob's size (its last chunk, verified against the root) and refuses a
+  blob of the wrong size before requesting any content.
+- Connecting and waiting on a quiet peer both time out (10 s and 20 s by
+  default).
+- `probe` asks a peer whether it serves a blob now; `delete` removes blobs.
+  With iroh-blobs, deletion is removing our tag and letting its collector
+  reclaim the bytes, so the store now runs its collector (every 5 minutes
+  by default) and every blob we keep is tagged.
+- The connection cache is bounded and drops closed connections; `shutdown`
+  closes the store as well as the endpoint.
 
 ## Alternatives
 

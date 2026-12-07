@@ -108,7 +108,10 @@ needs encryption and is not part of protocol version 0 (ADR 0009).
 
 A peer that has been unreachable for longer than the grace period keeps
 playing its copies but MUST NOT serve any chunk until it has checked again. A
-peer that has never checked does not serve.
+peer that has never checked does not serve. A check stamped later than the
+present time (the clock went backwards) has no known age and counts as
+stale. The check is per release; what counts as one is in
+[`transfer.md`](transfer.md).
 
 ### Upgrading to a new version
 

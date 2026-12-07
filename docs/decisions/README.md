@@ -19,3 +19,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0011](0011-ingest-ffmpeg-and-gain.md) | Ingest with ffmpeg; gain reference −23 LUFS | accepted |
 | [0012](0012-node-serve-gate-and-interim-revocation-check.md) | Node serve gate and interim revocation check | accepted |
 | [0013](0013-untrusted-manifests-and-hard-limits.md) | Manifests are untrusted input: hard limits and `artwork.size` | accepted |
+| [0014](0014-signed-revocation-status.md) | Signed revocation status statements | proposed |

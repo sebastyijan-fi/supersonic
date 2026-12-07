@@ -13,12 +13,12 @@ workspace = true
 [dependencies]
 supersonic-core.workspace = true
 supersonic-net.workspace = true
+blake3.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-bao-tree.workspace = true
-iroh.workspace = true
-iroh-blobs.workspace = true
+supersonic-net = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

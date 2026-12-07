@@ -3418,10 +3418,12 @@ dependencies = [
 name = "supersonic-net"
 version = "0.0.0"
 dependencies = [
+ "bao-tree",
  "iroh",
  "iroh-blobs",
  "n0-future",
  "supersonic-core",
+ "supersonic-net",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3431,15 +3433,14 @@ dependencies = [
 name = "supersonic-node"
 version = "0.0.0"
 dependencies = [
- "bao-tree",
+ "blake3",
  "getrandom 0.3.4",
- "iroh",
- "iroh-blobs",
  "supersonic-core",
  "supersonic-net",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

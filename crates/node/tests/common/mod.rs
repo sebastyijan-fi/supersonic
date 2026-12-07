@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, DEFAULT_REVOCATION_GRACE_SECS};
 use supersonic_core::keys::SecretKey;
@@ -15,7 +16,8 @@ use supersonic_core::manifest::{
 };
 use supersonic_core::release::ReleaseState;
 use supersonic_core::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
-use supersonic_net::BlobTransport;
+pub use supersonic_net::testing::{Misbehaviour, RawPeer};
+use supersonic_net::{BlobTransport, SizeLimit};
 use supersonic_node::{FetchEvent, Node, NodeConfig, NodeError, SourceOutcome};
 
 pub const RELEASE_AT: u64 = 1_800_000_000;
@@ -38,6 +40,10 @@ pub async fn open(dir: &Path, clock: &TestClock) -> Node {
     let clock = clock.0.clone();
     Node::open(NodeConfig {
         clock: Arc::new(move || Timestamp(clock.load(Ordering::SeqCst))),
+        // Short, so that tests of failure do not wait long.
+        connect_timeout: Duration::from_millis(1500),
+        idle_timeout: Duration::from_millis(500),
+        gc_interval: Duration::from_millis(100),
         ..NodeConfig::new(dir)
     })
     .await
@@ -74,9 +80,20 @@ pub fn make_release(dir: &Path, release_at: u64) -> Release {
 /// Like [`make_release`], signed by the key from `seed`, with `edit` applied
 /// to the manifest just before signing (so a test can make it lie).
 pub fn make_release_with(dir: &Path, seed: [u8; 32], edit: impl FnOnce(&mut Manifest)) -> Release {
+    make_release_salted(dir, seed, 0, edit)
+}
+
+/// Like [`make_release_with`], with different audio and artwork bytes for
+/// every `salt`.
+pub fn make_release_salted(
+    dir: &Path,
+    seed: [u8; 32],
+    salt: u8,
+    edit: impl FnOnce(&mut Manifest),
+) -> Release {
     let key = SecretKey::from_seed(seed);
     std::fs::create_dir_all(dir).unwrap();
-    let artwork_bytes = pseudo_audio(200, 30_000);
+    let artwork_bytes = pseudo_audio(salt.wrapping_add(200), 30_000);
     let artwork = dir.join("cover.png");
     std::fs::write(&artwork, &artwork_bytes).unwrap();
 
@@ -86,7 +103,7 @@ pub fn make_release_with(dir: &Path, seed: [u8; 32], edit: impl FnOnce(&mut Mani
     for n in 0..2u8 {
         let mut renditions = Vec::new();
         for (bitrate, size) in [(64_000u32, 150_000usize), (128_000, 300_000 + 777)] {
-            let data = pseudo_audio(n * 2 + (bitrate / 64_000) as u8, size);
+            let data = pseudo_audio(salt.wrapping_add(n * 2 + (bitrate / 64_000) as u8), size);
             let path = dir.join(format!("track{n}.{bitrate}.ogg"));
             std::fs::write(&path, &data).unwrap();
             let root = Blake3Hash::of(&data);
@@ -137,6 +154,13 @@ pub fn make_release_with(dir: &Path, seed: [u8; 32], edit: impl FnOnce(&mut Mani
     }
 }
 
+impl Release {
+    /// The root of a track's 128k rendition.
+    pub fn audio_128k_root(&self, track: usize) -> Blake3Hash {
+        self.manifest.manifest().tracks[track].renditions[1].blake3_root
+    }
+}
+
 /// An origin node that has published `release`.
 pub async fn origin(dir: &Path, clock: &TestClock, release: &Release) -> Node {
     let node = open(dir, clock).await;
@@ -156,94 +180,32 @@ pub fn assert_exported(release: &Release, files: &[PathBuf]) {
     assert_eq!(std::fs::read(&files[2]).unwrap(), release.artwork_bytes);
 }
 
-pub mod tamper {
-    //! A malicious peer speaking the real wire protocol, serving one blob
-    //! with a single flipped bit and everything else honestly.
+/// No limit: for tests that go to the transport directly.
+pub const ANY: SizeLimit = SizeLimit::AtMost(u64::MAX);
 
-    use std::collections::HashMap;
-    use std::sync::Arc;
+/// Everything a peer needs in order to serve `release` at 128k.
+pub fn blobs_of(release: &Release) -> Vec<Vec<u8>> {
+    let mut blobs = release.audio_128k.clone();
+    blobs.push(release.manifest.as_bytes().to_vec());
+    blobs.push(release.artwork_bytes.clone());
+    blobs
+}
 
-    use bao_tree::io::outboard::PreOrderMemOutboard;
-    use bao_tree::io::sync::encode_ranges;
-    use bao_tree::{BlockSize, ChunkRanges};
-    use iroh::endpoint::{presets, Connection};
-    use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-    use iroh::{Endpoint, RelayMode};
-    use iroh_blobs::protocol::Request;
-    use iroh_blobs::ticket::BlobTicket;
-    use iroh_blobs::{BlobFormat, Hash};
-    use supersonic_core::types::Blake3Hash;
-    use supersonic_net::PeerAddr;
+/// How many verified bytes of a blob the node's store holds.
+pub async fn held(node: &Node, root: Blake3Hash) -> u64 {
+    let local = node.transport().local(root).await.unwrap();
+    local
+        .verified
+        .iter()
+        .map(|range| range.end - range.start)
+        .sum()
+}
 
-    #[derive(Debug, Clone)]
-    struct Tamperer {
-        blobs: Arc<HashMap<Hash, Vec<u8>>>,
-        /// The blob to corrupt, and the byte offset of the flipped bit.
-        target: Hash,
-        offset: usize,
-    }
-
-    impl ProtocolHandler for Tamperer {
-        async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                let Ok((Request::Get(request), _)) = Request::read_async(&mut recv).await else {
-                    continue;
-                };
-                let Some(honest) = self.blobs.get(&request.hash) else {
-                    send.reset(0u32.into()).ok();
-                    continue;
-                };
-                // The hash tree is the honest one; only the data lies.
-                let outboard = PreOrderMemOutboard::create(honest, BlockSize::from_chunk_log(4));
-                let mut data = honest.clone();
-                if request.hash == self.target {
-                    data[self.offset] ^= 0x01;
-                }
-                let mut encoded = (honest.len() as u64).to_le_bytes().to_vec();
-                encode_ranges(&data[..], &outboard, &ChunkRanges::all(), &mut encoded).unwrap();
-                send.write_all(&encoded).await.ok();
-                send.finish().ok();
-            }
-            Ok(())
-        }
-    }
-
-    pub struct TamperingPeer {
-        router: Router,
-    }
-
-    impl TamperingPeer {
-        pub async fn start(blobs: Vec<Vec<u8>>, target: Blake3Hash, offset: usize) -> Self {
-            let blobs = blobs
-                .into_iter()
-                .map(|data| (Hash::new(&data), data))
-                .collect();
-            let endpoint = Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Disabled)
-                .bind()
-                .await
-                .unwrap();
-            let handler = Tamperer {
-                blobs: Arc::new(blobs),
-                target: Hash::from_bytes(*target.as_bytes()),
-                offset,
-            };
-            let router = Router::builder(endpoint)
-                .accept(iroh_blobs::ALPN, handler)
-                .spawn();
-            Self { router }
-        }
-
-        pub fn addr(&self) -> PeerAddr {
-            let addr = self.router.endpoint().addr();
-            BlobTicket::new(addr, Hash::from_bytes([0; 32]), BlobFormat::Raw)
-                .to_string()
-                .parse()
-                .unwrap()
-        }
-
-        pub async fn shutdown(self) {
-            self.router.shutdown().await.ok();
-        }
+/// Waits until the store has reclaimed the blob.
+pub async fn wait_until_gone(node: &Node, root: Blake3Hash) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while held(node, root).await > 0 {
+        assert!(Instant::now() < deadline, "{root} was never deleted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

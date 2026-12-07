@@ -1,20 +1,28 @@
-//! Two real nodes on loopback: transfer, resume state, and the serve gate.
+//! Real nodes on loopback: transfer, resume state, the serve gate, size
+//! limits, timeouts, probing and deletion.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use std::time::{Duration, Instant};
 use supersonic_core::types::Blake3Hash;
+
+use supersonic_core::types::PublicKey;
+use supersonic_net::testing::{Misbehaviour, RawPeer};
 use supersonic_net::{
-    BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, Reachability, ServeGate,
+    BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, ServeGate, SizeLimit,
 };
+
+const ANY: SizeLimit = SizeLimit::AtMost(u64::MAX);
 
 async fn node(dir: &tempfile::TempDir, seed: u8, gate: ServeGate) -> IrohBlobs {
     IrohBlobs::start(IrohBlobsConfig {
-        store_dir: dir.path().join("blobs"),
+        // Short, so that tests of failure do not wait long.
+        connect_timeout: Duration::from_millis(1500),
+        idle_timeout: Duration::from_millis(500),
+        gc_interval: Duration::from_millis(100),
         // TEST-ONLY node identity from a fixed public seed.
-        node_key_seed: [seed; 32],
-        reachability: Reachability::Direct,
-        gate,
+        ..IrohBlobsConfig::new(dir.path().join("blobs"), [seed; 32], gate)
     })
     .await
     .unwrap()
@@ -48,7 +56,7 @@ async fn blob_moves_between_two_nodes_and_is_verified() {
 
     let mut last = 0;
     let stats = b
-        .fetch(&addr, root, &mut |bytes| last = bytes)
+        .fetch(&addr, root, ANY, &mut |bytes| last = bytes)
         .await
         .unwrap();
     assert_eq!(stats.bytes, data.len() as u64);
@@ -66,7 +74,7 @@ async fn blob_moves_between_two_nodes_and_is_verified() {
     assert_eq!(std::fs::read(&target).unwrap(), data);
 
     // Fetching again needs nothing from the peer.
-    let again = b.fetch(&addr, root, &mut |_| {}).await.unwrap();
+    let again = b.fetch(&addr, root, ANY, &mut |_| {}).await.unwrap();
     assert_eq!(again.bytes, 0);
 
     a.shutdown().await;
@@ -90,7 +98,7 @@ async fn gate_decides_what_is_served() {
     let root = a.add_bytes(data.clone()).await.unwrap();
 
     // Gate closed: refused, nothing arrives.
-    let refused = b.fetch(&a.addr(), root, &mut |_| {}).await;
+    let refused = b.fetch(&a.addr(), root, ANY, &mut |_| {}).await;
     assert!(
         matches!(
             refused,
@@ -102,12 +110,12 @@ async fn gate_decides_what_is_served() {
 
     // Gate open: served.
     open.store(true, Ordering::SeqCst);
-    b.fetch(&a.addr(), root, &mut |_| {}).await.unwrap();
+    b.fetch(&a.addr(), root, ANY, &mut |_| {}).await.unwrap();
     assert_eq!(b.read(root).await.unwrap(), data);
 
     // A blob the peer does not have at all.
     let missing = Blake3Hash::of(b"no such blob");
-    let result = b.fetch(&a.addr(), missing, &mut |_| {}).await;
+    let result = b.fetch(&a.addr(), missing, ANY, &mut |_| {}).await;
     assert!(
         matches!(
             result,
@@ -131,5 +139,186 @@ async fn files_are_added_by_path() {
     assert_eq!(root, Blake3Hash::of(&data));
     assert_eq!(size, 70_000);
     assert_eq!(a.read(root).await.unwrap(), data);
+    a.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_of_the_wrong_size_is_refused_before_any_of_it_is_stored() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = node(&dir_a, 6, allow_all()).await;
+    let b = node(&dir_b, 7, allow_all()).await;
+    let data = blob(300_000);
+    let root = a.add_bytes(data.clone()).await.unwrap();
+
+    for limit in [
+        SizeLimit::AtMost(299_999),
+        SizeLimit::AtMost(16_384),
+        SizeLimit::Exactly(20_000),
+        SizeLimit::Exactly(300_001),
+    ] {
+        let mut progress = 0;
+        let refused = b
+            .fetch(&a.addr(), root, limit, &mut |bytes| progress = bytes)
+            .await;
+        assert_eq!(refused, Err(FetchError::WrongSize { actual: 300_000 }));
+        assert_eq!(progress, 0, "content was transferred under {limit:?}");
+        assert!(b.local(root).await.unwrap().verified.is_empty());
+    }
+
+    // The same answer when the blob is already here.
+    assert_eq!(
+        a.fetch(&b.addr(), root, SizeLimit::AtMost(10), &mut |_| {})
+            .await,
+        Err(FetchError::WrongSize { actual: 300_000 })
+    );
+
+    for limit in [SizeLimit::Exactly(300_000), SizeLimit::AtMost(300_000)] {
+        b.fetch(&a.addr(), root, limit, &mut |_| {}).await.unwrap();
+    }
+    assert_eq!(b.read(root).await.unwrap(), data);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_goes_quiet_or_is_not_there_does_not_hang_the_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = node(&dir, 8, allow_all()).await;
+    let data = blob(100_000);
+    let root = Blake3Hash::of(&data);
+
+    // Accepts the request, then says nothing.
+    let quiet = RawPeer::start(vec![data.clone()], Misbehaviour::Stall).await;
+    let started = Instant::now();
+    let stalled = b.fetch(&quiet.addr(), root, ANY, &mut |_| {}).await;
+    assert!(
+        matches!(stalled, Err(FetchError::Unreachable(_))),
+        "{stalled:?}"
+    );
+    let probed = b.probe(&quiet.addr(), root).await;
+    assert!(
+        matches!(probed, Err(FetchError::Unreachable(_))),
+        "{probed:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // Nobody listens at this address at all.
+    let nobody = PeerAddr::new(
+        // TEST-ONLY key from a fixed public seed.
+        supersonic_core::keys::SecretKey::from_seed([99; 32]).public(),
+        vec!["127.0.0.1:9".parse().unwrap()],
+        vec![],
+    );
+    let started = Instant::now();
+    let unreachable = b.fetch(&nobody, root, ANY, &mut |_| {}).await;
+    assert!(
+        matches!(unreachable, Err(FetchError::Unreachable(_))),
+        "{unreachable:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // Bytes that are not a public key at all.
+    let invalid = PeerAddr::new(PublicKey::from_bytes([0xff; 32]), vec![], vec![]);
+    let result = b.fetch(&invalid, root, ANY, &mut |_| {}).await;
+    assert!(
+        matches!(result, Err(FetchError::Unreachable(_))),
+        "{result:?}"
+    );
+
+    quiet.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tampered_data_is_reported_as_tampering() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = node(&dir, 9, allow_all()).await;
+    let data = blob(100_000);
+    let root = Blake3Hash::of(&data);
+    let flip = Misbehaviour::FlipBit {
+        root,
+        offset: 40_000,
+    };
+    let bad = RawPeer::start(vec![data.clone()], flip).await;
+
+    let result = b.fetch(&bad.addr(), root, ANY, &mut |_| {}).await;
+    assert!(matches!(result, Err(FetchError::Tampered(_))), "{result:?}");
+    // The chunks before the bad one were genuine and are kept.
+    assert_eq!(b.local(root).await.unwrap().verified, vec![0..32_768]);
+
+    // A flipped bit in the last chunk is caught while establishing the size.
+    let flip = Misbehaviour::FlipBit {
+        root,
+        offset: 99_999,
+    };
+    let worse = RawPeer::start(vec![data], flip).await;
+    let result = b.probe(&worse.addr(), root).await;
+    assert!(matches!(result, Err(FetchError::Tampered(_))), "{result:?}");
+
+    bad.shutdown().await;
+    worse.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_asks_the_peer_every_time() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let open = Arc::new(AtomicBool::new(true));
+    let gate_open = open.clone();
+    let a = node(
+        &dir_a,
+        10,
+        Arc::new(move |_| gate_open.load(Ordering::SeqCst)),
+    )
+    .await;
+    let b = node(&dir_b, 11, allow_all()).await;
+    let root = a.add_bytes(blob(50_000)).await.unwrap();
+    b.fetch(&a.addr(), root, ANY, &mut |_| {}).await.unwrap();
+
+    assert_eq!(b.probe(&a.addr(), root).await, Ok(50_000));
+    // B holds the blob, but that is not what is being asked.
+    open.store(false, Ordering::SeqCst);
+    assert!(b.probe(&a.addr(), root).await.is_err());
+    a.shutdown().await;
+    assert!(b.probe(&a.addr(), root).await.is_err());
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_blobs_leave_the_store_and_the_store_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = node(&dir, 12, allow_all()).await;
+    let (kept, gone) = (blob(70_000), blob(90_000));
+    let kept_root = a.add_bytes(kept.clone()).await.unwrap();
+    let path = dir.path().join("gone.bin");
+    std::fs::write(&path, &gone).unwrap();
+    let (gone_root, _) = a.add_file(&path).await.unwrap();
+
+    a.delete(&[gone_root, Blake3Hash::of(b"never had it")])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !a.local(gone_root).await.unwrap().verified.is_empty() {
+        assert!(Instant::now() < deadline, "the blob was never reclaimed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(a.read(gone_root).await.is_err());
+    assert_eq!(a.read(kept_root).await.unwrap(), kept);
+
+    // Shutdown closes the store, so the same directory opens again.
+    a.shutdown().await;
+    drop(a);
+    let a = node(&dir, 12, allow_all()).await;
+    assert_eq!(a.read(kept_root).await.unwrap(), kept);
+    assert!(a.local(gone_root).await.unwrap().verified.is_empty());
     a.shutdown().await;
 }

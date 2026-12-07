@@ -1,12 +1,382 @@
 //! `supersonic` developer CLI.
 //!
-//! Will grow the subcommands keygen, ingest, publish, seed, fetch and
-//! play-to-file in milestone M2.
+//! Exercises the whole path on real nodes: generate an artist key, ingest
+//! masters into Opus renditions, sign and publish a release, seed it, fetch
+//! it on another node with verified streaming, and write playable Ogg files.
 
-fn main() {
-    println!(
-        "supersonic {} (protocol v{})",
-        env!("CARGO_PKG_VERSION"),
-        supersonic_core::PROTOCOL_VERSION
-    );
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use supersonic_core::manifest::{Credit, Manifest, ReleaseKind, Track};
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, Timestamp, TrackId};
+use supersonic_net::{PeerAddr, Reachability};
+use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome};
+
+#[derive(Parser)]
+#[command(name = "supersonic", version, about = "Supersonic developer tool")]
+struct Cli {
+    /// The node's data directory (identity, keys, manifests, blob store).
+    #[arg(long, global = true, default_value = "./supersonic-data")]
+    data_dir: PathBuf,
+    /// Use the public iroh relay and address-lookup servers for NAT
+    /// traversal. Off by default: the node then contacts no third party and
+    /// is reachable on the local machine or network only.
+    #[arg(long, global = true)]
+    public_relays: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Args)]
+struct PublishArgs {
+    /// Release title.
+    #[arg(long)]
+    title: String,
+    /// Artwork image file.
+    #[arg(long)]
+    artwork: PathBuf,
+    /// single, ep or album.
+    #[arg(long, default_value = "single")]
+    kind: String,
+    /// Release date as Unix seconds. Defaults to now.
+    #[arg(long)]
+    release_at: Option<u64>,
+    /// Credit as "Name:role". May be repeated.
+    #[arg(long = "credit")]
+    credits: Vec<String>,
+    /// The lossless masters, in track order. Track titles are taken from
+    /// the file names.
+    #[arg(required = true)]
+    tracks: Vec<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Generate an artist signing key and store it in the data directory.
+    Keygen,
+    /// Encode one lossless file (WAV, FLAC) to Opus 64k and 128k and report
+    /// its loudness. Needs ffmpeg with libopus.
+    Ingest {
+        /// The lossless master.
+        input: PathBuf,
+        /// Where to write the Ogg Opus files.
+        #[arg(long, default_value = "./ingested")]
+        out: PathBuf,
+    },
+    /// Ingest masters, build and sign the manifest, and store the release on
+    /// this node, ready to seed. Needs ffmpeg with libopus.
+    Publish(PublishArgs),
+    /// List the releases held by this node.
+    List,
+    /// Serve this node's releases until interrupted.
+    Seed,
+    /// Fetch a release from one or more peers, verify it, and write playable
+    /// Ogg files.
+    Fetch {
+        /// Hash of the signed manifest, as printed by `publish` and `seed`.
+        manifest: Blake3Hash,
+        /// A peer to fetch from, as printed by `seed`. May be repeated;
+        /// peers are tried in the order given.
+        #[arg(long = "from", required = true)]
+        from: Vec<PeerAddr>,
+        /// Rendition to fetch, in bits per second.
+        #[arg(long, default_value_t = 128_000)]
+        bitrate: u32,
+        /// Where to write the Ogg files.
+        #[arg(long, default_value = "./fetched")]
+        out: PathBuf,
+    },
+    /// Write the Ogg files of a release already held by this node.
+    PlayToFile {
+        /// Hash of the signed manifest.
+        manifest: Blake3Hash,
+        /// Rendition, in bits per second.
+        #[arg(long, default_value_t = 128_000)]
+        bitrate: u32,
+        /// Where to write the Ogg files.
+        #[arg(long, default_value = "./played")]
+        out: PathBuf,
+    },
+}
+
+fn millis(duration: Duration) -> String {
+    format!("{:.1} ms", duration.as_secs_f64() * 1000.0)
+}
+
+async fn open(cli: &Cli) -> Result<Node> {
+    let mut config = NodeConfig::new(&cli.data_dir);
+    if cli.public_relays {
+        config.reachability = Reachability::PublicRelays;
+    }
+    Node::open(config)
+        .await
+        .with_context(|| format!("opening the node in {}", cli.data_dir.display()))
+}
+
+/// A stable id derived from the artist and a name, so that publishing the
+/// same title again addresses the same release or track.
+fn derive_id(artist: &PublicKey, kind: &str, name: &str) -> [u8; 16] {
+    let mut input = artist.as_bytes().to_vec();
+    input.extend_from_slice(kind.as_bytes());
+    input.push(0);
+    input.extend_from_slice(name.as_bytes());
+    let hash = Blake3Hash::of(&input);
+    hash.as_bytes()[..16].try_into().expect("16 of 32 bytes")
+}
+
+fn title_from(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled".to_owned())
+}
+
+fn print_release_lines(node: &Node) {
+    for release in node.releases() {
+        let copies: Vec<String> = release
+            .copies
+            .iter()
+            .map(|(bitrate, state)| format!("{}k {state:?}", bitrate / 1000))
+            .collect();
+        println!(
+            "  {}  \"{}\" v{}  {:?}  [{}]",
+            release.manifest_hash,
+            release.title,
+            release.version,
+            release.state,
+            copies.join(", ")
+        );
+    }
+}
+
+async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()> {
+    let title = args.title.clone();
+    let (artwork, inputs) = (&args.artwork, &args.tracks);
+    supersonic_ingest::check_tools()?;
+    let key = match node.artist_keys()?.into_iter().next() {
+        Some(key) => key,
+        None => bail!("no artist key in the data directory; run `supersonic keygen` first"),
+    };
+    let kind = match args.kind.as_str() {
+        "single" => ReleaseKind::Single,
+        "ep" => ReleaseKind::Ep,
+        "album" => ReleaseKind::Album,
+        other => bail!("unknown kind `{other}`; use single, ep or album"),
+    };
+    let credits = args
+        .credits
+        .iter()
+        .map(|credit| {
+            let (name, role) = credit
+                .split_once(':')
+                .with_context(|| format!("credit `{credit}` is not in the form Name:role"))?;
+            Ok(Credit {
+                name: name.trim().to_owned(),
+                role: role.trim().to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let artwork_bytes =
+        std::fs::read(artwork).with_context(|| format!("reading artwork {}", artwork.display()))?;
+
+    let work_dir = data_dir.join("ingest-work");
+    let mut files = HashMap::new();
+    let mut tracks = Vec::new();
+    for (number, input) in inputs.iter().enumerate() {
+        let track_title = title_from(input);
+        println!("ingesting {} ...", input.display());
+        let ingested =
+            supersonic_ingest::ingest_track(input, &work_dir, &format!("{:02}", number + 1))?;
+        println!(
+            "  {:.1} s, {:.1} LUFS, gain {:+.2} dB",
+            ingested.duration_ms as f64 / 1000.0,
+            ingested.loudness_lufs,
+            f64::from(ingested.gain_centi_db) / 100.0
+        );
+        let mut renditions = Vec::new();
+        for encoded in ingested.renditions {
+            println!(
+                "  {}k: {} bytes, root {}",
+                encoded.rendition.bitrate / 1000,
+                encoded.rendition.size,
+                encoded.rendition.blake3_root
+            );
+            files.insert(encoded.rendition.blake3_root, encoded.path);
+            renditions.push(encoded.rendition);
+        }
+        tracks.push(Track {
+            track_id: TrackId::from_bytes(derive_id(
+                &key.public(),
+                "track",
+                &format!("{title}\0{track_title}"),
+            )),
+            title: track_title,
+            duration_ms: ingested.duration_ms,
+            gain_centi_db: ingested.gain_centi_db,
+            renditions,
+        });
+    }
+
+    let manifest = Manifest {
+        artist_pubkey: key.public(),
+        release_id: ReleaseId::from_bytes(derive_id(&key.public(), "release", &title)),
+        version: 1,
+        kind,
+        title,
+        release_at: Timestamp(args.release_at.unwrap_or(node.now().0)),
+        artwork: Blake3Hash::of(&artwork_bytes),
+        credits,
+        tracks,
+        supersedes: None,
+    }
+    .sign(&key)?;
+    node.publish(&manifest, &files, artwork).await?;
+    std::fs::remove_dir_all(&work_dir).ok();
+
+    println!("published \"{}\"", manifest.manifest().title);
+    println!("  artist    {}", manifest.manifest().artist_pubkey);
+    println!("  release   {}", manifest.manifest().release_id);
+    println!("  manifest  {}", manifest.hash());
+    if manifest.release_at() > node.now() {
+        println!(
+            "  scheduled: no audio is served or played before {}",
+            manifest.release_at().0
+        );
+    }
+    Ok(())
+}
+
+async fn fetch(
+    node: &Node,
+    manifest: Blake3Hash,
+    from: &[PeerAddr],
+    bitrate: u32,
+    out: &Path,
+) -> Result<()> {
+    let report = node
+        .fetch(manifest, from, bitrate, &mut |event| match event {
+            FetchEvent::Manifest { title, tracks } => {
+                println!("manifest verified: \"{title}\", {tracks} track(s)")
+            }
+            FetchEvent::FirstAudio => println!("first audio chunk verified"),
+            FetchEvent::SourceRejected { peer, what } => {
+                println!("REJECTED peer {peer}: sent data failing verification for {what}")
+            }
+            FetchEvent::BlobDone { what } => println!("verified {what}"),
+            FetchEvent::NotYetReleased => {
+                println!("not released yet: audio is not served or played before the date")
+            }
+        })
+        .await?;
+
+    println!();
+    println!("time to manifest     {}", millis(report.time_to_manifest));
+    match report.time_to_first_audio {
+        Some(time) => println!("time to first audio  {}", millis(time)),
+        None => println!("time to first audio  n/a (no audio was fetched)"),
+    }
+    println!("total                {}", millis(report.elapsed));
+    println!("hash failures        {}", report.hash_failures);
+    for source in &report.sources {
+        let outcome = match &source.outcome {
+            SourceOutcome::Unused => "unused".to_owned(),
+            SourceOutcome::Ok => "ok".to_owned(),
+            SourceOutcome::Rejected(_) => "REJECTED (bad data)".to_owned(),
+            SourceOutcome::Failed(reason) => format!("failed: {reason}"),
+        };
+        println!(
+            "peer {}  {} verified bytes  {}",
+            source.peer.short_id(),
+            source.bytes,
+            outcome
+        );
+    }
+    println!("copy state           {:?}", report.state);
+
+    if report.state.is_playable() {
+        for path in node.export(manifest, bitrate, out).await? {
+            println!("wrote {}", path.display());
+        }
+    } else {
+        println!("nothing written: the copy is not playable");
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if let Command::Ingest { input, out } = &cli.command {
+        supersonic_ingest::check_tools()?;
+        let track = supersonic_ingest::ingest_track(input, out, &title_from(input))?;
+        println!(
+            "{:.1} s, {:.1} LUFS, gain {:+.2} dB (to reach {} LUFS)",
+            track.duration_ms as f64 / 1000.0,
+            track.loudness_lufs,
+            f64::from(track.gain_centi_db) / 100.0,
+            supersonic_ingest::REFERENCE_LUFS
+        );
+        for encoded in &track.renditions {
+            println!(
+                "{}  {} bytes  root {}",
+                encoded.path.display(),
+                encoded.rendition.size,
+                encoded.rendition.blake3_root
+            );
+        }
+        return Ok(());
+    }
+
+    let node = open(&cli).await?;
+    let result = async {
+        match &cli.command {
+            Command::Ingest { .. } => unreachable!("handled above"),
+            Command::Keygen => {
+                let public = node.add_artist_key(supersonic_node::random_seed())?;
+                println!("artist public key  {public}");
+                println!(
+                    "secret key stored in {}/artist-keys/ (owner-readable only). Back it up: \
+                     it cannot be recovered.",
+                    cli.data_dir.display()
+                );
+            }
+            Command::Publish(args) => publish(&node, &cli.data_dir, args).await?,
+            Command::List => {
+                if node.releases().is_empty() {
+                    println!("no releases on this node");
+                }
+                print_release_lines(&node);
+            }
+            Command::Seed => {
+                println!("seeding as peer:");
+                println!("  {}", node.addr());
+                println!("releases (manifest hash, title, version, state, copies):");
+                print_release_lines(&node);
+                println!("fetch with: supersonic fetch <manifest hash> --from <peer>");
+                println!("press Ctrl-C to stop");
+                tokio::signal::ctrl_c().await?;
+            }
+            Command::Fetch {
+                manifest,
+                from,
+                bitrate,
+                out,
+            } => fetch(&node, *manifest, from, *bitrate, out).await?,
+            Command::PlayToFile {
+                manifest,
+                bitrate,
+                out,
+            } => {
+                for path in node.export(*manifest, *bitrate, out).await? {
+                    println!("wrote {}", path.display());
+                }
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    node.shutdown().await;
+    result
 }

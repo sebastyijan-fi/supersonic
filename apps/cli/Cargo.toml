@@ -15,6 +15,11 @@ supersonic-core.workspace = true
 supersonic-node.workspace = true
 supersonic-ingest.workspace = true
 
+supersonic-net.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+
 [[bin]]
 name = "supersonic"
 path = "src/main.rs"

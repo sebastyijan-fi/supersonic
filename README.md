@@ -36,12 +36,34 @@ is installed automatically.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p supersonic-cli
+cargo run -p supersonic-cli -- --help
 ```
+
+Ingest (the artist side: `supersonic ingest` and `supersonic publish`) runs
+[ffmpeg](https://ffmpeg.org) built with libopus, which must be on `PATH`
+(`apt install ffmpeg`, `brew install ffmpeg`). Nothing else needs it.
+
+## Two peers, one release
+
+```sh
+# Node A: the artist
+supersonic --data-dir ./a keygen
+supersonic --data-dir ./a publish --title "Demo" --artwork cover.png track1.flac track2.wav
+supersonic --data-dir ./a seed          # prints the peer address and manifest hash
+
+# Node B: a listener, in another terminal
+supersonic --data-dir ./b fetch <manifest hash> --from <peer> --out ./fetched
+```
+
+`fetch` verifies every chunk as it arrives, prints the time to first audio
+and writes playable Ogg Opus files. `--from` may be repeated; a peer that
+sends bad data is rejected and the fetch continues from the next one. By
+default nodes connect directly and contact no third party, which works on one
+machine or one network; `--public-relays` opts in to the public iroh relays.
 
 ## Status
 
-Milestone M1 (core: manifests, signing, state machines). See `docs/spec` for the protocol and
+Milestone M2 (two peers, one release: ingest, sign, seed, verified fetch). See `docs/spec` for the protocol and
 `docs/decisions` for the reasoning behind non-obvious choices.
 
 ## License

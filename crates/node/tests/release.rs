@@ -348,6 +348,16 @@ async fn tampering_peer_is_rejected_and_the_fetch_completes_from_another_source(
     // With only the bad peer available, the fetch fails and nothing
     // unverified is ever playable.
     let alone = open(&tmp.path().join("c"), &clock).await;
+    // The raw peer serves blobs and nothing else. A node that has never
+    // heard of the artist cannot check the manifest's signature against
+    // anything, and keeps nothing.
+    let failed = alone.fetch(hash, &[bad.addr()], 128_000, &mut |_| {}).await;
+    assert!(
+        matches!(failed, Err(NodeError::UnknownArtist(_))),
+        "{failed:?}"
+    );
+    assert!(alone.releases().is_empty());
+    alone.add_artist(genesis(ARTIST_SEED)).await.unwrap();
     let failed = alone.fetch(hash, &[bad.addr()], 128_000, &mut |_| {}).await;
     assert!(
         matches!(failed, Err(NodeError::NoSource { .. })),

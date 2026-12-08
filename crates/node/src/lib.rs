@@ -24,13 +24,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use supersonic_core::copy::{CopyState, LocalCopy, DEFAULT_REVOCATION_GRACE_SECS};
+use supersonic_core::identity::{
+    ArtistRecord, ChainError, EndorsementError, EndorsementList, ProfileOutcome, SignedGenesis,
+    MAX_CHAIN_MESSAGE_BYTES,
+};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{ManifestError, SignedManifest, MAX_MANIFEST_BYTES};
 use supersonic_core::release::{Anomaly, ManifestOutcome, ReleaseState};
 use supersonic_core::revocation::{
     Revocation, RevocationError, SignedRevocation, MAX_REVOCATION_BYTES,
 };
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 use supersonic_net::{
     BlobTransport, IrohBlobs, IrohBlobsConfig, PeerAddr, Reachability, TransportError,
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_GC_INTERVAL, DEFAULT_IDLE_TIMEOUT,
@@ -40,7 +44,7 @@ pub use fetch::{
     FetchEvent, FetchReport, RefreshReport, SourceOutcome, SourceReport,
     DEFAULT_REFRESH_INTERVAL_SECS,
 };
-use state::State;
+use state::{Rechecked, Refused, State};
 use storage::Signed;
 pub use storage::{random_seed, KEY_FILES_ARE_PRIVATE};
 
@@ -120,9 +124,29 @@ pub enum NodeError {
     /// Nothing is known about that release.
     #[error("no such release on this node")]
     UnknownRelease,
-    /// This node does not hold the secret key of that artist.
-    #[error("this node does not hold the key of artist {0}")]
-    NoArtistKey(PublicKey),
+    /// This node does not hold the key that signs for that artist now.
+    #[error("this node does not hold the signing key of artist {0}")]
+    NoArtistKey(ArtistId),
+    /// Nothing is known of the artist a manifest or revocation names, and
+    /// no source could say: without the artist's genesis document nothing
+    /// signed in the artist's name can be checked.
+    #[error("artist {0} is not known to this node")]
+    UnknownArtist(ArtistId),
+    /// By the artist's profile as held here, the key that signed may not
+    /// sign this for the artist.
+    #[error("not signed by a key that may sign this for the artist")]
+    NotAuthorized,
+    /// Signed by an earlier key of the artist. Only the endorsement list
+    /// the artist's profile names can say whether it counts, and no source
+    /// supplied the list.
+    #[error("signed by an earlier key of the artist, and the endorsement list is not here")]
+    NeedsEndorsements,
+    /// Profiles offered for an artist are not a valid chain.
+    #[error("artist profile rejected: {0}")]
+    Chain(#[from] ChainError),
+    /// An endorsement list is not the one the artist's profile names.
+    #[error("endorsement list rejected: {0}")]
+    Endorsements(#[from] EndorsementError),
     /// The release has no rendition at that bitrate.
     #[error("the release has no {0} bit/s rendition for every track")]
     NoSuchBitrate(u32),
@@ -154,6 +178,19 @@ pub enum NodeError {
     /// The copy may not be played, so it is not exported.
     #[error("the copy is not playable (state: {0:?})")]
     NotPlayable(CopyState),
+}
+
+impl From<Refused> for NodeError {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            // A record is looked up by the message's own release key, so
+            // the only refusal a record makes is "revoked".
+            Refused::Release(_) => NodeError::Revoked,
+            Refused::UnknownArtist(artist) => NodeError::UnknownArtist(artist),
+            Refused::NotAuthorized => NodeError::NotAuthorized,
+            Refused::NeedsEndorsements(_) => NodeError::NeedsEndorsements,
+        }
+    }
 }
 
 /// A summary of one manifest held by the node.
@@ -206,6 +243,8 @@ impl Node<IrohBlobs> {
         let gate_state = state.clone();
         // And every question about a revocation is answered from it.
         let revocation_state = state.clone();
+        // And every question about an artist's identity.
+        let artist_state = state.clone();
         let gate_clock = config.clock.clone();
         let status_clock = config.clock.clone();
         let transport = IrohBlobs::start(IrohBlobsConfig {
@@ -215,6 +254,11 @@ impl Node<IrohBlobs> {
             gc_interval: config.gc_interval,
             revocations: Arc::new(move |release| {
                 locked(&revocation_state).revocation_answer(release, status_clock())
+            }),
+            artists: Arc::new(move |artist| {
+                locked(&artist_state)
+                    .artist(artist)
+                    .map(ArtistRecord::to_message)
             }),
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
@@ -246,25 +290,82 @@ impl<T: BlobTransport> Node<T> {
         locked(&self.state)
     }
 
-    /// Reloads keys, manifests, revocations and copies from the data
-    /// directory. Everything is verified again. A file that does not verify
-    /// is quarantined and loading goes on.
+    /// Reloads keys, artists, manifests, revocations and copies from the
+    /// data directory. Everything is verified again. A file that does not
+    /// verify is quarantined and loading goes on.
     async fn load(&mut self) -> Result<(), NodeError> {
         let dir = self.data_dir.clone();
+        let now = self.now();
         let mut quarantined = std::mem::take(&mut self.quarantined);
 
         for key in storage::load_artist_keys(&dir, &mut quarantined)? {
-            self.state().add_authority(key.public());
+            self.state().add_key(key.public());
+        }
+        // Artists first: nothing signed in an artist's name can be checked
+        // without the genesis document and the profile chain.
+        let artists = storage::load_signed(
+            &dir,
+            Signed::Artist,
+            MAX_CHAIN_MESSAGE_BYTES,
+            &mut quarantined,
+        )?;
+        for (path, bytes) in artists {
+            let record = ArtistRecord::from_message(&bytes).ok().filter(|record| {
+                let name = record.artist_id().to_string();
+                path.file_stem().is_some_and(|stem| *stem == *name)
+            });
+            match record {
+                Some(record) => {
+                    self.state().adopt_artist(&record, now).ok();
+                }
+                None => quarantined.push(storage::quarantine(&dir, &path)?),
+            }
+        }
+        // Their endorsement lists are blobs in the store.
+        let known = self.state().artists();
+        for record in known {
+            let Some(named) = record.wanted_endorsements() else {
+                continue;
+            };
+            // The empty list is never stored: there is nothing in it.
+            if let Ok(empty) = EndorsementList::build([]) {
+                if empty.named() == named {
+                    self.state()
+                        .set_endorsements(record.artist_id(), empty, now)
+                        .ok();
+                    continue;
+                }
+            }
+            if !self.transport.local(named.hash).await?.complete {
+                continue;
+            }
+            if let Ok(list) = EndorsementList::decode(&self.transport.read(named.hash).await?) {
+                self.state()
+                    .set_endorsements(record.artist_id(), list, now)
+                    .ok();
+            }
         }
         let manifests =
             storage::load_signed(&dir, Signed::Manifest, MAX_MANIFEST_BYTES, &mut quarantined)?;
         for (path, bytes) in manifests {
-            match SignedManifest::decode(&bytes) {
-                // Order does not matter: the record keeps what ranks.
-                Ok(manifest) => {
-                    self.state().apply_manifest(manifest).ok();
+            let Ok(manifest) = SignedManifest::decode(&bytes) else {
+                quarantined.push(storage::quarantine(&dir, &path)?);
+                continue;
+            };
+            // Order does not matter: the record keeps what ranks.
+            let restored = self.state().restore_manifest(manifest.clone(), now);
+            match restored {
+                // Its signature stopped counting just before the node last
+                // stopped, and the file outlived that: finish the removal.
+                Err(Refused::NotAuthorized) => {
+                    std::fs::remove_file(&path)?;
+                    self.discard(&[manifest.hash()]).await?;
                 }
-                Err(_) => quarantined.push(storage::quarantine(&dir, &path)?),
+                // Nothing here can check it.
+                Err(Refused::UnknownArtist(_)) => {
+                    quarantined.push(storage::quarantine(&dir, &path)?);
+                }
+                _ => {}
             }
         }
         // Revocations after manifests, so that they also account for every
@@ -276,12 +377,20 @@ impl<T: BlobTransport> Node<T> {
             &mut quarantined,
         )?;
         for (path, bytes) in revocations {
-            match SignedRevocation::decode(&bytes) {
-                // Deleting again finishes a deletion that was interrupted.
-                Ok(revocation) => {
-                    self.apply_revocation(&revocation).await?;
+            let Ok(revocation) = SignedRevocation::decode(&bytes) else {
+                quarantined.push(storage::quarantine(&dir, &path)?);
+                continue;
+            };
+            // Deleting again finishes a deletion that was interrupted.
+            match self.take_revocation(&revocation, true).await {
+                Ok(_) => {}
+                // A thief's revocation, lifted just before the node last
+                // stopped.
+                Err(NodeError::NotAuthorized) => std::fs::remove_file(&path)?,
+                Err(NodeError::UnknownArtist(_)) => {
+                    quarantined.push(storage::quarantine(&dir, &path)?);
                 }
-                Err(_) => quarantined.push(storage::quarantine(&dir, &path)?),
+                Err(error) => return Err(error),
             }
         }
         for (manifest_hash, bitrate) in storage::marked_copies(&dir)? {
@@ -360,19 +469,96 @@ impl<T: BlobTransport> Node<T> {
         self.state().anomalies()
     }
 
-    /// Stores an artist key in the data directory and treats this node as an
-    /// authority for that artist's releases: the artist's own node is where
-    /// a revocation is made, so its revocation check is always fresh.
+    /// Stores an artist's signing key in the data directory. While that
+    /// key is the one an artist's profile names as its signing key, this
+    /// node is an authority for the artist's releases: the artist's own
+    /// node is where a revocation is made, so its revocation check is
+    /// always fresh. A recovery key is never given to a node.
     pub fn add_artist_key(&self, seed: [u8; 32]) -> Result<PublicKey, NodeError> {
         let seed = zeroize::Zeroizing::new(seed);
         let public = storage::store_artist_key(&self.data_dir, &seed)?;
-        self.state().add_authority(public);
+        self.state().add_key(public);
         Ok(public)
     }
 
-    /// The artist keys stored on this node.
+    /// The artist signing keys stored on this node.
     pub fn artist_keys(&self) -> Result<Vec<SecretKey>, NodeError> {
         Ok(storage::load_artist_keys(&self.data_dir, &mut Vec::new())?)
+    }
+
+    /// Makes an artist known to this node by the artist's genesis
+    /// document. Returns the artist's id.
+    pub async fn add_artist(&self, genesis: SignedGenesis) -> Result<ArtistId, NodeError> {
+        let record = ArtistRecord::new(genesis);
+        self.adopt_artist(&record).await?;
+        Ok(record.artist_id())
+    }
+
+    /// What this node holds of an artist: the genesis document, the branch
+    /// of the profile chain it keeps, and the endorsement list if it has
+    /// the one the profile names.
+    pub fn artist(&self, artist: &ArtistId) -> Option<ArtistRecord> {
+        self.state().artist(artist).cloned()
+    }
+
+    /// Every artist known to this node.
+    pub fn artists(&self) -> Vec<ArtistRecord> {
+        self.state().artists()
+    }
+
+    /// Takes in what someone else holds of an artist (already checked link
+    /// by link from its genesis document), from a peer or from the artist's
+    /// own app after signing a new profile. Core's fork choice decides
+    /// whether it replaces what is held here.
+    ///
+    /// If it does, everything held of the artist is checked against the
+    /// new profile at once. Manifests whose signer may no longer sign for
+    /// the artist are removed with their copies and audio; a revocation
+    /// signed by a key now declared compromised, and not endorsed, is
+    /// lifted. What only a missing endorsement list can settle is kept but
+    /// neither served nor played until the list is here.
+    pub async fn adopt_artist(&self, offered: &ArtistRecord) -> Result<ProfileOutcome, NodeError> {
+        let artist = offered.artist_id();
+        let (outcome, rechecked) = self.state().adopt_artist(offered, self.now())?;
+        if matches!(outcome, ProfileOutcome::Adopted { .. }) {
+            let message = self.state().artist(&artist).map(ArtistRecord::to_message);
+            if let Some(message) = message {
+                storage::store_signed(&self.data_dir, Signed::Artist, artist, &message)?;
+            }
+        }
+        self.clean_up(rechecked).await?;
+        Ok(outcome)
+    }
+
+    /// Hands the node the endorsement list an artist's profile names. It
+    /// is kept as a blob, which other peers can fetch by its hash, and
+    /// everything that waited for it is checked.
+    pub async fn set_endorsements(
+        &self,
+        artist: ArtistId,
+        list: EndorsementList,
+    ) -> Result<(), NodeError> {
+        let bytes = list.as_bytes().to_vec();
+        let rechecked = self.state().set_endorsements(artist, list, self.now())?;
+        // The empty list is never stored or fetched: its name says all.
+        if !bytes.is_empty() {
+            self.transport.add_bytes(bytes).await?;
+        }
+        self.clean_up(rechecked).await
+    }
+
+    /// Removes from disk what a recheck took out of the state.
+    async fn clean_up(&self, rechecked: Rechecked) -> Result<(), NodeError> {
+        for manifest in &rechecked.removed {
+            storage::remove_signed(&self.data_dir, Signed::Manifest, manifest)?;
+        }
+        for revocation in &rechecked.lifted {
+            storage::remove_signed(&self.data_dir, Signed::Revocation, revocation)?;
+        }
+        for (manifest_hash, bitrate) in &rechecked.dropped {
+            storage::unmark_copy(&self.data_dir, *manifest_hash, *bitrate);
+        }
+        Ok(self.transport.delete(&rechecked.orphans).await?)
     }
 
     /// The highest-ranking manifest this node knows for a release.
@@ -477,16 +663,15 @@ impl<T: BlobTransport> Node<T> {
     /// data directory, and the blob store so that other peers can fetch it
     /// by hash.
     ///
-    /// The record's verdict is acted on. A manifest of a revoked release is
-    /// refused. A stale one (a higher version that this node holds is
+    /// The manifest must be signed for its artist, by the profile this
+    /// node holds (ADR 0017); a caller that can ask peers brings the profile
+    /// up to date first. Then the record's verdict is acted on. A manifest
+    /// of a revoked release is refused. A stale one (a higher version that this node holds is
     /// already on air, so this one never will be again) is refused and not
     /// kept. When two different manifests claim one version, the conflict
     /// is recorded for reporting whichever of them ranks higher.
     async fn accept_manifest(&self, manifest: &SignedManifest) -> Result<Vec<Anomaly>, NodeError> {
-        let (applied, anomalies) = self
-            .state()
-            .apply_manifest(manifest.clone())
-            .map_err(|_| NodeError::Revoked)?;
+        let (applied, anomalies) = self.state().apply_manifest(manifest.clone(), self.now())?;
         if applied.outcome == ManifestOutcome::Stale {
             return Err(NodeError::Stale);
         }
@@ -504,7 +689,7 @@ impl<T: BlobTransport> Node<T> {
         Ok(anomalies)
     }
 
-    /// Revokes a release of an artist whose key this node holds: signs the
+    /// Revokes a release of an artist whose signing key this node holds: signs the
     /// revocation, applies it here and returns it. Pushing it to other peers
     /// is the job of gossip (M4); until then a peer learns of it when it
     /// next asks this node, or any node that has heard, about the release.
@@ -512,23 +697,30 @@ impl<T: BlobTransport> Node<T> {
         if !self.state().knows(&release) {
             return Err(NodeError::UnknownRelease);
         }
+        let artist = release.artist_id;
+        let signing_key = self
+            .state()
+            .artist(&artist)
+            .map(ArtistRecord::signing_key)
+            .ok_or(NodeError::UnknownArtist(artist))?;
         let key = self
             .artist_keys()?
             .into_iter()
-            .find(|key| key.public() == release.artist_pubkey)
-            .ok_or(NodeError::NoArtistKey(release.artist_pubkey))?;
+            .find(|key| key.public() == signing_key)
+            .ok_or(NodeError::NoArtistKey(artist))?;
         let revocation = Revocation {
-            artist_pubkey: release.artist_pubkey,
+            artist_id: artist,
             release_id: release.release_id,
             revoked_at: self.now(),
         }
-        .sign(&key)?;
+        .sign(&key);
         self.apply_revocation(&revocation).await?;
         Ok(revocation)
     }
 
     /// Applies a verified revocation, from this node's own artist or from
-    /// anyone else. The release is revoked for good: its copies are dropped,
+    /// anyone else, if its signature counts for the artist by the profile
+    /// held here. The release is revoked: its copies are dropped,
     /// and its artwork and audio are deleted from the store unless a release
     /// that still stands names them too. Its manifests and the revocation
     /// are kept and handed to peers that ask, so that the takedown spreads
@@ -536,18 +728,28 @@ impl<T: BlobTransport> Node<T> {
     /// restarts, and further manifests of it are refused. Returns whether
     /// the revocation was news.
     pub async fn apply_revocation(&self, revocation: &SignedRevocation) -> Result<bool, NodeError> {
-        // On disk first: once any effect is visible, a restart must not
-        // forget the cause.
-        storage::store_signed(
-            &self.data_dir,
-            Signed::Revocation,
-            revocation.hash(),
-            revocation.as_bytes(),
-        )?;
+        self.state().revocation_standing(revocation)?;
+        self.take_revocation(revocation, false).await
+    }
+
+    async fn take_revocation(
+        &self,
+        revocation: &SignedRevocation,
+        restoring: bool,
+    ) -> Result<bool, NodeError> {
+        if !restoring {
+            // On disk first: once any effect is visible, a restart must
+            // not forget the cause.
+            storage::store_signed(
+                &self.data_dir,
+                Signed::Revocation,
+                revocation.hash(),
+                revocation.as_bytes(),
+            )?;
+        }
         let revoked = self
             .state()
-            .apply_revocation(revocation.clone())
-            .expect("a record is looked up by the revocation's own release key");
+            .apply_revocation(revocation.clone(), restoring)?;
         for (manifest_hash, bitrate) in &revoked.dropped {
             storage::unmark_copy(&self.data_dir, *manifest_hash, *bitrate);
         }

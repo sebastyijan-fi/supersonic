@@ -481,12 +481,11 @@ mod tests {
 
     fn revoke(record: &mut ReleaseRecord, key: &SecretKey) {
         let revocation = Revocation {
-            artist_pubkey: key.public(),
+            artist_id: record.key().artist_id,
             release_id: record.key().release_id,
             revoked_at: Timestamp(0),
         }
-        .sign(key)
-        .unwrap();
+        .sign(key);
         record.apply_revocation(revocation).unwrap();
     }
 

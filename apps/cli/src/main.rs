@@ -1,6 +1,6 @@
 //! `supersonic` developer CLI.
 //!
-//! Exercises the whole path on real nodes: generate an artist key, ingest
+//! Exercises the whole path on real nodes: create an artist identity, ingest
 //! masters into Opus renditions, sign and publish a release, seed it, fetch
 //! it on another node with verified streaming, and write playable Ogg files.
 
@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use supersonic_core::extensions::Extensions;
+use supersonic_core::identity::Genesis;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
 use supersonic_core::release::Anomaly;
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp, TrackId};
+use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, ReleaseKey, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
 use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome, KEY_FILES_ARE_PRIVATE};
 
@@ -46,10 +48,10 @@ struct PublishArgs {
     /// Release date as Unix seconds. Defaults to now.
     #[arg(long)]
     release_at: Option<u64>,
-    /// The artist key to sign with, as printed by `keygen`. Required when
-    /// the data directory holds more than one artist key.
+    /// The artist to publish as, as printed by `keygen`. Required when
+    /// the data directory holds the signing key of more than one artist.
     #[arg(long)]
-    key: Option<PublicKey>,
+    artist: Option<ArtistId>,
     /// Credit as "Name:role". May be repeated.
     #[arg(long = "credit")]
     credits: Vec<String>,
@@ -61,7 +63,8 @@ struct PublishArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate an artist signing key and store it in the data directory.
+    /// Create an artist identity: a signing key, stored in the data
+    /// directory, and a recovery key, shown once and stored nowhere.
     Keygen,
     /// Encode one lossless file (WAV, FLAC) to Opus 64k and 128k and report
     /// its loudness. Needs ffmpeg with libopus.
@@ -81,10 +84,10 @@ enum Command {
     Revoke {
         /// The release id, as printed by `publish` and `list`.
         release: ReleaseId,
-        /// The artist key the release was signed with. Required when the
-        /// data directory holds more than one artist key.
+        /// The artist whose release it is. Required when the data directory
+        /// holds the signing key of more than one artist.
         #[arg(long)]
-        key: Option<PublicKey>,
+        artist: Option<ArtistId>,
     },
     /// List the releases held by this node.
     List,
@@ -145,7 +148,7 @@ async fn open(cli: &Cli) -> Result<Node> {
 
 /// A stable id derived from the artist and a name, so that publishing the
 /// same title again addresses the same release or track.
-fn derive_id(artist: &PublicKey, kind: &str, name: &str) -> [u8; 16] {
+fn derive_id(artist: &ArtistId, kind: &str, name: &str) -> [u8; 16] {
     let mut input = artist.as_bytes().to_vec();
     input.extend_from_slice(kind.as_bytes());
     input.push(0);
@@ -160,30 +163,87 @@ fn title_from(path: &Path) -> String {
         .unwrap_or_else(|| "Untitled".to_owned())
 }
 
-/// The artist key to act with. Never chosen silently: with several keys in
-/// the data directory, the caller has to say which.
-fn artist_key(node: &Node, wanted: Option<PublicKey>) -> Result<SecretKey> {
-    let mut keys = node.artist_keys()?;
-    if let Some(wanted) = wanted {
-        return keys
-            .into_iter()
-            .find(|key| key.public() == wanted)
-            .with_context(|| format!("no artist key {wanted} in the data directory"));
-    }
-    match keys.len() {
-        0 => bail!("no artist key in the data directory; run `supersonic keygen` first"),
-        1 => Ok(keys.remove(0)),
-        _ => {
-            let list: Vec<String> = keys
+/// The artist to act as, with the key that signs for that artist now.
+/// Never chosen silently: when the data directory holds the signing key of
+/// several artists, the caller has to say which.
+fn own_artist(node: &Node, wanted: Option<ArtistId>) -> Result<(ArtistId, SecretKey)> {
+    let keys = node.artist_keys()?;
+    let mut own: Vec<(ArtistId, SecretKey)> = node
+        .artists()
+        .into_iter()
+        .filter_map(|artist| {
+            let key = keys
                 .iter()
-                .map(|key| format!("  {}", key.public()))
+                .find(|key| key.public() == artist.signing_key())?;
+            Some((artist.artist_id(), key.clone()))
+        })
+        .collect();
+    own.sort_by_key(|(artist, _)| *artist);
+    if let Some(wanted) = wanted {
+        return own
+            .into_iter()
+            .find(|(artist, _)| *artist == wanted)
+            .with_context(|| {
+                format!("the data directory does not hold the signing key of artist {wanted}")
+            });
+    }
+    match own.len() {
+        0 => bail!("no artist in the data directory; run `supersonic keygen` first"),
+        1 => Ok(own.remove(0)),
+        _ => {
+            let list: Vec<String> = own
+                .iter()
+                .map(|(artist, _)| format!("  {artist}"))
                 .collect();
             bail!(
-                "the data directory holds several artist keys; pass --key with one of:\n{}",
+                "the data directory holds several artists; pass --artist with one of:\n{}",
                 list.join("\n")
             )
         }
     }
+}
+
+/// Creates an artist identity on the node. The signing key is stored in
+/// the data directory. The recovery key is printed and stored nowhere.
+async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
+    let signing_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
+    let recovery_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
+    let signing = SecretKey::from_seed(*signing_seed);
+    let recovery = SecretKey::from_seed(*recovery_seed);
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&supersonic_node::random_seed()[..16]);
+    let genesis = Genesis {
+        signing_key: signing.public(),
+        recovery_key: recovery.public(),
+        created_at: node.now(),
+        nonce,
+    }
+    .sign(&signing, &recovery)?;
+    node.add_artist_key(*signing_seed)?;
+    let artist = node.add_artist(genesis).await?;
+    let recovery_hex: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
+        recovery_seed
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    );
+    println!("artist        {artist}");
+    println!("signing key   {}", signing.public());
+    println!(
+        "  stored in {}/artist-keys/ (owner-readable only).",
+        data_dir.display()
+    );
+    println!("recovery key  {}", *recovery_hex);
+    println!(
+        "  WRITE THIS DOWN NOW. It is shown once and stored nowhere. It is the only way \
+         to take the identity back if the signing key is lost or stolen, and whoever has \
+         it has the last word on the identity. Keep it off this machine."
+    );
+    println!(
+        "  (This developer tool prints the key as hex. The format artists will get, words \
+         on a printable sheet, comes with the app: ADR 0017.)"
+    );
+    Ok(())
 }
 
 /// Things about the node that its user should not have to go looking for.
@@ -255,13 +315,13 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
     let title = args.title.clone();
     let (artwork, inputs) = (&args.artwork, &args.tracks);
     supersonic_ingest::check_tools()?;
-    let key = artist_key(node, args.key)?;
+    let (artist, key) = own_artist(node, args.artist)?;
     // Publishing a title again is a new version of the same release: one
     // above the latest known, superseding it. Starting again at version 1
     // would put two different manifests on the same version.
     let release = ReleaseKey {
-        artist_pubkey: key.public(),
-        release_id: ReleaseId::from_bytes(derive_id(&key.public(), "release", &title)),
+        artist_id: artist,
+        release_id: ReleaseId::from_bytes(derive_id(&artist, "release", &title)),
     };
     let previous = node.latest_manifest(&release);
     let (version, supersedes) = match &previous {
@@ -305,10 +365,11 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         let ingested =
             supersonic_ingest::ingest_track(input, &work_dir, &format!("{:02}", number + 1))?;
         println!(
-            "  {:.1} s, {:.1} LUFS, gain {:+.2} dB",
+            "  {:.1} s, {:.1} LUFS, gain {:+.2} dB, true peak {:+.2} dBTP",
             ingested.duration_ms as f64 / 1000.0,
             ingested.loudness_lufs,
-            f64::from(ingested.gain_centi_db) / 100.0
+            f64::from(ingested.gain_centi_db) / 100.0,
+            f64::from(ingested.true_peak_centi_db) / 100.0
         );
         let mut renditions = Vec::new();
         for encoded in ingested.renditions {
@@ -323,19 +384,40 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         }
         tracks.push(Track {
             track_id: TrackId::from_bytes(derive_id(
-                &key.public(),
+                &artist,
                 "track",
                 &format!("{title}\0{track_title}"),
             )),
             title: track_title,
             duration_ms: ingested.duration_ms,
             gain_centi_db: ingested.gain_centi_db,
+            true_peak_centi_db: ingested.true_peak_centi_db,
             renditions,
+            unknown_renditions: Vec::new(),
+            extensions: Extensions::new(),
         });
     }
+    // The album figures: the loudness of all tracks as one programme, and
+    // the highest of their peaks.
+    // Of a single track they are the track's own, exactly.
+    let masters: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
+    let album_gain_centi_db = match tracks.as_slice() {
+        [only] => only.gain_centi_db,
+        _ => supersonic_ingest::gain_for(supersonic_ingest::measure_album_loudness(&masters)?),
+    };
+    let album_true_peak_centi_db = tracks
+        .iter()
+        .map(|track| track.true_peak_centi_db)
+        .max()
+        .context("a release has at least one track")?;
+    println!(
+        "album gain {:+.2} dB, true peak {:+.2} dBTP",
+        f64::from(album_gain_centi_db) / 100.0,
+        f64::from(album_true_peak_centi_db) / 100.0
+    );
 
     let manifest = Manifest {
-        artist_pubkey: key.public(),
+        artist_id: artist,
         release_id: release.release_id,
         version,
         kind,
@@ -348,6 +430,9 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         credits,
         tracks,
         supersedes,
+        album_gain_centi_db,
+        album_true_peak_centi_db,
+        extensions: Extensions::new(),
     }
     .sign(&key)?;
     node.publish(&manifest, &files, artwork).await?;
@@ -361,7 +446,7 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
     if let Some(previous) = previous {
         println!("  replaces  {}", previous.hash());
     }
-    println!("  artist    {}", manifest.manifest().artist_pubkey);
+    println!("  artist    {}", manifest.manifest().artist_id);
     println!("  release   {}", manifest.manifest().release_id);
     println!("  manifest  {}", manifest.hash());
     if manifest.release_at() > node.now() {
@@ -467,20 +552,12 @@ async fn main() -> Result<()> {
     let result = async {
         match &cli.command {
             Command::Ingest { .. } => unreachable!("handled above"),
-            Command::Keygen => {
-                let public = node.add_artist_key(supersonic_node::random_seed())?;
-                println!("artist public key  {public}");
-                println!(
-                    "secret key stored in {}/artist-keys/ (owner-readable only). Back it up: \
-                     it cannot be recovered.",
-                    cli.data_dir.display()
-                );
-            }
+            Command::Keygen => keygen(&node, &cli.data_dir).await?,
             Command::Publish(args) => publish(&node, &cli.data_dir, args).await?,
-            Command::Revoke { release, key } => {
-                let key = artist_key(&node, *key)?;
+            Command::Revoke { release, artist } => {
+                let (artist, _) = own_artist(&node, *artist)?;
                 let release = ReleaseKey {
-                    artist_pubkey: key.public(),
+                    artist_id: artist,
                     release_id: *release,
                 };
                 let revocation = node.revoke(release).await?;

@@ -1,9 +1,10 @@
 //! Supersonic ingest: turns a lossless master into the Opus renditions a
 //! release manifest describes.
 //!
-//! For each input file this crate measures loudness (EBU R128), encodes
-//! Ogg Opus at 64 kbps and 128 kbps, and reports duration, size and BLAKE3
-//! root. The audio is never re-mastered: loudness is only measured and
+//! For each input file this crate measures loudness and true peak (EBU
+//! R128), encodes Ogg Opus at 64 kbps and 128 kbps, and reports duration,
+//! size, BLAKE3 root and a seek table. For a release it measures the
+//! loudness of all tracks as one programme, for the album gain. The audio is never re-mastered: loudness is only measured and
 //! stored as a gain value for players to apply.
 //!
 //! # External dependency: ffmpeg
@@ -16,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use supersonic_core::manifest::{Rendition, MAX_ABS_GAIN_CENTI_DB};
+use supersonic_core::manifest::{Codec, Rendition, MAX_ABS_GAIN_CENTI_DB, SEEK_INTERVAL_MS};
 use supersonic_core::types::Blake3Hash;
 
 /// The renditions every track gets, in bits per second, ascending.
@@ -91,6 +92,12 @@ pub struct IngestedTrack {
     /// Gain that brings the track to [`REFERENCE_LUFS`], in hundredths of a
     /// dB, clamped to what a manifest allows.
     pub gain_centi_db: i32,
+    /// True peak in hundredths of a dBTP, clamped to what a manifest
+    /// allows. Measured on the highest rendition as it decodes, not on the
+    /// master: lossy encoding moves the peak, and what is played is the
+    /// rendition. The lower rendition differs by a few tenths of a dB,
+    /// which the player's 1 dB of headroom absorbs (ADR 0018).
+    pub true_peak_centi_db: i32,
     /// The renditions, in ascending bitrate order.
     pub renditions: Vec<EncodedRendition>,
 }
@@ -158,8 +165,45 @@ pub fn gain_for(loudness_lufs: f64) -> i32 {
     centi_db.clamp(-limit, limit) as i32
 }
 
-/// Measures the integrated loudness (EBU R128) of the first audio stream.
-pub fn measure_loudness(input: &Path) -> Result<f64, IngestError> {
+/// A true peak in dBTP as hundredths of a dB, clamped to what a manifest
+/// allows.
+pub fn centi_db_for(true_peak_dbtp: f64) -> i32 {
+    let limit = f64::from(MAX_ABS_GAIN_CENTI_DB);
+    (true_peak_dbtp * 100.0).round().clamp(-limit, limit) as i32
+}
+
+/// What was measured of some audio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loudness {
+    /// Integrated loudness (EBU R128), in LUFS.
+    pub integrated_lufs: f64,
+    /// True peak, in dBTP.
+    pub true_peak_dbtp: f64,
+}
+
+fn parse_loudness(input: &Path, stderr: &[u8]) -> Result<Loudness, IngestError> {
+    let text = String::from_utf8_lossy(stderr);
+    let number = |key, what| {
+        json_number(&text, key).ok_or(IngestError::Unparsable {
+            tool: "ffmpeg",
+            what,
+        })
+    };
+    let integrated_lufs = number("input_i", "the integrated loudness")?;
+    let true_peak_dbtp = number("input_tp", "the true peak")?;
+    if !integrated_lufs.is_finite() || !true_peak_dbtp.is_finite() {
+        // ffmpeg reports "-inf" for silence.
+        return Err(IngestError::NoAudio(input.to_owned()));
+    }
+    Ok(Loudness {
+        integrated_lufs,
+        true_peak_dbtp,
+    })
+}
+
+/// Measures the integrated loudness (EBU R128) and the true peak of the
+/// first audio stream.
+pub fn measure_loudness(input: &Path) -> Result<Loudness, IngestError> {
     let output = checked(
         "ffmpeg",
         input,
@@ -169,17 +213,103 @@ pub fn measure_loudness(input: &Path) -> Result<f64, IngestError> {
             .args(["-map", "0:a:0", "-af", "loudnorm=print_format=json"])
             .args(["-f", "null", "-"]),
     )?;
-    let loudness = json_number(&String::from_utf8_lossy(&output.stderr), "input_i").ok_or(
-        IngestError::Unparsable {
-            tool: "ffmpeg",
-            what: "the integrated loudness",
-        },
-    )?;
-    if !loudness.is_finite() {
-        // ffmpeg reports "-inf" for silence.
-        return Err(IngestError::NoAudio(input.to_owned()));
+    parse_loudness(input, &output.stderr)
+}
+
+/// Measures the integrated loudness of several files played one after the
+/// other, as one programme: what the album gain of a release is computed
+/// from (ADR 0018). It is one gated measurement over all of the audio, not
+/// an average of the tracks' own figures. For one file it is that file's
+/// loudness.
+pub fn measure_album_loudness(inputs: &[&Path]) -> Result<f64, IngestError> {
+    let Some(first) = inputs.first() else {
+        return Err(IngestError::NoAudio(PathBuf::new()));
+    };
+    let mut command = Command::new("ffmpeg");
+    command.args(["-hide_banner", "-nostats"]);
+    let mut graph = String::new();
+    for (index, input) in inputs.iter().enumerate() {
+        command.arg("-i").arg(input);
+        // One format for all, so that they can be joined.
+        graph.push_str(&format!(
+            "[{index}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{index}];"
+        ));
     }
-    Ok(loudness)
+    for index in 0..inputs.len() {
+        graph.push_str(&format!("[a{index}]"));
+    }
+    graph.push_str(&format!(
+        "concat=n={}:v=0:a=1,loudnorm=print_format=json[out]",
+        inputs.len()
+    ));
+    command
+        .args(["-filter_complex", &graph, "-map", "[out]"])
+        .args(["-f", "null", "-"]);
+    let output = checked("ffmpeg", first, &mut command)?;
+    Ok(parse_loudness(first, &output.stderr)?.integrated_lufs)
+}
+
+/// The seek table of an Ogg Opus file (ADR 0018): entry `n` is the byte
+/// offset of the page in which the audio at `n` times ten seconds falls.
+///
+/// The file is read as its pages say, from the first: a page's granule
+/// position is the number of 48 kHz samples that end in it, counted from
+/// before the pre-skip that the identification header states. Empty if
+/// the bytes are not a run of Ogg pages starting with an Opus header, or
+/// if the table would not be strictly ascending (pages longer than ten
+/// seconds): a table is a hint, and no table is always correct.
+pub fn seek_table(data: &[u8], duration_ms: u64) -> Vec<u64> {
+    let mut table = Vec::new();
+    let mut offset = 0usize;
+    let mut pre_skip: Option<u64> = None;
+    // Where the page run that the next finished packet started in begins.
+    let mut run_start: Option<usize> = None;
+    let mut wanted_ms = 0u64;
+    while wanted_ms < duration_ms && data.len() - offset >= 27 {
+        let page = &data[offset..];
+        if &page[..4] != b"OggS" || page[4] != 0 {
+            return Vec::new();
+        }
+        let segments = usize::from(page[26]);
+        let Some(lacing) = page.get(27..27 + segments) else {
+            return Vec::new();
+        };
+        let body: usize = lacing.iter().map(|&length| usize::from(length)).sum();
+        let size = 27 + segments + body;
+        if page.len() < size {
+            return Vec::new();
+        }
+        let payload = &page[27 + segments..size];
+        let granule = u64::from_le_bytes(page[6..14].try_into().expect("eight bytes"));
+        match pre_skip {
+            None => {
+                // The first page holds the identification header alone.
+                if payload.len() < 19 || &payload[..8] != b"OpusHead" {
+                    return Vec::new();
+                }
+                pre_skip = Some(u64::from(u16::from_le_bytes([payload[10], payload[11]])));
+            }
+            // Header pages (the comment header) end no audio.
+            Some(_) if granule == 0 => {}
+            Some(pre_skip) => {
+                let start = *run_start.get_or_insert(offset);
+                // No packet ends in a page with this granule position.
+                if granule != u64::MAX {
+                    let ends_ms = granule.saturating_sub(pre_skip) / 48;
+                    while wanted_ms < duration_ms && wanted_ms < ends_ms {
+                        table.push(start as u64);
+                        wanted_ms += SEEK_INTERVAL_MS;
+                    }
+                    run_start = None;
+                }
+            }
+        }
+        offset += size;
+    }
+    if table.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Vec::new();
+    }
+    table
 }
 
 fn duration_ms(file: &Path) -> Result<u64, IngestError> {
@@ -233,7 +363,7 @@ pub fn ingest_track(
         return Err(IngestError::InputUnreadable(input.to_owned()));
     }
     std::fs::create_dir_all(out_dir)?;
-    let loudness_lufs = measure_loudness(input)?;
+    let loudness = measure_loudness(input)?;
 
     let mut renditions = Vec::new();
     let mut duration = 0;
@@ -245,6 +375,8 @@ pub fn ingest_track(
         renditions.push(EncodedRendition {
             path,
             rendition: Rendition {
+                codec: Codec::OggOpus,
+                seek: seek_table(&data, duration),
                 bitrate,
                 blake3_root: Blake3Hash::of(&data),
                 size: data.len() as u64,
@@ -254,10 +386,13 @@ pub fn ingest_track(
     if duration == 0 {
         return Err(IngestError::NoAudio(input.to_owned()));
     }
+    let highest = &renditions.last().expect("there are bitrates").path;
+    let true_peak_dbtp = measure_loudness(highest)?.true_peak_dbtp;
     Ok(IngestedTrack {
         duration_ms: duration,
-        loudness_lufs,
-        gain_centi_db: gain_for(loudness_lufs),
+        loudness_lufs: loudness.integrated_lufs,
+        gain_centi_db: gain_for(loudness.integrated_lufs),
+        true_peak_centi_db: centi_db_for(true_peak_dbtp),
         renditions,
     })
 }
@@ -265,6 +400,7 @@ pub fn ingest_track(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supersonic_core::manifest::max_seek_entries;
 
     #[test]
     fn gain_is_relative_to_the_reference_and_clamped() {
@@ -299,6 +435,98 @@ mod tests {
         // A program that certainly does not exist maps to ToolMissing.
         let error = run("ffmpeg", &mut Command::new("supersonic-no-such-tool")).unwrap_err();
         assert!(matches!(error, IngestError::ToolMissing { tool: "ffmpeg" }));
+    }
+
+    /// One Ogg page with the given granule position and payload size.
+    fn page(granule: u64, payload: &[u8]) -> Vec<u8> {
+        let mut page = b"OggS\0\0".to_vec();
+        page.extend_from_slice(&granule.to_le_bytes());
+        page.extend_from_slice(&[0; 12]); // serial, sequence, checksum
+        let mut lacing = vec![255u8; payload.len() / 255];
+        lacing.push((payload.len() % 255) as u8);
+        page.push(lacing.len() as u8);
+        page.extend_from_slice(&lacing);
+        page.extend_from_slice(payload);
+        page
+    }
+
+    /// An Opus stream of `pages` audio pages of `page_ms` each.
+    fn ogg(pre_skip: u16, pages: u64, page_ms: u64) -> (Vec<u8>, Vec<u64>) {
+        let mut head = b"OpusHead\x01\x02".to_vec();
+        head.extend_from_slice(&pre_skip.to_le_bytes());
+        head.extend_from_slice(&[0; 7]);
+        let mut data = page(0, &head);
+        data.extend(page(0, b"OpusTags and so on"));
+        let mut offsets = Vec::new();
+        for n in 1..=pages {
+            offsets.push(data.len() as u64);
+            let granule = u64::from(pre_skip) + n * page_ms * 48;
+            data.extend(page(granule, &vec![7; 300 + n as usize]));
+        }
+        (data, offsets)
+    }
+
+    #[test]
+    fn the_seek_table_names_the_page_each_ten_seconds_fall_in() {
+        // One-second pages, 35 seconds: the audio at 0, 10, 20 and 30 s is
+        // in pages 0, 10, 20 and 30.
+        let (data, offsets) = ogg(312, 35, 1000);
+        assert_eq!(
+            seek_table(&data, 35_000),
+            [offsets[0], offsets[10], offsets[20], offsets[30]]
+        );
+        // The pre-skip is not audio: the tenth page ends at ten seconds
+        // exactly, so the audio at ten seconds is in the one after it.
+        assert_eq!(seek_table(&data, 10_001).len(), 2);
+        assert_eq!(seek_table(&data, 10_000), [offsets[0]]);
+        assert_eq!(seek_table(&data, 0), Vec::<u64>::new());
+        // Never more entries than core allows for the duration.
+        for duration in [1, 9_999, 10_000, 34_999, 35_000] {
+            let table = seek_table(&data, duration);
+            assert!(table.len() as u64 <= max_seek_entries(duration));
+        }
+        // Pages of four seconds: 0 s in page 0, 10 s in page 2 (8..12 s).
+        let (data, offsets) = ogg(0, 6, 4000);
+        assert_eq!(
+            seek_table(&data, 24_000),
+            [offsets[0], offsets[2], offsets[5]]
+        );
+        // A page in which no packet ends belongs to the run that the next
+        // one finishes.
+        let (mut data, _) = ogg(0, 0, 1000);
+        let first = data.len() as u64;
+        data.extend(page(u64::MAX, &[1; 500]));
+        data.extend(page(8_000 * 48, &[1; 500]));
+        let second = data.len() as u64;
+        data.extend(page(20_000 * 48, &[1; 500]));
+        assert_eq!(seek_table(&data, 20_000), [first, second]);
+    }
+
+    #[test]
+    fn no_seek_table_rather_than_a_wrong_one() {
+        let (data, _) = ogg(312, 35, 1000);
+        // Not Ogg, not Opus, cut short, a later stream version.
+        assert!(seek_table(b"RIFF....WAVE", 35_000).is_empty());
+        assert!(seek_table(&[], 35_000).is_empty());
+        let mut vorbis = data.clone();
+        vorbis[28..36].copy_from_slice(b"\x01vorbis\0");
+        assert!(seek_table(&vorbis, 35_000).is_empty());
+        let mut versioned = data.clone();
+        versioned[4] = 1;
+        assert!(seek_table(&versioned, 35_000).is_empty());
+        let mut broken = data.clone();
+        broken[5000] ^= 0xff;
+        let table = seek_table(&broken, 35_000);
+        assert!(table.is_empty() || table.windows(2).all(|pair| pair[0] < pair[1]));
+        // Truncated anywhere: never a panic, never out of order.
+        for len in (0..data.len()).step_by(97) {
+            let table = seek_table(&data[..len], 35_000);
+            assert!(table.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(table.iter().all(|offset| *offset < len as u64));
+        }
+        // Pages longer than ten seconds would repeat an offset.
+        let (long, _) = ogg(0, 3, 25_000);
+        assert!(seek_table(&long, 75_000).is_empty());
     }
 
     /// Writes a mono 16-bit WAV with a sine tone.
@@ -344,6 +572,11 @@ mod tests {
         assert!((-13.0..=-6.0).contains(&track.loudness_lufs), "{track:?}");
         assert_eq!(track.gain_centi_db, gain_for(track.loudness_lufs));
         assert!(track.gain_centi_db < 0);
+        // A half-scale sine peaks at about -6 dBTP.
+        assert!(
+            (-650..=-550).contains(&track.true_peak_centi_db),
+            "{track:?}"
+        );
 
         assert_eq!(track.renditions.len(), 2);
         let bitrates: Vec<u32> = track
@@ -360,6 +593,16 @@ mod tests {
             assert_eq!(encoded.rendition.blake3_root, Blake3Hash::of(&data));
         }
         assert!(track.renditions[0].rendition.size < track.renditions[1].rendition.size);
+        // Four seconds: one seek entry, the first audio page, after the
+        // two header pages.
+        for encoded in &track.renditions {
+            let data = std::fs::read(&encoded.path).unwrap();
+            let [first] = encoded.rendition.seek[..] else {
+                panic!("{:?}", encoded.rendition.seek)
+            };
+            assert!(first > 0 && first < 2_000, "{first}");
+            assert_eq!(&data[first as usize..first as usize + 4], b"OggS");
+        }
 
         // The audio is not re-mastered: a quieter master stays quieter.
         let quiet = dir.path().join("quiet.wav");
@@ -367,6 +610,50 @@ mod tests {
         let quiet_track = ingest_track(&quiet, &dir.path().join("out"), "02-quiet").unwrap();
         assert!(quiet_track.loudness_lufs < track.loudness_lufs - 15.0);
         assert!(quiet_track.gain_centi_db > track.gain_centi_db + 1500);
+        assert!(quiet_track.true_peak_centi_db < track.true_peak_centi_db - 1500);
+
+        // The album figure is one measurement over all of it: of one file
+        // it is that file's loudness, and of a loud and a quiet file it is
+        // near the loud one (the quiet one falls under the gate), not the
+        // mean of the two.
+        let alone = measure_album_loudness(&[&input]).unwrap();
+        assert!((alone - track.loudness_lufs).abs() < 0.2, "{alone}");
+        let both = measure_album_loudness(&[&input, &quiet]).unwrap();
+        assert!(both < alone + 0.2, "{both}");
+        assert!(both > alone - 4.0, "{both}");
+        assert!(matches!(
+            measure_album_loudness(&[]),
+            Err(IngestError::NoAudio(_))
+        ));
+    }
+
+    /// A track long enough for a real seek table, through the real ffmpeg.
+    #[test]
+    fn a_real_encode_gets_a_seek_table_that_points_at_pages() {
+        if let Err(error) = check_tools() {
+            eprintln!("SKIPPED: {error}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("long.wav");
+        write_wav(&input, 47.0, 0.3);
+        let track = ingest_track(&input, &dir.path().join("out"), "long").unwrap();
+        for encoded in &track.renditions {
+            let data = std::fs::read(&encoded.path).unwrap();
+            let seek = &encoded.rendition.seek;
+            assert_eq!(seek.len(), 5, "{seek:?}");
+            assert!(seek.len() as u64 <= max_seek_entries(track.duration_ms));
+            assert!(seek.windows(2).all(|pair| pair[0] < pair[1]));
+            for offset in seek {
+                assert_eq!(&data[*offset as usize..*offset as usize + 4], b"OggS");
+            }
+            // Roughly evenly spaced: ten seconds of audio each.
+            let step = encoded.rendition.size / 47 * 10;
+            for pair in seek.windows(2) {
+                let gap = pair[1] - pair[0];
+                assert!(gap > step / 2 && gap < step * 2, "{seek:?}");
+            }
+        }
     }
 
     #[test]

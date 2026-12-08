@@ -7,19 +7,24 @@
 
 use proptest::prelude::*;
 use supersonic_core::copy::LocalCopy;
+use supersonic_core::extensions::{ExtensionValue, Extensions};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{
-    Artwork, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
+    Artwork, Codec, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
+    UnknownRendition,
 };
 use supersonic_core::revocation::{Revocation, SignedRevocation};
-use supersonic_core::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
+use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, Timestamp, TrackId};
 
 /// A valid signed manifest and revocation to start mutating from.
 /// TEST-ONLY key from a fixed public seed.
 fn seeds() -> (Vec<u8>, Vec<u8>) {
     let key = SecretKey::from_seed([3; 32]);
+    let artist_id = ArtistId::from_bytes([7; 32]);
+    let mut extensions = Extensions::new();
+    extensions.insert("isrc", ExtensionValue::Text("FIXXX2600001".into()));
     let manifest = Manifest {
-        artist_pubkey: key.public(),
+        artist_id,
         release_id: ReleaseId::from_bytes([1; 16]),
         version: 2,
         kind: ReleaseKind::Ep,
@@ -39,31 +44,46 @@ fn seeds() -> (Vec<u8>, Vec<u8>) {
                 title: format!("Track {n}"),
                 duration_ms: 200_000,
                 gain_centi_db: -350,
+                true_peak_centi_db: -80,
                 renditions: vec![
                     Rendition {
+                        codec: Codec::OggOpus,
                         bitrate: 64_000,
                         blake3_root: Blake3Hash::of(&[n, 0]),
                         size: 1_600_000,
+                        seek: Vec::new(),
                     },
                     Rendition {
+                        codec: Codec::OggOpus,
                         bitrate: 128_000,
                         blake3_root: Blake3Hash::of(&[n, 1]),
                         size: 3_200_000,
+                        seek: (0..21).map(|n| 4_000 + n * 150_000).collect(),
                     },
                 ],
+                unknown_renditions: vec![UnknownRendition {
+                    codec: "flac".into(),
+                    bitrate: 900_000,
+                    blake3_root: Blake3Hash::of(&[n, 2]),
+                    size: 22_000_000,
+                    seek: Vec::new(),
+                }],
+                extensions: extensions.clone(),
             })
             .collect(),
         supersedes: Some(Blake3Hash::of(b"previous")),
+        album_gain_centi_db: -410,
+        album_true_peak_centi_db: -80,
+        extensions: Extensions::new(),
     }
     .sign(&key)
     .unwrap();
     let revocation = Revocation {
-        artist_pubkey: key.public(),
+        artist_id,
         release_id: ReleaseId::from_bytes([1; 16]),
         revoked_at: Timestamp(1_800_000_500),
     }
-    .sign(&key)
-    .unwrap();
+    .sign(&key);
     (manifest.as_bytes().to_vec(), revocation.as_bytes().to_vec())
 }
 

@@ -14,6 +14,16 @@ pub const MANIFEST_TAG: &str = "supersonic/manifest/v0";
 /// Domain tag for revocations.
 pub const REVOCATION_TAG: &str = "supersonic/revocation/v0";
 
+/// Domain tag for artist genesis documents.
+pub const GENESIS_TAG: &str = "supersonic/genesis/v0";
+
+/// Domain tag for artist profiles.
+pub const PROFILE_TAG: &str = "supersonic/profile/v0";
+
+/// Prefix of the hash that makes an artist id from a signed genesis
+/// document. Not a signing domain: nothing is signed under it.
+pub const ARTIST_ID_TAG: &str = "supersonic/artist/v0";
+
 /// The kind of message a signature is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
@@ -21,17 +31,28 @@ pub enum Domain {
     Manifest,
     /// A revocation.
     Revocation,
+    /// An artist genesis document.
+    Genesis,
+    /// An artist profile.
+    Profile,
 }
 
 impl Domain {
     /// Every domain. Used to check that the tags stay distinct.
-    pub const ALL: [Domain; 2] = [Domain::Manifest, Domain::Revocation];
+    pub const ALL: [Domain; 4] = [
+        Domain::Manifest,
+        Domain::Revocation,
+        Domain::Genesis,
+        Domain::Profile,
+    ];
 
     /// The domain tag. Never contains a zero byte.
     pub const fn tag(self) -> &'static str {
         match self {
             Domain::Manifest => MANIFEST_TAG,
             Domain::Revocation => REVOCATION_TAG,
+            Domain::Genesis => GENESIS_TAG,
+            Domain::Profile => PROFILE_TAG,
         }
     }
 
@@ -56,6 +77,7 @@ mod tests {
         for (i, a) in Domain::ALL.iter().enumerate() {
             assert!(!a.tag().as_bytes().contains(&0));
             assert!(a.tag().ends_with(&format!("/v{}", crate::PROTOCOL_VERSION)));
+            assert_ne!(a.tag(), ARTIST_ID_TAG);
             for b in &Domain::ALL[i + 1..] {
                 assert_ne!(a.tag(), b.tag());
             }

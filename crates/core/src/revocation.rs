@@ -4,15 +4,18 @@
 //! A revocation covers the whole release, every version, and is permanent
 //! (ADR 0005). Revoked content must be dropped from playback and serving.
 //! Like manifests, a [`SignedRevocation`] can only be obtained by signing or
-//! by a fully verifying decode.
+//! by a decode that checks the signature against the signer it names.
+//! Whether that signer may revoke for the artist is decided by the
+//! artist's profile
+//! ([`ArtistRecord::revocation_standing`](crate::identity::ArtistRecord::revocation_standing)).
 
 use std::collections::BTreeMap;
 
 use crate::cbor::{CborError, Value};
 use crate::domain::Domain;
 use crate::keys::{self, SecretKey};
-use crate::schema::{Fields, SchemaError};
-use crate::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp};
+use crate::schema::{take_signature, Fields, SchemaError};
+use crate::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp};
 use crate::PROTOCOL_VERSION;
 
 /// Largest accepted signed revocation, in bytes.
@@ -20,17 +23,18 @@ pub const MAX_REVOCATION_BYTES: usize = 256;
 
 mod key {
     pub const FORMAT: u64 = 0;
-    pub const ARTIST_PUBKEY: u64 = 1;
+    pub const ARTIST_ID: u64 = 1;
     pub const RELEASE_ID: u64 = 2;
     pub const REVOKED_AT: u64 = 3;
-    pub const SIGNATURE: u64 = 4;
+    pub const SIGNER: u64 = 4;
+    pub const SIGNATURE: u64 = 5;
 }
 
 /// The unsigned body of a revocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revocation {
     /// The artist revoking the release.
-    pub artist_pubkey: PublicKey,
+    pub artist_id: ArtistId,
     /// The release being revoked.
     pub release_id: ReleaseId,
     /// When the artist issued the revocation. Informational: a revocation
@@ -53,46 +57,46 @@ pub enum RevocationError {
     /// A protocol version this implementation does not speak.
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u64),
-    /// The signature does not verify against `artist_pubkey`.
-    #[error("signature does not verify against the artist key")]
+    /// The signature does not verify against the signer the revocation
+    /// names.
+    #[error("signature does not verify against the named signer")]
     BadSignature,
-    /// Signing with a key other than `artist_pubkey`.
-    #[error("signing key does not match `artist_pubkey`")]
-    KeyMismatch,
 }
 
 impl Revocation {
     /// The release this revocation withdraws.
     pub fn key(&self) -> ReleaseKey {
         ReleaseKey {
-            artist_pubkey: self.artist_pubkey,
+            artist_id: self.artist_id,
             release_id: self.release_id,
         }
     }
 
-    /// Signs the revocation with the artist's key.
-    pub fn sign(self, key: &SecretKey) -> Result<SignedRevocation, RevocationError> {
-        if key.public() != self.artist_pubkey {
-            return Err(RevocationError::KeyMismatch);
-        }
+    /// Signs the revocation. The signed revocation names `key` as its
+    /// signer; whether that key may revoke for the artist is decided by
+    /// the artist's profile.
+    pub fn sign(self, key: &SecretKey) -> SignedRevocation {
+        let signer = key.public();
         let mut fields = self.to_fields();
+        fields.insert(key::SIGNER, Value::Bytes(signer.as_bytes().to_vec()));
         let signature = key.sign(Domain::Revocation, &Value::Map(fields.clone()).encode());
         fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
         let bytes = Value::Map(fields).encode();
-        Ok(SignedRevocation {
+        SignedRevocation {
             hash: Blake3Hash::of(&bytes),
             revocation: self,
+            signer,
             signature,
             bytes,
-        })
+        }
     }
 
     fn to_fields(self) -> BTreeMap<u64, Value> {
         BTreeMap::from([
             (key::FORMAT, Value::Uint(PROTOCOL_VERSION)),
             (
-                key::ARTIST_PUBKEY,
-                Value::Bytes(self.artist_pubkey.as_bytes().to_vec()),
+                key::ARTIST_ID,
+                Value::Bytes(self.artist_id.as_bytes().to_vec()),
             ),
             (
                 key::RELEASE_ID,
@@ -103,10 +107,12 @@ impl Revocation {
     }
 }
 
-/// A revocation together with a verified artist signature.
+/// A revocation together with a verified signature of the signer it
+/// names.
 #[derive(Clone, Debug)]
 pub struct SignedRevocation {
     revocation: Revocation,
+    signer: PublicKey,
     signature: Signature,
     bytes: Vec<u8>,
     hash: Blake3Hash,
@@ -121,15 +127,7 @@ impl SignedRevocation {
         let Value::Map(mut map) = Value::decode(bytes)? else {
             return Err(SchemaError::NotAMap.into());
         };
-        let signature = match map.remove(&key::SIGNATURE) {
-            Some(Value::Bytes(signature)) => Signature::from_bytes(
-                signature
-                    .try_into()
-                    .map_err(|_| SchemaError::WrongType(key::SIGNATURE))?,
-            ),
-            Some(_) => return Err(SchemaError::WrongType(key::SIGNATURE).into()),
-            None => return Err(SchemaError::MissingField(key::SIGNATURE).into()),
-        };
+        let signature = take_signature(&mut map, key::SIGNATURE)?;
         let body = Value::Map(map);
         let body_bytes = body.encode();
         let mut fields = Fields::new(body)?;
@@ -138,20 +136,17 @@ impl SignedRevocation {
             return Err(RevocationError::UnsupportedVersion(format));
         }
         let revocation = Revocation {
-            artist_pubkey: PublicKey::from_bytes(fields.bytes(key::ARTIST_PUBKEY)?),
+            artist_id: ArtistId::from_bytes(fields.bytes(key::ARTIST_ID)?),
             release_id: ReleaseId::from_bytes(fields.bytes(key::RELEASE_ID)?),
             revoked_at: Timestamp(fields.uint(key::REVOKED_AT)?),
         };
+        let signer = PublicKey::from_bytes(fields.bytes(key::SIGNER)?);
         fields.finish()?;
-        keys::verify(
-            &revocation.artist_pubkey,
-            Domain::Revocation,
-            &body_bytes,
-            &signature,
-        )
-        .map_err(|_| RevocationError::BadSignature)?;
+        keys::verify(&signer, Domain::Revocation, &body_bytes, &signature)
+            .map_err(|_| RevocationError::BadSignature)?;
         Ok(SignedRevocation {
             revocation,
+            signer,
             signature,
             hash: Blake3Hash::of(bytes),
             bytes: bytes.to_vec(),
@@ -163,7 +158,12 @@ impl SignedRevocation {
         &self.revocation
     }
 
-    /// The artist's signature.
+    /// The key that signed.
+    pub fn signer(&self) -> PublicKey {
+        self.signer
+    }
+
+    /// The signature.
     pub fn signature(&self) -> &Signature {
         &self.signature
     }
@@ -196,12 +196,12 @@ impl Eq for SignedRevocation {}
 mod tests {
     use super::*;
     use crate::manifest::SignedManifest;
-    use crate::testutil::{sample_manifest, secret};
+    use crate::testutil::{artist_of, sample_manifest, secret};
     use proptest::prelude::*;
 
     fn sample(key: &SecretKey) -> Revocation {
         Revocation {
-            artist_pubkey: key.public(),
+            artist_id: artist_of(key),
             release_id: ReleaseId::from_bytes([3; 16]),
             revoked_at: Timestamp(1_800_000_000),
         }
@@ -210,9 +210,10 @@ mod tests {
     #[test]
     fn sign_then_decode_round_trips() {
         let key = secret(1);
-        let signed = sample(&key).sign(&key).unwrap();
+        let signed = sample(&key).sign(&key);
         let decoded = SignedRevocation::decode(signed.as_bytes()).unwrap();
         assert_eq!(decoded, signed);
+        assert_eq!(decoded.signer(), key.public());
         assert_eq!(decoded.revocation(), &sample(&key));
         assert_eq!(decoded.hash(), signed.hash());
         assert!(signed.as_bytes().len() <= MAX_REVOCATION_BYTES);
@@ -221,7 +222,7 @@ mod tests {
     #[test]
     fn every_single_byte_change_is_rejected() {
         let key = secret(1);
-        let signed = sample(&key).sign(&key).unwrap();
+        let signed = sample(&key).sign(&key);
         for position in 0..signed.as_bytes().len() {
             for xor in [0x01, 0x80, 0xff] {
                 let mut tampered = signed.as_bytes().to_vec();
@@ -235,13 +236,16 @@ mod tests {
     fn wrong_key_is_rejected() {
         let artist = secret(1);
         let attacker = secret(2);
-        assert_eq!(
-            sample(&artist).sign(&attacker),
-            Err(RevocationError::KeyMismatch)
-        );
+        // Anyone can sign a revocation naming any artist; it says who
+        // signed, and the artist's profile says whether that counts.
+        assert_eq!(sample(&artist).sign(&attacker).signer(), attacker.public());
 
-        // Names the artist, signed by the attacker.
+        // Names the artist's key as signer, signed by the attacker.
         let mut fields = sample(&artist).to_fields();
+        fields.insert(
+            key::SIGNER,
+            Value::Bytes(artist.public().as_bytes().to_vec()),
+        );
         let forged = attacker.sign(Domain::Revocation, &Value::Map(fields.clone()).encode());
         fields.insert(key::SIGNATURE, Value::Bytes(forged.as_bytes().to_vec()));
         assert_eq!(
@@ -254,12 +258,13 @@ mod tests {
     fn manifest_signature_replayed_as_revocation_is_rejected() {
         let key = secret(1);
         let revocation = sample(&key);
-        let body = Value::Map(revocation.to_fields()).encode();
+        let mut fields = revocation.to_fields();
+        fields.insert(key::SIGNER, Value::Bytes(key.public().as_bytes().to_vec()));
+        let body = Value::Map(fields.clone()).encode();
 
         // The artist key signs the exact revocation body, but in the
         // manifest domain.
         let cross_domain = key.sign(Domain::Manifest, &body);
-        let mut fields = revocation.to_fields();
         fields.insert(
             key::SIGNATURE,
             Value::Bytes(cross_domain.as_bytes().to_vec()),
@@ -278,6 +283,7 @@ mod tests {
     fn unknown_field_is_rejected_even_when_signed() {
         let key = secret(1);
         let mut fields = sample(&key).to_fields();
+        fields.insert(key::SIGNER, Value::Bytes(key.public().as_bytes().to_vec()));
         fields.insert(9, Value::Uint(0));
         let signature = key.sign(Domain::Revocation, &Value::Map(fields.clone()).encode());
         fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
@@ -296,11 +302,11 @@ mod tests {
         ) {
             let key = SecretKey::from_seed(seed);
             let revocation = Revocation {
-                artist_pubkey: key.public(),
+                artist_id: artist_of(&key),
                 release_id: ReleaseId::from_bytes(release_id),
                 revoked_at: Timestamp(revoked_at),
             };
-            let signed = revocation.sign(&key).unwrap();
+            let signed = revocation.sign(&key);
             let decoded = SignedRevocation::decode(signed.as_bytes()).unwrap();
             prop_assert_eq!(decoded.revocation(), &revocation);
             prop_assert_eq!(decoded.as_bytes(), signed.as_bytes());

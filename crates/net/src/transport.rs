@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 
 /// Most addresses (socket addresses plus relays) in one [`PeerAddr`].
 pub const MAX_PEER_ADDRS: usize = 16;
@@ -185,6 +185,12 @@ pub enum RevocationAnswer {
 /// Answers a peer's question "do you hold a revocation of this release?".
 pub type RevocationSource = Arc<dyn Fn(&ReleaseKey) -> RevocationAnswer + Send + Sync>;
 
+/// Answers a peer's question "what do you hold of this artist's identity?"
+/// with a chain message (the genesis document and the profiles of the
+/// branch held, as `ArtistRecord::to_message` in core makes it), or `None`
+/// if the artist is unknown here.
+pub type ArtistSource = Arc<dyn Fn(&ArtistId) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What the local store holds of one blob.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalBlob {
@@ -311,6 +317,17 @@ pub trait BlobTransport: Send + Sync {
         peer: &PeerAddr,
         release: ReleaseKey,
     ) -> impl Future<Output = Result<RevocationAnswer, FetchError>> + Send;
+
+    /// Asks a peer for what it holds of an artist's identity: a chain
+    /// message, or `None` if the peer does not know the artist. Nothing in
+    /// the answer is verified yet: the caller decodes it, checks the chain
+    /// and compares the artist it describes with the one asked about. At
+    /// most the largest chain message core allows is accepted.
+    fn artist(
+        &self,
+        peer: &PeerAddr,
+        artist: ArtistId,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, FetchError>> + Send;
 
     /// Fetches whatever is still missing of a blob from one peer, verifying
     /// as it goes. The blob's size is established and checked against

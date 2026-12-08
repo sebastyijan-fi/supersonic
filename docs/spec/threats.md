@@ -18,9 +18,13 @@ key. Therefore:
 
 ## What an attacker is assumed able to do
 
-- Create any number of artist keys and sign any manifests and revocations
-  with them, including manifests that refer to blobs the attacker does not
-  have or that belong to someone else's release.
+- Create any number of keys and artist identities and sign any manifests,
+  revocations and profiles with them, including manifests that name
+  another artist, or that refer to blobs the attacker does not have or
+  that belong to someone else's release.
+- Steal an artist's signing key (it lives on a machine that is online).
+  The recovery key is assumed to be kept offline; what follows if it is
+  not is stated below.
 - Run any number of peers that speak the protocol correctly, incorrectly, or
   slowly, and that answer or stay silent as they choose.
 - Read everything that is public: published and scheduled manifests, and so
@@ -51,7 +55,14 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
 6. **Silence is not evidence.** Not having heard of a revocation is not a
    revocation check. Only an exchange with another party counts, and a
    check whose age cannot be established is stale.
-7. **Arithmetic is checked.** Implementations run on 32-bit devices. Sizes
+7. **A signature counts only by the artist's profile.** A message says
+   who signed it; whether that key speaks for the artist is decided by the
+   artist's current profile, verified link by link from the genesis
+   document whose hash is the artist id ([`identity.md`](identity.md)).
+   The verdict is never stored: when the profile changes, everything held
+   of the artist is judged again. While a verdict needs an endorsement
+   list that is not at hand, the answer is no.
+8. **Arithmetic is checked.** Implementations run on 32-bit devices. Sizes
    and indexes are 64-bit on the wire and MUST NOT be truncated.
 
 ## Not yet addressed
@@ -71,13 +82,37 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   should have dropped. To evaluate in M4: a limit on view slots per
   network prefix, a preference for long-lived neighbours, and the signed
   server checkpoints as a channel the overlay cannot block.
-- **Artist profiles (ADR 0017, not yet implemented).** A stolen signing
-  key can publish and revoke until the artist rotates it with the
-  recovery key; what it signed then stops counting unless endorsed. A
-  peer can withhold a newer profile; freshness statements and checkpoints
-  commit to the latest profile version so that this is noticed. A stolen
-  or lost recovery key ends the identity. A profile and an endorsement
-  list are untrusted input with hard limits, like a manifest.
+- **Withholding an artist's newer profile.** A stolen signing key can
+  publish and revoke until the artist publishes a recovery-signed profile;
+  what the thief signed then stops counting on every node that has the new
+  profile. A node gets it by asking, at each fetch and each refresh, the
+  peers it fetches from. A node that only ever reaches peers that hold
+  (or pretend to hold) the old profile keeps trusting the stolen key.
+  Fork choice makes sure a newer chain is never replaced by an older one,
+  but nothing yet tells a node that a newer one exists. Freshness
+  statements and checkpoints that commit to the rank and hash of the
+  current profile close this (ADR 0014, M4); until then the artist's
+  origin is the party to ask.
+- **A forged version replaces the genuine one until it is fetched
+  again.** While a thief holds the signing key, a forged higher version of
+  a release displaces the genuine manifest on nodes that take it (they
+  keep only what can still be on air). After recovery those nodes drop the
+  forgery and hold nothing of the release until they fetch the genuine
+  manifest again. Nothing false is played after recovery, but the release
+  is missing on those nodes in between.
+- **The recovery key.** Whoever holds it has the last word on the
+  identity. If it is stolen the identity is lost; if it is lost, the
+  identity cannot survive the loss or theft of the signing key. Recovery
+  by a quorum of keys is not specified yet. Two equally ranked chains are
+  reported as an anomaly and the one held is kept; no rule can do better.
+- **A long chain costs every new listener its download.** A chain is at
+  most 4096 profiles and 4 MiB, and an artist's own key is what grows it.
+  A thief with the signing key can pad the chain to its limit, after
+  which the artist can still recover only if a recovery-signed profile
+  fits: the limit counts profiles on the chain adopted, and the recovery
+  profile sits on the artist's own last profile, not on the thief's, so
+  it does. Checkpointing a chain so that it need not be fetched whole is
+  left for later.
 - **Accounts are free.** At launch a device's identity is tied to a free
   account (an email address or phone number, rate-limited), not to a
   paid one. Making many identities is therefore cheap, and every defence

@@ -5476,6 +5476,7 @@ dependencies = [
  "supersonic-net",
  "supersonic-node",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

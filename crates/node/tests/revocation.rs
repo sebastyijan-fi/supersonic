@@ -171,18 +171,36 @@ async fn only_the_artists_own_key_revokes() {
         "{refused:?}"
     );
 
-    // Someone else's key can only revoke in its own namespace: a revocation
-    // of "the same" release id under another key is about another release.
+    // Someone else can only revoke in their own namespace: a revocation of
+    // "the same" release id by another artist is about another release.
     // TEST-ONLY key from a fixed public seed.
     let stranger = SecretKey::from_seed([77; 32]);
     let foreign = Revocation {
-        artist_pubkey: stranger.public(),
+        artist_id: artist_id([77; 32]),
         release_id: key.release_id,
         revoked_at: Timestamp(RELEASE_AT),
     }
-    .sign(&stranger)
-    .unwrap();
+    .sign(&stranger);
+    // From an artist nobody here has heard of it cannot even be checked.
+    let refused = b.apply_revocation(&foreign).await;
+    assert!(
+        matches!(refused, Err(NodeError::UnknownArtist(_))),
+        "{refused:?}"
+    );
+    b.add_artist(genesis([77; 32])).await.unwrap();
     assert!(b.apply_revocation(&foreign).await.unwrap());
+    // And the stranger's key signs nothing for this artist.
+    let forged = Revocation {
+        artist_id: key.artist_id,
+        release_id: key.release_id,
+        revoked_at: Timestamp(RELEASE_AT),
+    }
+    .sign(&stranger);
+    let refused = b.apply_revocation(&forged).await;
+    assert!(
+        matches!(refused, Err(NodeError::NotAuthorized)),
+        "{refused:?}"
+    );
     assert_eq!(b.copy_state(hash, 128_000), Some(CopyState::Playable));
     assert_eq!(
         held(&b, hash).await,

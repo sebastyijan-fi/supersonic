@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use supersonic_core::types::Blake3Hash;
 
-use supersonic_core::types::{PublicKey, ReleaseId, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 use supersonic_net::testing::{Misbehaviour, RawPeer};
 use supersonic_net::{
     BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, RevocationAnswer, ServeGate,
@@ -269,7 +269,7 @@ async fn tampered_data_is_reported_as_tampering() {
 async fn a_peer_answers_what_it_knows_about_a_revocation() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let key = |id: u8| ReleaseKey {
-        artist_pubkey: PublicKey::from_bytes([1; 32]),
+        artist_id: ArtistId::from_bytes([1; 32]),
         release_id: ReleaseId::from_bytes([id; 16]),
     };
     let revoked = key(7);
@@ -352,4 +352,37 @@ async fn deleted_blobs_leave_the_store_and_the_store_reopens() {
     assert_eq!(a.read(kept_root).await.unwrap(), kept);
     assert!(a.local(gone_root).await.unwrap().verified.is_empty());
     a.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_hands_over_what_it_holds_of_an_artist() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let known = ArtistId::from_bytes([5; 32]);
+    // The transport carries the message as it is; checking it is the
+    // caller's business. A large one must arrive whole.
+    let message: Vec<u8> = (0..300_000u32).map(|n| n as u8).collect();
+    let served = message.clone();
+    let a = IrohBlobs::start(IrohBlobsConfig {
+        artists: Arc::new(move |artist| (*artist == known).then(|| served.clone())),
+        ..IrohBlobsConfig::new(dir_a.path().join("blobs"), [10; 32], allow_all())
+    })
+    .await
+    .unwrap();
+    let b = node(&dir_b, 11, allow_all()).await;
+
+    assert_eq!(b.artist(&a.addr(), known).await, Ok(Some(message)));
+    assert_eq!(
+        b.artist(&a.addr(), ArtistId::from_bytes([6; 32])).await,
+        Ok(None)
+    );
+    // A node that was told nothing about artists knows none.
+    assert_eq!(a.artist(&b.addr(), known).await, Ok(None));
+    // And a peer that is not there is unreachable, within the time limit.
+    let nobody = PeerAddr::new(PublicKey::from_bytes([0xff; 32]), vec![], vec![]);
+    assert!(matches!(
+        b.artist(&nobody, known).await,
+        Err(FetchError::Unreachable(_))
+    ));
+    a.shutdown().await;
+    b.shutdown().await;
 }

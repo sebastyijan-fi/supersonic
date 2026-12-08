@@ -5,9 +5,11 @@
 
 use crate::config::Scenario;
 use crate::rng::Rng;
+use supersonic_core::extensions::Extensions;
+use supersonic_core::identity::Genesis;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{
-    Artwork, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
+    Artwork, Codec, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
 };
 use supersonic_core::revocation::{Revocation, SignedRevocation};
 use supersonic_core::types::{Blake3Hash, ReleaseId, ReleaseKey, Timestamp, TrackId};
@@ -223,6 +225,21 @@ impl World {
                 chunk.copy_from_slice(&rng.next_u64().to_be_bytes());
             }
             let key = SecretKey::from_seed(key_seed);
+            // The simulation is about fetching and storing, not about
+            // identity: every artist has a genesis document, so that ids
+            // are what they are on a real network, and never rotates.
+            let recovery = SecretKey::from_seed(key_seed.map(|byte| !byte));
+            let mut nonce = [0u8; 16];
+            nonce.copy_from_slice(&key_seed[..16]);
+            let artist_id = Genesis {
+                signing_key: key.public(),
+                recovery_key: recovery.public(),
+                created_at: Timestamp(START),
+                nonce,
+            }
+            .sign(&key, &recovery)
+            .expect("a generated genesis document is valid")
+            .artist_id();
             let mut times: Vec<Ms> = (0..rng.range(scenario.catalogue_min, scenario.catalogue_max))
                 .map(|_| 0)
                 .collect();
@@ -259,8 +276,13 @@ impl World {
                         title: format!("Track {}", track + 1),
                         duration_ms,
                         gain_centi_db: -700,
+                        true_peak_centi_db: -100,
+                        unknown_renditions: Vec::new(),
+                        extensions: Extensions::new(),
                         renditions: (0..2)
                             .map(|rendition| Rendition {
+                                codec: Codec::OggOpus,
+                                seek: Vec::new(),
                                 bitrate: bitrates[rendition],
                                 blake3_root: label_hash(&[
                                     seed,
@@ -283,7 +305,7 @@ impl World {
                     timestamp(released_ms)
                 };
                 let manifest = Manifest {
-                    artist_pubkey: key.public(),
+                    artist_id,
                     release_id: ReleaseId::from_bytes(release_id),
                     version: 1,
                     kind,
@@ -299,6 +321,9 @@ impl World {
                     }],
                     tracks: manifest_tracks,
                     supersedes: None,
+                    album_gain_centi_db: -700,
+                    album_true_peak_centi_db: -100,
+                    extensions: Extensions::new(),
                 };
                 let signed: SignedManifest =
                     manifest.sign(&key).expect("a generated manifest is valid");
@@ -334,12 +359,11 @@ impl World {
             let at = horizon / 10 + rng.below((horizon * 7 / 10).max(1));
             let release = &mut releases[index];
             let revocation = Revocation {
-                artist_pubkey: release.key.artist_pubkey,
+                artist_id: release.key.artist_id,
                 release_id: release.key.release_id,
                 revoked_at: timestamp(at),
             }
-            .sign(&artists[release.artist].1)
-            .expect("the artist's own key signs its revocation");
+            .sign(&artists[release.artist].1);
             release.revoked = Some((at, revocation));
         }
         let artists: Vec<Artist> = artists.into_iter().map(|(artist, _, _)| artist).collect();

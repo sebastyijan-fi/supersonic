@@ -16,10 +16,11 @@
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, LocalCopy};
+use supersonic_core::identity::{ArtistRecord, EndorsementList};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
 use supersonic_core::release::Anomaly;
 use supersonic_core::revocation::SignedRevocation;
-use supersonic_core::types::{Blake3Hash, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseKey, Timestamp};
 use supersonic_net::{BlobTransport, FetchError, PeerAddr, RevocationAnswer, SizeLimit};
 
 use crate::{Node, NodeError};
@@ -195,14 +196,61 @@ impl<T: BlobTransport> Session<'_, T> {
         Ok(supplied)
     }
 
+    /// Asks the sources, in order, what they hold of an artist's identity,
+    /// until one hands over a chain that checks out, link by link from the
+    /// genesis document whose hash is the artist's id. A source that
+    /// answers with anything else is not asked again.
+    async fn artist(&mut self, artist: ArtistId) -> Option<ArtistRecord> {
+        for index in 0..self.sources.len() {
+            if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
+                continue;
+            }
+            let peer = self.sources[index].peer.clone();
+            let source = &mut self.sources[index];
+            match self.transport.artist(&peer, artist).await {
+                Ok(Some(message)) => match ArtistRecord::from_message(&message) {
+                    Ok(record) if record.artist_id() == artist => {
+                        if source.outcome == SourceOutcome::Unused {
+                            source.outcome = SourceOutcome::Ok;
+                        }
+                        return Some(record);
+                    }
+                    _ => {
+                        source.outcome = SourceOutcome::Rejected(
+                            "answered with something that is not the artist's profile chain".into(),
+                        );
+                        (self.on_event)(FetchEvent::SourceRejected {
+                            peer: peer.short_id(),
+                            what: "the artist's profile".into(),
+                        });
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    if source.outcome == SourceOutcome::Unused {
+                        source.outcome = SourceOutcome::Failed(error.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Asks the sources, in order, what they know about a revocation of
     /// `release`, until one answers. `Ok(Ok(as_of))`: a source said none
     /// was known as of then. `Ok(Err(_))`: a source handed over a valid
-    /// revocation of this very release. `Err(())`: nobody could say, which
-    /// is not an answer.
+    /// revocation of this very release, and `counts` says its signature
+    /// counts for the artist. `Err(())`: nobody could say, which is not an
+    /// answer.
+    ///
+    /// A revocation whose signature does not count is no answer either,
+    /// and the next source is asked. The source is not rejected for it: an
+    /// honest node that has not heard of a recovery still holds, and hands
+    /// out, what the stolen key signed.
     async fn revocation_status(
         &mut self,
         release: ReleaseKey,
+        counts: impl Fn(&SignedRevocation) -> bool,
     ) -> Result<Result<Timestamp, SignedRevocation>, ()> {
         for index in 0..self.sources.len() {
             if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
@@ -219,7 +267,16 @@ impl<T: BlobTransport> Session<'_, T> {
                 }
                 Ok(RevocationAnswer::CannotSay) => {}
                 Ok(RevocationAnswer::Revoked(bytes)) => match SignedRevocation::decode(&bytes) {
-                    Ok(revocation) if revocation.key() == release => return Ok(Err(revocation)),
+                    Ok(revocation) if revocation.key() == release => {
+                        if counts(&revocation) {
+                            return Ok(Err(revocation));
+                        }
+                        if source.outcome == SourceOutcome::Unused {
+                            source.outcome = SourceOutcome::Failed(
+                                "answered with a revocation whose signer may not revoke".into(),
+                            );
+                        }
+                    }
                     // Not a revocation, or one of something else: a peer
                     // answering with that is not asked again.
                     _ => {
@@ -256,36 +313,114 @@ pub struct RefreshReport {
 }
 
 impl<T: BlobTransport> Node<T> {
+    fn session<'a>(
+        &'a self,
+        sources: &[PeerAddr],
+        on_event: &'a mut (dyn FnMut(FetchEvent) + Send),
+    ) -> Session<'a, T> {
+        Session {
+            transport: &self.transport,
+            sources: sources
+                .iter()
+                .map(|peer| SourceReport {
+                    peer: peer.clone(),
+                    bytes: 0,
+                    outcome: SourceOutcome::Unused,
+                })
+                .collect(),
+            hash_failures: 0,
+            started: Instant::now(),
+            first_audio: None,
+            on_event,
+        }
+    }
+
+    /// Brings what this node holds of an artist up to date from the
+    /// session's sources: the profile chain, and the endorsement list if
+    /// the profile then held names one that is not here. Until profiles
+    /// are pushed between nodes (M4) this is how a rotation or a recovery
+    /// reaches a node. Sources that know nothing change nothing; whether
+    /// that leaves a manifest unverifiable is for the caller to find out.
+    async fn learn_artist(
+        &self,
+        session: &mut Session<'_, T>,
+        artist: ArtistId,
+    ) -> Result<(), NodeError> {
+        if let Some(record) = session.artist(artist).await {
+            self.adopt_artist(&record).await?;
+        }
+        let wanted = self
+            .artist(&artist)
+            .and_then(|record| record.wanted_endorsements());
+        let Some(named) = wanted else {
+            return Ok(());
+        };
+        // The empty list is what it is; there is nothing to fetch.
+        if let Ok(empty) = EndorsementList::build([]) {
+            if empty.named() == named {
+                self.state()
+                    .set_endorsements(artist, empty, self.now())
+                    .ok();
+                return Ok(());
+            }
+        }
+        let limit = SizeLimit::Exactly(named.size);
+        match session
+            .blob(named.hash, limit, "the endorsement list", false)
+            .await
+        {
+            Ok(_) => {}
+            // Nobody has it: what needs it stays unverifiable for now.
+            Err(NodeError::NoSource { .. }) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let list = EndorsementList::decode(&self.transport.read(named.hash).await?);
+        let adopted = match list {
+            Ok(list) => self.set_endorsements(artist, list).await.is_ok(),
+            Err(_) => false,
+        };
+        if !adopted {
+            self.discard(&[named.hash]).await?;
+        }
+        Ok(())
+    }
+
     /// Asks the sources, in order, about a revocation of every release
     /// this node holds, without fetching anything. A node serves a release
     /// only for one grace period after the origin's word last reached it,
     /// so a node that seeds must do this on a schedule well inside the
     /// grace period (every [`DEFAULT_REFRESH_INTERVAL_SECS`], with some
     /// jitter), not only when it happens to fetch.
+    ///
+    /// Before that, the sources are asked for the profile of every artist
+    /// this node holds something of, so that a rotation or a recovery takes
+    /// effect here: what a stolen key signed stops being served.
     pub async fn refresh_revocation_checks(
         &self,
         sources: &[PeerAddr],
     ) -> Result<RefreshReport, NodeError> {
         let mut report = RefreshReport::default();
+        let mut artists: Vec<ArtistId> = self
+            .state()
+            .standing_releases()
+            .iter()
+            .map(|release| release.artist_id)
+            .collect();
+        artists.sort_unstable();
+        artists.dedup();
+        for artist in artists {
+            let mut ignore = |_: FetchEvent| {};
+            let mut session = self.session(sources, &mut ignore);
+            self.learn_artist(&mut session, artist).await?;
+        }
         let releases = self.state().standing_releases();
         for release in releases {
             let mut ignore = |_: FetchEvent| {};
-            let mut session = Session {
-                transport: &self.transport,
-                sources: sources
-                    .iter()
-                    .map(|peer| SourceReport {
-                        peer: peer.clone(),
-                        bytes: 0,
-                        outcome: SourceOutcome::Unused,
-                    })
-                    .collect(),
-                hash_failures: 0,
-                started: Instant::now(),
-                first_audio: None,
-                on_event: &mut ignore,
+            let mut session = self.session(sources, &mut ignore);
+            let counts = |revocation: &SignedRevocation| {
+                self.state().revocation_standing(revocation).is_ok()
             };
-            match session.revocation_status(release).await {
+            match session.revocation_status(release, counts).await {
                 Ok(Ok(as_of)) => {
                     self.state()
                         .note_revocation_check(release, as_of, self.now());
@@ -321,24 +456,14 @@ impl<T: BlobTransport> Node<T> {
         bitrate: u32,
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<FetchReport, NodeError> {
-        let mut session = Session {
-            transport: &self.transport,
-            sources: sources
-                .iter()
-                .map(|peer| SourceReport {
-                    peer: peer.clone(),
-                    bytes: 0,
-                    outcome: SourceOutcome::Unused,
-                })
-                .collect(),
-            hash_failures: 0,
-            started: Instant::now(),
-            first_audio: None,
-            on_event,
-        };
+        let mut session = self.session(sources, on_event);
 
         // 1. The manifest: named by its hash, at most MAX_MANIFEST_BYTES,
-        //    then fully verified (encoding, limits, artist signature) and
+        //    then fully verified (encoding, limits, signature). It names
+        //    its artist and says which key signed; whether that key may
+        //    sign for the artist is decided by the artist's profile, so
+        //    the sources are asked for the profile chain (and the
+        //    endorsement list, if one is needed) before the manifest is
         //    weighed against what is already known of the release. If it
         //    fails any of that, the bytes just fetched are thrown away.
         let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
@@ -347,6 +472,8 @@ impl<T: BlobTransport> Node<T> {
             .await?;
         let accepted = async {
             let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
+            self.learn_artist(&mut session, manifest.key().artist_id)
+                .await?;
             let anomalies = self.accept_manifest(&manifest).await?;
             Ok::<_, NodeError>((manifest, anomalies))
         }
@@ -373,7 +500,9 @@ impl<T: BlobTransport> Node<T> {
         //    gives this node a revocation check of that age, not a new one, until signed status statements exist
         //    (ADR 0014). No answer from anyone is not a check: the grace
         //    period keeps running. What is already on disk is never asked.
-        let status = session.revocation_status(manifest.key()).await;
+        let counts =
+            |revocation: &SignedRevocation| self.state().revocation_standing(revocation).is_ok();
+        let status = session.revocation_status(manifest.key(), counts).await;
         if let Ok(Err(revocation)) = &status {
             self.apply_revocation(revocation).await?;
             return Err(NodeError::Revoked);

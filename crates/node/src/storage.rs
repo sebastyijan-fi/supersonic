@@ -233,11 +233,13 @@ pub(crate) fn load_artist_keys(
     Ok(keys)
 }
 
-/// The two kinds of signed message kept as files.
+/// The kinds of signed message kept as files. An artist's file holds the
+/// genesis document and the profile chain, as one chain message.
 #[derive(Clone, Copy)]
 pub(crate) enum Signed {
     Manifest,
     Revocation,
+    Artist,
 }
 
 impl Signed {
@@ -245,6 +247,7 @@ impl Signed {
         match self {
             Signed::Manifest => "manifests",
             Signed::Revocation => "revocations",
+            Signed::Artist => "artists",
         }
     }
 
@@ -252,6 +255,7 @@ impl Signed {
         match self {
             Signed::Manifest => "manifest",
             Signed::Revocation => "revocation",
+            Signed::Artist => "artist",
         }
     }
 }
@@ -259,11 +263,24 @@ impl Signed {
 pub(crate) fn store_signed(
     data_dir: &Path,
     kind: Signed,
-    hash: Blake3Hash,
+    name: impl std::fmt::Display,
     bytes: &[u8],
 ) -> io::Result<()> {
-    let name = format!("{hash}.{}", kind.extension());
+    let name = format!("{name}.{}", kind.extension());
     write_atomic(&data_dir.join(kind.dir()).join(name), bytes)
+}
+
+/// Removes a stored message. One that is not there is not an error.
+pub(crate) fn remove_signed(
+    data_dir: &Path,
+    kind: Signed,
+    name: impl std::fmt::Display,
+) -> io::Result<()> {
+    let name = format!("{name}.{}", kind.extension());
+    match fs::remove_file(data_dir.join(kind.dir()).join(name)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Every stored message of one kind, with the file it came from. Files that

@@ -20,9 +20,10 @@
 
 use std::cmp::Reverse;
 
+use crate::identity::{ArtistRecord, Standing};
 use crate::manifest::SignedManifest;
 use crate::revocation::SignedRevocation;
-use crate::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use crate::types::{ArtistId, Blake3Hash, ReleaseKey, Timestamp};
 
 /// The lifecycle state of one version of a release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -110,7 +111,7 @@ pub enum Anomaly {
         /// The manifest just offered.
         offered: Blake3Hash,
     },
-    /// Releases signed by two different artist keys name the same audio
+    /// Releases of two different artists name the same audio
     /// (the same BLAKE3 root as a rendition). Nothing in the protocol
     /// forbids it, and nothing is refused because of it, but it is the
     /// clearest sign of a stolen upload. A single [`ReleaseRecord`] cannot
@@ -118,8 +119,8 @@ pub enum Anomaly {
     DuplicateAudio {
         /// The audio blob both name.
         blake3_root: Blake3Hash,
-        /// The two artist keys, in the order their releases became known.
-        artists: [PublicKey; 2],
+        /// The two artists, in the order their releases became known.
+        artists: [ArtistId; 2],
     },
 }
 
@@ -143,7 +144,29 @@ pub enum ReleaseError {
     Revoked,
 }
 
+/// What [`ReleaseRecord::recheck`] took out of a record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rechecked {
+    /// Manifests whose signature no longer counts for the artist.
+    pub removed: Vec<Blake3Hash>,
+    /// The revocation, if its signature no longer counts: the release is
+    /// not revoked any more.
+    pub lifted: Option<SignedRevocation>,
+}
+
+impl Rechecked {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.lifted.is_none()
+    }
+}
+
 /// The verified facts one party holds about one release.
+///
+/// "Verified" covers what a manifest or revocation proves by itself. That
+/// its signer may sign for the artist is checked by the caller, against
+/// the artist's profile, before offering it; and again with
+/// [`ReleaseRecord::recheck`] whenever the profile held changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseRecord {
     key: ReleaseKey,
@@ -253,7 +276,9 @@ impl ReleaseRecord {
     }
 
     /// Applies a verified revocation. Returns whether it was news. The first
-    /// revocation seen is kept; revocation cannot be undone.
+    /// revocation seen is kept. A revocation is not undone by anything that
+    /// happens to the release; see [`ReleaseRecord::recheck`] for the one
+    /// way it stops counting.
     pub fn apply_revocation(&mut self, revocation: SignedRevocation) -> Result<bool, ReleaseError> {
         if revocation.key() != self.key {
             return Err(ReleaseError::WrongRelease);
@@ -263,6 +288,34 @@ impl ReleaseRecord {
         }
         self.revocation = Some(revocation);
         Ok(true)
+    }
+
+    /// Brings the record in line with the artist's profile as now held
+    /// (ADR 0017): takes out every manifest, and the revocation, whose
+    /// signature no longer counts for the artist. What only the missing
+    /// endorsement list can settle stays, to be rechecked when the list
+    /// has arrived; until then the caller treats it as not valid.
+    ///
+    /// A revocation that is taken out was signed by a key the artist has
+    /// since declared compromised, and is not endorsed: a thief's
+    /// revocation. The release is then not revoked.
+    pub fn recheck(&mut self, artist: &ArtistRecord, now: Timestamp) -> Rechecked {
+        let mut rechecked = Rechecked::default();
+        self.manifests.retain(|manifest| {
+            let keep = artist.manifest_standing(manifest, now) != Standing::NotAuthorized;
+            if !keep {
+                rechecked.removed.push(manifest.hash());
+            }
+            keep
+        });
+        if self
+            .revocation
+            .as_ref()
+            .is_some_and(|r| artist.revocation_standing(r) == Standing::NotAuthorized)
+        {
+            rechecked.lifted = self.revocation.take();
+        }
+        rechecked
     }
 
     /// Forgets manifests that rank below the one live at `now`. They are
@@ -315,7 +368,7 @@ mod tests {
     use super::*;
     use crate::keys::SecretKey;
     use crate::revocation::Revocation;
-    use crate::testutil::{sample_manifest, secret, signed_sample, SAMPLE_RELEASE_AT};
+    use crate::testutil::{artist_of, sample_manifest, secret, signed_sample, SAMPLE_RELEASE_AT};
     use crate::types::ReleaseId;
     use proptest::prelude::*;
 
@@ -327,12 +380,11 @@ mod tests {
 
     fn revocation(key: &SecretKey) -> SignedRevocation {
         Revocation {
-            artist_pubkey: key.public(),
+            artist_id: artist_of(key),
             release_id: sample_manifest(key, 1).release_id,
             revoked_at: Timestamp(0),
         }
         .sign(key)
-        .unwrap()
     }
 
     fn accepted() -> Result<Applied, ReleaseError> {

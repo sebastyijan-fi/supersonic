@@ -1,6 +1,6 @@
 # 0018 — Manifest additions before the v0 freeze
 
-- **Status:** accepted (to be implemented before M4, together with ADR 0017)
+- **Status:** accepted; implemented in `crates/core`, `crates/ingest` and the CLI (2026-12-08). See "As implemented" at the end.
 - **Date:** 2026-12-08
 - **Milestone:** before the v0 freeze
 
@@ -86,6 +86,46 @@ offsets increase, are below `size`, and are no more than
 - The hard limits of ADR 0013 grow by the extension maps and seek tables;
   the maximum manifest size is recomputed when this is implemented, and
   the spec and ADR 0013 are updated with it.
-- Ingest computes true peak, album gain and the seek table (it already
-  parses Ogg pages for the page count).
+- Ingest computes true peak, album gain and the seek table.
 - Every test vector changes, once, together with ADR 0017.
+
+## As implemented
+
+Choices the text above left open, and one correction to it. The normative
+form is `docs/spec/manifest.md`.
+
+- **Extensions on the wire** are an array of `[key, value]` pairs in
+  strictly ascending key order, absent when empty, and not a CBOR map: the
+  canonical subset of ADR 0002 has maps with unsigned keys only, and a
+  second key-ordering rule in the decoder for one field is not worth it.
+  The 1 KiB limit is on the encoded array. Keys are 1 to 64 bytes of
+  `a`–`z`, `0`–`9`, `.`, `-`, `_`.
+- **Codec names** are 1 to 32 bytes of `a`–`z`, `0`–`9`, `-`. A track's
+  renditions are one list ordered by (codec name, bitrate), so that there
+  is one encoding. In memory a reader keeps the renditions it does not
+  know apart from the ones it does, and re-encodes them unchanged, so that
+  a manifest's hash survives a reader that cannot use all of it.
+- **An unknown rendition's `bitrate` and `size` are not checked** against
+  the limits of ADR 0013. Those limits are per codec and the reader does
+  not know this one; nothing is fetched, stored or served on its account,
+  so there is nothing to bound. Its codec name, its place in the order and
+  the shape of its seek table are checked.
+- **The seek table** is absent when there is none; an empty array is
+  invalid. Entry `n` is the page in which the audio at `n` × 10 s falls.
+- **Correction:** ingest did not already parse Ogg pages. It does now,
+  for the seek table only: page headers and granule positions, with the
+  pre-skip from the identification header. If the result would not be
+  strictly ascending (pages longer than ten seconds) or the file is not
+  what was expected, no table is written; no table is always correct.
+- **True peak** is measured with ffmpeg's `loudnorm` on the 128 kbit/s
+  rendition as decoded. **Album gain** is one gated measurement over all
+  masters joined in order (not an average of track figures); for a single
+  track it is the track's gain, exactly. **Album true peak** is the
+  highest track peak.
+- **The maximum manifest size stays 1 MiB.** Measured by a test in core:
+  512 tracks with two renditions, full seek tables and an `isrc` each are
+  287 KiB at six minutes a track and 707 KiB at twenty. At an hour a
+  track, full tables do not fit; such a release signs shorter tables or
+  none. Raising the limit for a case that has a free way out was not worth
+  a larger worst case for every reader.
+- The simulator and the desktop mock do not model any of this.

@@ -10,18 +10,69 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, DEFAULT_REVOCATION_GRACE_SECS};
+use supersonic_core::extensions::Extensions;
+use supersonic_core::identity::{ArtistRecord, Genesis, SignedGenesis, SignedProfile};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{
-    Artwork, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
+    Artwork, Codec, Credit, Manifest, ReleaseKind, Rendition, SignedManifest, Track,
 };
 use supersonic_core::release::ReleaseState;
-use supersonic_core::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
+use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, Timestamp, TrackId};
 pub use supersonic_net::testing::{Misbehaviour, RawPeer};
 use supersonic_net::{BlobTransport, SizeLimit};
 use supersonic_node::{FetchEvent, Node, NodeConfig, NodeError, SourceOutcome};
 
 pub const RELEASE_AT: u64 = 1_800_000_000;
 pub const ARTIST_SEED: [u8; 32] = [42; 32];
+
+/// The recovery key that goes with the signing key from `seed`.
+pub fn recovery_key(seed: [u8; 32]) -> SecretKey {
+    SecretKey::from_seed(seed.map(|byte| !byte))
+}
+
+/// The genesis document of the test artist whose first signing key comes
+/// from `seed`. The same for every caller, so that a manifest made in one
+/// place names the artist a node was told about in another.
+pub fn genesis(seed: [u8; 32]) -> SignedGenesis {
+    let signing = SecretKey::from_seed(seed);
+    let recovery = recovery_key(seed);
+    Genesis {
+        signing_key: signing.public(),
+        recovery_key: recovery.public(),
+        created_at: Timestamp(RELEASE_AT - 1_000_000),
+        nonce: [seed[0]; 16],
+    }
+    .sign(&signing, &recovery)
+    .unwrap()
+}
+
+pub fn artist_id(seed: [u8; 32]) -> ArtistId {
+    genesis(seed).artist_id()
+}
+
+/// Makes `node` the home of the test artist from `seed`: it knows the
+/// artist and holds the signing key.
+pub async fn add_artist(node: &Node, seed: [u8; 32]) -> ArtistId {
+    node.add_artist_key(seed).unwrap();
+    node.add_artist(genesis(seed)).await.unwrap()
+}
+
+/// Signs the next profile of `record` with `signer` after `edit`, and
+/// adds it to the record.
+pub fn advance(
+    record: &mut ArtistRecord,
+    signer: &SecretKey,
+    now: u64,
+    edit: impl FnOnce(&mut supersonic_core::identity::Profile),
+) -> SignedProfile {
+    let mut profile = record.next_profile(Timestamp(now));
+    edit(&mut profile);
+    let signed = profile.sign(signer).unwrap();
+    let mut chain = record.chain().to_vec();
+    chain.push(signed.clone());
+    record.offer(&chain).unwrap();
+    signed
+}
 
 #[derive(Clone)]
 pub struct TestClock(Arc<AtomicU64>);
@@ -109,6 +160,8 @@ pub fn make_release_salted(
             let root = Blake3Hash::of(&data);
             files.insert(root, path);
             renditions.push(Rendition {
+                codec: Codec::OggOpus,
+                seek: Vec::new(),
                 bitrate,
                 blake3_root: root,
                 size: size as u64,
@@ -122,11 +175,14 @@ pub fn make_release_salted(
             title: format!("Song {}", n + 1),
             duration_ms: 20_000,
             gain_centi_db: -700,
+            true_peak_centi_db: -100,
             renditions,
+            unknown_renditions: Vec::new(),
+            extensions: Extensions::new(),
         });
     }
     let mut manifest = Manifest {
-        artist_pubkey: key.public(),
+        artist_id: artist_id(seed),
         release_id: ReleaseId::from_bytes([5; 16]),
         version: 1,
         kind: ReleaseKind::Single,
@@ -142,6 +198,9 @@ pub fn make_release_salted(
         }],
         tracks,
         supersedes: None,
+        album_gain_centi_db: -700,
+        album_true_peak_centi_db: -100,
+        extensions: Extensions::new(),
     };
     edit(&mut manifest);
     let manifest = manifest.sign(&key).unwrap();
@@ -164,7 +223,7 @@ impl Release {
 /// An origin node that has published `release`.
 pub async fn origin(dir: &Path, clock: &TestClock, release: &Release) -> Node {
     let node = open(dir, clock).await;
-    node.add_artist_key(ARTIST_SEED).unwrap();
+    add_artist(&node, ARTIST_SEED).await;
     node.publish(&release.manifest, &release.files, &release.artwork)
         .await
         .unwrap();

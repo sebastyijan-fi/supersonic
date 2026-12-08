@@ -81,7 +81,8 @@ it is not part of the app (`scripts/check-no-test-bridge.sh`).
 ## Two peers, one release
 
 ```sh
-# Node A: the artist
+# Node A: the artist. keygen creates the identity: it stores the signing
+# key and prints the recovery key once. Write the recovery key down.
 supersonic --data-dir ./a keygen
 supersonic --data-dir ./a publish --title "Demo" --artwork cover.png track1.flac track2.wav
 supersonic --data-dir ./a seed          # prints the peer address and manifest hash
@@ -93,6 +94,11 @@ supersonic --data-dir ./b fetch <manifest hash> --from <peer> --out ./fetched
 Publishing the same title again makes the next version of the release.
 `supersonic --data-dir ./a revoke <release id>` takes a release down for
 good.
+
+An artist is an id, not a key: the signing key can be replaced, and a
+stolen one cut off with the recovery key
+([`docs/spec/identity.md`](docs/spec/identity.md)). The CLI does not have
+commands for that yet.
 
 `fetch` verifies every chunk as it arrives, prints the time to first audio
 and writes playable Ogg Opus files. `--from` may be repeated; a peer that

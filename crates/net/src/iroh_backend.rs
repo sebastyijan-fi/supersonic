@@ -24,12 +24,13 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
+use supersonic_core::identity::MAX_CHAIN_MESSAGE_BYTES;
 use supersonic_core::revocation::MAX_REVOCATION_BYTES;
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 
 use crate::transport::{
-    BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, RevocationAnswer, RevocationSource,
-    ServeGate, SizeLimit, TransportError,
+    ArtistSource, BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, RevocationAnswer,
+    RevocationSource, ServeGate, SizeLimit, TransportError,
 };
 
 /// Default limit on the time to establish a connection to a peer.
@@ -40,12 +41,18 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Our own protocol for asking a peer about a revocation, on plain iroh
-/// streams. One request per stream: the 32-byte artist key and the 16-byte
+/// streams. One request per stream: the 32-byte artist id and the 16-byte
 /// release id. The answer is one byte: 0 for "none known" followed by the
 /// time that is good as of (8 bytes, big-endian seconds), 1 followed by the
 /// signed revocation, or 2 for "cannot say".
 const STATUS_ALPN: &[u8] = b"supersonic/revocation-status/0";
 const STATUS_REQUEST_LEN: usize = 48;
+
+/// Our own protocol for asking a peer what it holds of an artist's
+/// identity. One request per stream: the 32-byte artist id. The answer is
+/// one byte: 0 for "unknown here", or 1 followed by a chain message (the
+/// genesis document and the profiles of the branch the peer holds).
+const ARTIST_ALPN: &[u8] = b"supersonic/artist/0";
 
 /// Most connections kept open for reuse.
 const MAX_CACHED_CONNECTIONS: usize = 32;
@@ -76,6 +83,9 @@ pub struct IrohBlobsConfig {
     /// Answers peers that ask about a revocation. By default this node
     /// cannot say anything about any release.
     pub revocations: RevocationSource,
+    /// Answers peers that ask about an artist's identity. By default this
+    /// node knows no artist.
+    pub artists: ArtistSource,
     /// Limit on the time to establish a connection.
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
@@ -93,6 +103,7 @@ impl IrohBlobsConfig {
             reachability: Reachability::Direct,
             gate,
             revocations: Arc::new(|_| RevocationAnswer::CannotSay),
+            artists: Arc::new(|_| None),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
@@ -138,13 +149,44 @@ impl ProtocolHandler for StatusHandler {
                 continue;
             };
             let release = ReleaseKey {
-                artist_pubkey: PublicKey::from_bytes(*artist),
+                artist_id: ArtistId::from_bytes(*artist),
                 release_id: ReleaseId::from_bytes(release_id),
             };
             let answer = match (self.0)(&release) {
                 RevocationAnswer::Revoked(revocation) => [&[1u8][..], &revocation].concat(),
                 RevocationAnswer::NoneKnown(as_of) => [&[0u8][..], &as_of.0.to_be_bytes()].concat(),
                 RevocationAnswer::CannotSay => vec![2],
+            };
+            send.write_all(&answer).await.ok();
+            send.finish().ok();
+        }
+        Ok(())
+    }
+}
+
+/// Serves [`ARTIST_ALPN`].
+#[derive(Clone)]
+struct ArtistHandler(ArtistSource);
+
+impl fmt::Debug for ArtistHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ArtistHandler")
+    }
+}
+
+impl ProtocolHandler for ArtistHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            // Anything but a well-formed request gets no answer.
+            let Ok(request) = recv.read_to_end(ArtistId::LEN).await else {
+                continue;
+            };
+            let Ok(artist) = <[u8; 32]>::try_from(request) else {
+                continue;
+            };
+            let answer = match (self.0)(&ArtistId::from_bytes(artist)) {
+                Some(message) => [&[1u8][..], &message].concat(),
+                None => vec![0],
             };
             send.write_all(&answer).await.ok();
             send.finish().ok();
@@ -255,6 +297,7 @@ impl IrohBlobs {
         let router = Router::builder(endpoint)
             .accept(iroh_blobs::ALPN, blobs)
             .accept(STATUS_ALPN, StatusHandler(config.revocations))
+            .accept(ARTIST_ALPN, ArtistHandler(config.artists))
             .spawn();
         Ok(Self {
             router,
@@ -474,7 +517,7 @@ impl BlobTransport for IrohBlobs {
         let exchange = async {
             let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
             let request = [
-                &release.artist_pubkey.as_bytes()[..],
+                &release.artist_id.as_bytes()[..],
                 &release.release_id.as_bytes()[..],
             ]
             .concat();
@@ -510,6 +553,42 @@ impl BlobTransport for IrohBlobs {
             Some((2, [])) => Ok(RevocationAnswer::CannotSay),
             _ => Err(FetchError::Tampered(
                 "not an answer to a revocation query".into(),
+            )),
+        }
+    }
+
+    async fn artist(
+        &self,
+        peer: &PeerAddr,
+        artist: ArtistId,
+    ) -> Result<Option<Vec<u8>>, FetchError> {
+        let connection = self.connection(peer, ARTIST_ALPN).await?;
+        let exchange = async {
+            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
+            send.write_all(artist.as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            send.finish().map_err(|e| e.to_string())?;
+            recv.read_to_end(1 + MAX_CHAIN_MESSAGE_BYTES)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        let answer = match self.within_idle(exchange).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => {
+                self.abandon(&connection);
+                return Err(FetchError::Unreachable(error));
+            }
+            Err(stalled) => {
+                self.abandon(&connection);
+                return Err(stalled);
+            }
+        };
+        match answer.split_first() {
+            Some((0, [])) => Ok(None),
+            Some((1, message)) if !message.is_empty() => Ok(Some(message.to_vec())),
+            _ => Err(FetchError::Tampered(
+                "not an answer to an artist query".into(),
             )),
         }
     }

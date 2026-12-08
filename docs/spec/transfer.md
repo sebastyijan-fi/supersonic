@@ -74,8 +74,14 @@ Further:
 
 - If any manifest the peer knows, of any release, revoked or not, names a
   blob as audio, the blob MUST NOT be served as artwork or as a manifest.
-- An origin (a peer holding an artist's key) MUST NOT serve audio of that
-  artist on account of a release signed by any other key.
+- An origin (a peer holding an artist's current signing key) MUST NOT
+  serve audio of that artist on account of a release of any other artist.
+- Nothing of a release but its manifests is served while one of the
+  manifests the peer holds of it is not known to count for the artist
+  (an endorsement list is awaited; [`identity.md`](identity.md),
+  section 4).
+- **The endorsement list** of an artist's current profile, as the peer
+  holds it, is served to anyone who asks for it by hash.
 - A peer MUST refuse requests for blobs it cannot place in a known release.
 
 ## Revocation
@@ -86,8 +92,13 @@ of the release, and MUST delete the release's artwork and audio, except
 blobs that a release which is not revoked also names. It keeps the
 manifests it already holds.
 
-A revocation is valid only if signed by the artist's key, and is accepted
-from any source.
+A revocation counts only if its signer may revoke for the artist
+([`identity.md`](identity.md), section 4), and is accepted from any
+source. A revocation that stops counting because its key was declared
+compromised is removed, and the release is no longer revoked. A peer
+that is handed a revocation that does not count ignores it and asks the
+next source; the peer that handed it over may simply not have heard of a
+recovery yet, and is not rejected for it.
 
 ### A revocation travels with the manifest
 
@@ -98,7 +109,7 @@ answer with one of:
   revocation MUST hand it over when asked, and MUST still serve the
   release's manifest;
 - **none known as of T**, only if it can vouch for that. A peer holding
-  the artist's key answers with the present time. Any other peer answers
+  the artist's current signing key answers with the present time. Any other peer answers
   with the T of the answer it was itself given, unchanged, and only while
   that is fresh;
 - **cannot say**, in every other case.
@@ -114,7 +125,10 @@ cannot be established (its timestamp is later than the present) is stale.
 
 A peer that serves SHOULD ask again for every release it holds at
 intervals well inside the grace period (the reference node: every 6 hours,
-with jitter), not only when it fetches.
+with jitter), not only when it fetches. On the same schedule it asks for
+the profile chain of every artist it holds a standing release of
+([`identity.md`](identity.md), section 6), before it asks about
+revocations.
 
 "None known" is a peer's word, not a signed fact. Signed status statements
 that replace it are proposed in ADR 0014. Pushing revocations to peers that
@@ -126,8 +140,7 @@ A peer SHOULD record, for reporting to the index, two things honest artists
 do not cause. Neither is a reason to refuse anything:
 
 - two different valid manifests with the same version of one release;
-- releases signed by two different artist keys that name the same audio
-  blob. A listener's peer serves such audio under whichever release allows
+- releases of two different artists that name the same audio blob. A listener's peer serves such audio under whichever release allows
   it (otherwise anyone could block a released track by signing a copy of
   it); an origin serves its artist's audio only on account of that artist's
   own releases.
@@ -137,10 +150,12 @@ do not cause. Neither is a reason to refuse anything:
 The current implementation uses the iroh-blobs get protocol over iroh
 (QUIC): one request per stream, answered with the blob size and the
 bao-encoded data for the requested ranges. The revocation question is a
-second protocol on the same endpoint: a 48-byte request (artist key,
-release id) answered with one byte (0 none known, 1 revoked, 2 cannot say)
+second protocol on the same endpoint (ALPN
+`supersonic/revocation-status/0`): a 48-byte request (artist id, release
+id) answered with one byte (0 none known, 1 revoked, 2 cannot say)
 followed, for 0, by T as 8 bytes big-endian and, for 1, by the signed
-revocation. This sits behind a transport
+revocation. The artist query is a third (ALPN `supersonic/artist/0`,
+[`identity.md`](identity.md), section 6). This sits behind a transport
 trait and may be replaced by a Supersonic-defined protocol before launch
 (ADR 0010). Until then the wire format is not part of this specification.
 

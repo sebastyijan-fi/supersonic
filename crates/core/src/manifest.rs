@@ -3,7 +3,13 @@
 //! A [`Manifest`] is the unsigned body (a draft). Signing it produces a
 //! [`SignedManifest`], and the only other way to obtain a `SignedManifest`
 //! is [`SignedManifest::decode`], which checks encoding, well-formedness and
-//! the signature. So a `SignedManifest` in hand is always valid.
+//! the signature. So a `SignedManifest` in hand is always well-formed and
+//! signed by the key it names as its signer.
+//!
+//! Whether that key may sign for the artist the manifest names is a
+//! separate question, answered by the artist's profile
+//! ([`ArtistRecord::manifest_standing`](crate::identity::ArtistRecord::manifest_standing)).
+//! An artist is not a key (ADR 0017).
 //!
 //! Wire format and rules: `docs/spec/manifest.md`.
 
@@ -11,9 +17,12 @@ use std::collections::BTreeMap;
 
 use crate::cbor::{CborError, Value};
 use crate::domain::Domain;
+use crate::extensions::{Extensions, ExtensionsError};
 use crate::keys::{self, SecretKey};
-use crate::schema::{Fields, SchemaError};
-use crate::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp, TrackId};
+use crate::schema::{take_signature, Fields, SchemaError};
+use crate::types::{
+    ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Signature, Timestamp, TrackId,
+};
 use crate::PROTOCOL_VERSION;
 
 /// Largest accepted signed manifest, in bytes.
@@ -54,13 +63,39 @@ pub const fn max_rendition_bytes(duration_ms: u64, bitrate: u32) -> u64 {
 pub const MAX_ARTWORK_BYTES: u64 = 16 << 20;
 /// Longest track, in milliseconds: 24 hours.
 pub const MAX_DURATION_MS: u64 = 24 * 60 * 60 * 1000;
-/// Largest absolute gain, in hundredths of a dB (60 dB).
+/// Largest absolute gain or true peak, in hundredths of a dB (60 dB).
 pub const MAX_ABS_GAIN_CENTI_DB: i32 = 6000;
+/// The ceiling a player keeps the true peak under after gain, in
+/// hundredths of a dBTP: -1.0 dBTP.
+pub const PEAK_CEILING_CENTI_DB: i32 = -100;
+/// A seek table has one entry for every this many milliseconds of audio.
+pub const SEEK_INTERVAL_MS: u64 = 10_000;
+/// Longest codec name, in bytes.
+pub const MAX_CODEC_BYTES: usize = 32;
+
+/// The gain a player applies, in hundredths of a dB: `gain_centi_db`,
+/// lowered as far as needed for a signal with `true_peak_centi_db` to
+/// peak at or below [`PEAK_CEILING_CENTI_DB`] afterwards (ADR 0018).
+pub const fn playback_gain_centi_db(gain_centi_db: i32, true_peak_centi_db: i32) -> i32 {
+    let headroom = PEAK_CEILING_CENTI_DB.saturating_sub(true_peak_centi_db);
+    if gain_centi_db < headroom {
+        gain_centi_db
+    } else {
+        headroom
+    }
+}
+
+/// The most entries a seek table may have for a track of `duration_ms`:
+/// one for each whole multiple of [`SEEK_INTERVAL_MS`] in it, zero
+/// included.
+pub const fn max_seek_entries(duration_ms: u64) -> u64 {
+    duration_ms / SEEK_INTERVAL_MS + 1
+}
 
 // Map keys of the manifest and its nested structures.
 mod key {
     pub const FORMAT: u64 = 0;
-    pub const ARTIST_PUBKEY: u64 = 1;
+    pub const ARTIST_ID: u64 = 1;
     pub const RELEASE_ID: u64 = 2;
     pub const VERSION: u64 = 3;
     pub const KIND: u64 = 4;
@@ -70,7 +105,11 @@ mod key {
     pub const CREDITS: u64 = 8;
     pub const TRACKS: u64 = 9;
     pub const SUPERSEDES: u64 = 10;
-    pub const SIGNATURE: u64 = 11;
+    pub const ALBUM_GAIN: u64 = 11;
+    pub const ALBUM_TRUE_PEAK: u64 = 12;
+    pub const EXTENSIONS: u64 = 13;
+    pub const SIGNER: u64 = 14;
+    pub const SIGNATURE: u64 = 15;
 
     pub const CREDIT_NAME: u64 = 0;
     pub const CREDIT_ROLE: u64 = 1;
@@ -80,10 +119,14 @@ mod key {
     pub const TRACK_DURATION_MS: u64 = 2;
     pub const TRACK_GAIN: u64 = 3;
     pub const TRACK_RENDITIONS: u64 = 4;
+    pub const TRACK_TRUE_PEAK: u64 = 5;
+    pub const TRACK_EXTENSIONS: u64 = 6;
 
     pub const RENDITION_BITRATE: u64 = 0;
     pub const RENDITION_BLAKE3_ROOT: u64 = 1;
     pub const RENDITION_SIZE: u64 = 2;
+    pub const RENDITION_CODEC: u64 = 3;
+    pub const RENDITION_SEEK: u64 = 4;
 
     pub const ARTWORK_BLAKE3_ROOT: u64 = 0;
     pub const ARTWORK_SIZE: u64 = 1;
@@ -138,15 +181,65 @@ pub struct Artwork {
     pub size: u64,
 }
 
-/// One encoding of a track's audio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a rendition's audio is encoded. Only codecs this implementation
+/// can play have a value here; a rendition in any other codec is kept as
+/// an [`UnknownRendition`] and otherwise ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    /// Opus in an Ogg container: `ogg-opus`.
+    OggOpus,
+}
+
+impl Codec {
+    /// The name on the wire.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Codec::OggOpus => "ogg-opus",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ogg-opus" => Some(Codec::OggOpus),
+            _ => None,
+        }
+    }
+}
+
+/// One encoding of a track's audio, in a codec this implementation knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendition {
+    /// The codec.
+    pub codec: Codec,
     /// Nominal bitrate in bits per second (64000, 128000).
     pub bitrate: u32,
-    /// BLAKE3 root hash of the Ogg Opus file.
+    /// BLAKE3 root hash of the file.
     pub blake3_root: Blake3Hash,
     /// Size of the file in bytes.
     pub size: u64,
+    /// The seek table, or empty if there is none: entry `n` is the byte
+    /// offset of the Ogg page in which the audio at `n` times
+    /// [`SEEK_INTERVAL_MS`] falls. A hint: it lets a seek be one request,
+    /// and a player must cope with an offset that is not a page boundary.
+    pub seek: Vec<u64>,
+}
+
+/// A rendition in a codec this implementation does not know (`flac` is
+/// reserved). It is carried so that the manifest stays what was signed,
+/// and is never fetched, served or played: its size and bitrate are not
+/// checked against anything, because nothing acts on them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownRendition {
+    /// The codec's name.
+    pub codec: String,
+    /// The bitrate stated.
+    pub bitrate: u32,
+    /// The root stated.
+    pub blake3_root: Blake3Hash,
+    /// The size stated.
+    pub size: u64,
+    /// The seek table stated.
+    pub seek: Vec<u64>,
 }
 
 /// One track of a release.
@@ -161,15 +254,26 @@ pub struct Track {
     /// Playback gain from the EBU R128 measurement at ingest, in hundredths
     /// of a dB. An integer so that the encoding stays deterministic.
     pub gain_centi_db: i32,
-    /// The available encodings, in strictly ascending bitrate order.
+    /// The track's true peak, in hundredths of a dBTP, measured at ingest
+    /// on the decoded highest rendition. One value for the track: lossy
+    /// encoding moves the peak by a few tenths of a dB, which the ceiling
+    /// in [`playback_gain_centi_db`] absorbs.
+    pub true_peak_centi_db: i32,
+    /// The encodings this implementation can play, in strictly ascending
+    /// bitrate order. At least one.
     pub renditions: Vec<Rendition>,
+    /// Encodings in codecs this implementation does not know, in strictly
+    /// ascending order of codec name and then bitrate. Ignored.
+    pub unknown_renditions: Vec<UnknownRendition>,
+    /// Extensions (`isrc`, ...). Never change what the track is.
+    pub extensions: Extensions,
 }
 
 /// The unsigned body of a release manifest. An unsigned manifest is a draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
-    /// The artist's public key. The signature must verify against it.
-    pub artist_pubkey: PublicKey,
+    /// The artist whose release this is.
+    pub artist_id: ArtistId,
     /// The artist-chosen release id.
     pub release_id: ReleaseId,
     /// Version of this release, starting at 1. Higher replaces lower.
@@ -190,6 +294,14 @@ pub struct Manifest {
     /// Hash of the signed manifest this version replaces. Absent on
     /// version 1, required on every later version.
     pub supersedes: Option<Blake3Hash>,
+    /// Playback gain for the release as a whole, in hundredths of a dB,
+    /// computed at publish over all tracks. For a single it equals the
+    /// track's.
+    pub album_gain_centi_db: i32,
+    /// The highest true peak of any track, in hundredths of a dBTP.
+    pub album_true_peak_centi_db: i32,
+    /// Extensions (`upc`, ...). Never change what the release is.
+    pub extensions: Extensions,
 }
 
 /// A manifest whose fields are not well-formed.
@@ -226,15 +338,26 @@ pub enum ValidationError {
     /// (see [`max_rendition_bytes`]).
     #[error("rendition larger than its duration and bitrate allow")]
     RenditionTooLarge,
-    /// A gain beyond ±[`MAX_ABS_GAIN_CENTI_DB`].
-    #[error("gain out of range")]
+    /// A gain or true peak beyond ±[`MAX_ABS_GAIN_CENTI_DB`].
+    #[error("gain or true peak out of range")]
     GainOutOfRange,
-    /// A track with no renditions, or more than [`MAX_RENDITIONS`].
-    #[error("rendition count must be between 1 and {MAX_RENDITIONS}")]
+    /// A track with no rendition in a known codec, or more than
+    /// [`MAX_RENDITIONS`] renditions in all.
+    #[error("a track needs 1 to {MAX_RENDITIONS} renditions, one at least in a known codec")]
     BadRenditionCount,
-    /// Renditions not in strictly ascending bitrate order (or duplicated).
-    #[error("renditions must be in strictly ascending bitrate order")]
+    /// Renditions not in strictly ascending order of codec name and then
+    /// bitrate (or duplicated).
+    #[error("renditions must be in strictly ascending order of codec and bitrate")]
     UnsortedRenditions,
+    /// A codec name that is empty, too long, has characters other than
+    /// `a`-`z`, `0`-`9` and `-`, or names a known codec on an
+    /// [`UnknownRendition`].
+    #[error("codec name is not well-formed")]
+    BadCodec,
+    /// A seek table with more entries than the duration allows, offsets
+    /// that do not strictly increase, or an offset at or beyond the size.
+    #[error("seek table does not fit the rendition")]
+    BadSeekTable,
     /// A rendition with zero bitrate or zero size.
     #[error("rendition bitrate and size must be positive")]
     EmptyRendition,
@@ -258,12 +381,30 @@ pub enum ManifestError {
     /// The fields are not well-formed.
     #[error("invalid manifest: {0}")]
     Invalid(#[from] ValidationError),
-    /// The signature does not verify against `artist_pubkey`.
-    #[error("signature does not verify against the artist key")]
+    /// An extension map is not acceptable.
+    #[error("extensions: {0}")]
+    Extensions(#[from] ExtensionsError),
+    /// The signature does not verify against the signer the manifest
+    /// names.
+    #[error("signature does not verify against the named signer")]
     BadSignature,
-    /// Signing with a key other than `artist_pubkey`.
-    #[error("signing key does not match `artist_pubkey`")]
-    KeyMismatch,
+}
+
+fn check_gain(centi_db: i32) -> Result<(), ValidationError> {
+    if centi_db.unsigned_abs() > MAX_ABS_GAIN_CENTI_DB.unsigned_abs() {
+        return Err(ValidationError::GainOutOfRange);
+    }
+    Ok(())
+}
+
+fn check_seek(seek: &[u64], size: u64, duration_ms: u64) -> Result<(), ValidationError> {
+    if seek.len() as u64 > max_seek_entries(duration_ms)
+        || seek.windows(2).any(|pair| pair[0] >= pair[1])
+        || seek.last().is_some_and(|last| *last >= size)
+    {
+        return Err(ValidationError::BadSeekTable);
+    }
+    Ok(())
 }
 
 fn check_text(text: &str) -> Result<(), ValidationError> {
@@ -277,16 +418,36 @@ impl Manifest {
     /// The global name of the release this manifest describes.
     pub fn key(&self) -> ReleaseKey {
         ReleaseKey {
-            artist_pubkey: self.artist_pubkey,
+            artist_id: self.artist_id,
             release_id: self.release_id,
         }
     }
 
+    /// The gain a player applies to track `index`, in hundredths of a dB:
+    /// the album's when the release is played in its own order, the
+    /// track's otherwise, and either way no more than keeps the peak
+    /// under the ceiling (ADR 0018). With track gain only, a quiet
+    /// interlude would be raised above the loudest track of its album.
+    pub fn playback_gain_centi_db(&self, index: usize, in_album_order: bool) -> Option<i32> {
+        let track = self.tracks.get(index)?;
+        Some(if in_album_order {
+            playback_gain_centi_db(self.album_gain_centi_db, self.album_true_peak_centi_db)
+        } else {
+            playback_gain_centi_db(track.gain_centi_db, track.true_peak_centi_db)
+        })
+    }
+
     /// Checks that the fields are well-formed.
+    ///
+    /// The extension maps are checked by [`Manifest::sign`] and by
+    /// decoding, not here: no extension changes whether a manifest is
+    /// valid.
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.version == 0 {
             return Err(ValidationError::ZeroVersion);
         }
+        check_gain(self.album_gain_centi_db)?;
+        check_gain(self.album_true_peak_centi_db)?;
         if (self.version == 1) != self.supersedes.is_none() {
             return Err(ValidationError::SupersedesMismatch);
         }
@@ -314,11 +475,33 @@ impl Manifest {
             if track.duration_ms == 0 || track.duration_ms > MAX_DURATION_MS {
                 return Err(ValidationError::BadDuration);
             }
-            if track.gain_centi_db.unsigned_abs() > MAX_ABS_GAIN_CENTI_DB.unsigned_abs() {
-                return Err(ValidationError::GainOutOfRange);
-            }
-            if track.renditions.is_empty() || track.renditions.len() > MAX_RENDITIONS {
+            check_gain(track.gain_centi_db)?;
+            check_gain(track.true_peak_centi_db)?;
+            if track.renditions.is_empty()
+                || track.renditions.len() + track.unknown_renditions.len() > MAX_RENDITIONS
+            {
                 return Err(ValidationError::BadRenditionCount);
+            }
+            // Of the renditions that will be ignored only the form is
+            // checked: enough for the manifest to have one encoding.
+            for unknown in &track.unknown_renditions {
+                let name = unknown.codec.as_bytes();
+                if name.is_empty()
+                    || name.len() > MAX_CODEC_BYTES
+                    || !name
+                        .iter()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+                    || Codec::from_name(&unknown.codec).is_some()
+                {
+                    return Err(ValidationError::BadCodec);
+                }
+                check_seek(&unknown.seek, unknown.size, track.duration_ms)?;
+            }
+            if track.unknown_renditions.windows(2).any(|pair| {
+                (pair[0].codec.as_str(), pair[0].bitrate)
+                    >= (pair[1].codec.as_str(), pair[1].bitrate)
+            }) {
+                return Err(ValidationError::UnsortedRenditions);
             }
             if track
                 .renditions
@@ -344,20 +527,27 @@ impl Manifest {
             {
                 return Err(ValidationError::RenditionTooLarge);
             }
+            for rendition in &track.renditions {
+                check_seek(&rendition.seek, rendition.size, track.duration_ms)?;
+            }
         }
         Ok(())
     }
 
-    /// Signs the manifest with the artist's key.
+    /// Signs the manifest. The signed manifest names `key` as its signer;
+    /// whether that key may sign for the artist is decided by the artist's
+    /// profile, not here.
     ///
-    /// Fails if the manifest is not well-formed or `key` is not the key named
-    /// in `artist_pubkey`.
+    /// Fails if the manifest is not well-formed.
     pub fn sign(self, key: &SecretKey) -> Result<SignedManifest, ManifestError> {
         self.validate()?;
-        if key.public() != self.artist_pubkey {
-            return Err(ManifestError::KeyMismatch);
+        self.extensions.validate()?;
+        for track in &self.tracks {
+            track.extensions.validate()?;
         }
+        let signer = key.public();
         let mut fields = self.to_fields();
+        fields.insert(key::SIGNER, Value::Bytes(signer.as_bytes().to_vec()));
         let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
         fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
         let bytes = Value::Map(fields).encode();
@@ -367,6 +557,7 @@ impl Manifest {
         Ok(SignedManifest {
             hash: Blake3Hash::of(&bytes),
             manifest: self,
+            signer,
             signature,
             bytes,
         })
@@ -388,35 +579,69 @@ impl Manifest {
             .tracks
             .iter()
             .map(|track| {
-                let renditions = track
+                // One list on the wire, known and unknown codecs together,
+                // in order of codec name and then bitrate.
+                let mut renditions: Vec<(&str, u32, &Blake3Hash, u64, &[u64])> = track
                     .renditions
                     .iter()
-                    .map(|rendition| {
-                        Value::Map(BTreeMap::from([
-                            (
-                                key::RENDITION_BITRATE,
-                                Value::Uint(rendition.bitrate.into()),
-                            ),
-                            (
-                                key::RENDITION_BLAKE3_ROOT,
-                                bytes(rendition.blake3_root.as_bytes()),
-                            ),
-                            (key::RENDITION_SIZE, Value::Uint(rendition.size)),
-                        ]))
+                    .map(|r| {
+                        (
+                            r.codec.name(),
+                            r.bitrate,
+                            &r.blake3_root,
+                            r.size,
+                            &r.seek[..],
+                        )
+                    })
+                    .chain(track.unknown_renditions.iter().map(|r| {
+                        (
+                            r.codec.as_str(),
+                            r.bitrate,
+                            &r.blake3_root,
+                            r.size,
+                            &r.seek[..],
+                        )
+                    }))
+                    .collect();
+                renditions.sort_by_key(|(codec, bitrate, ..)| (*codec, *bitrate));
+                let renditions = renditions
+                    .into_iter()
+                    .map(|(codec, bitrate, root, size, seek)| {
+                        let mut fields = BTreeMap::from([
+                            (key::RENDITION_BITRATE, Value::Uint(bitrate.into())),
+                            (key::RENDITION_BLAKE3_ROOT, bytes(root.as_bytes())),
+                            (key::RENDITION_SIZE, Value::Uint(size)),
+                            (key::RENDITION_CODEC, Value::Text(codec.to_owned())),
+                        ]);
+                        if !seek.is_empty() {
+                            fields.insert(
+                                key::RENDITION_SEEK,
+                                Value::Array(seek.iter().copied().map(Value::Uint).collect()),
+                            );
+                        }
+                        Value::Map(fields)
                     })
                     .collect();
-                Value::Map(BTreeMap::from([
+                let mut fields = BTreeMap::from([
                     (key::TRACK_ID, bytes(track.track_id.as_bytes())),
                     (key::TRACK_TITLE, Value::Text(track.title.clone())),
                     (key::TRACK_DURATION_MS, Value::Uint(track.duration_ms)),
                     (key::TRACK_GAIN, Value::from_i64(track.gain_centi_db.into())),
                     (key::TRACK_RENDITIONS, Value::Array(renditions)),
-                ]))
+                    (
+                        key::TRACK_TRUE_PEAK,
+                        Value::from_i64(track.true_peak_centi_db.into()),
+                    ),
+                ]);
+                if let Some(extensions) = track.extensions.to_value() {
+                    fields.insert(key::TRACK_EXTENSIONS, extensions);
+                }
+                Value::Map(fields)
             })
             .collect();
         let mut fields = BTreeMap::from([
             (key::FORMAT, Value::Uint(PROTOCOL_VERSION)),
-            (key::ARTIST_PUBKEY, bytes(self.artist_pubkey.as_bytes())),
+            (key::ARTIST_ID, bytes(self.artist_id.as_bytes())),
             (key::RELEASE_ID, bytes(self.release_id.as_bytes())),
             (key::VERSION, Value::Uint(self.version)),
             (key::KIND, Value::Uint(self.kind.code())),
@@ -434,20 +659,32 @@ impl Manifest {
             ),
             (key::CREDITS, Value::Array(credits)),
             (key::TRACKS, Value::Array(tracks)),
+            (
+                key::ALBUM_GAIN,
+                Value::from_i64(self.album_gain_centi_db.into()),
+            ),
+            (
+                key::ALBUM_TRUE_PEAK,
+                Value::from_i64(self.album_true_peak_centi_db.into()),
+            ),
         ]);
         if let Some(supersedes) = &self.supersedes {
             fields.insert(key::SUPERSEDES, bytes(supersedes.as_bytes()));
         }
+        if let Some(extensions) = self.extensions.to_value() {
+            fields.insert(key::EXTENSIONS, extensions);
+        }
         fields
     }
 
-    /// Reads the body from a decoded map that no longer holds the signature.
+    /// Reads the body from a decoded map that no longer holds the signer
+    /// and the signature.
     fn from_fields(mut fields: Fields) -> Result<Self, ManifestError> {
         let format = fields.uint(key::FORMAT)?;
         if format != PROTOCOL_VERSION {
             return Err(ManifestError::UnsupportedVersion(format));
         }
-        let artist_pubkey = PublicKey::from_bytes(fields.bytes(key::ARTIST_PUBKEY)?);
+        let artist_id = ArtistId::from_bytes(fields.bytes(key::ARTIST_ID)?);
         let release_id = ReleaseId::from_bytes(fields.bytes(key::RELEASE_ID)?);
         let version = fields.uint(key::VERSION)?;
         let kind = ReleaseKind::from_code(fields.uint(key::KIND)?)
@@ -468,9 +705,12 @@ impl Manifest {
         let supersedes = fields
             .optional_bytes(key::SUPERSEDES)?
             .map(Blake3Hash::from_bytes);
+        let album_gain_centi_db = centi_db(&mut fields, key::ALBUM_GAIN)?;
+        let album_true_peak_centi_db = centi_db(&mut fields, key::ALBUM_TRUE_PEAK)?;
+        let extensions = Extensions::from_value(fields.optional(key::EXTENSIONS))?;
         fields.finish()?;
         Ok(Manifest {
-            artist_pubkey,
+            artist_id,
             release_id,
             version,
             kind,
@@ -480,8 +720,15 @@ impl Manifest {
             credits,
             tracks,
             supersedes,
+            album_gain_centi_db,
+            album_true_peak_centi_db,
+            extensions,
         })
     }
+}
+
+fn centi_db(fields: &mut Fields, key: u64) -> Result<i32, SchemaError> {
+    i32::try_from(fields.int(key)?).map_err(|_| SchemaError::OutOfRange(key))
 }
 
 fn artwork_from_value(value: Value) -> Result<Artwork, SchemaError> {
@@ -504,44 +751,89 @@ fn credit_from_value(value: Value) -> Result<Credit, SchemaError> {
     Ok(credit)
 }
 
-fn track_from_value(value: Value) -> Result<Track, SchemaError> {
+fn track_from_value(value: Value) -> Result<Track, ManifestError> {
     let mut fields = Fields::new(value)?;
-    let track = Track {
-        track_id: TrackId::from_bytes(fields.bytes(key::TRACK_ID)?),
-        title: fields.text(key::TRACK_TITLE)?,
-        duration_ms: fields.uint(key::TRACK_DURATION_MS)?,
-        gain_centi_db: i32::try_from(fields.int(key::TRACK_GAIN)?)
-            .map_err(|_| SchemaError::OutOfRange(key::TRACK_GAIN))?,
-        renditions: fields
-            .array(key::TRACK_RENDITIONS)?
-            .into_iter()
-            .map(rendition_from_value)
-            .collect::<Result<_, _>>()?,
-    };
+    let track_id = TrackId::from_bytes(fields.bytes(key::TRACK_ID)?);
+    let title = fields.text(key::TRACK_TITLE)?;
+    let duration_ms = fields.uint(key::TRACK_DURATION_MS)?;
+    let gain_centi_db = centi_db(&mut fields, key::TRACK_GAIN)?;
+    let true_peak_centi_db = centi_db(&mut fields, key::TRACK_TRUE_PEAK)?;
+    let (mut renditions, mut unknown_renditions) = (Vec::new(), Vec::new());
+    // The wire order is checked here, on the one list as it arrived: the
+    // two lists it is split into are then each in order too.
+    let mut previous: Option<(String, u32)> = None;
+    for value in fields.array(key::TRACK_RENDITIONS)? {
+        let unknown = rendition_from_value(value)?;
+        let place = (unknown.codec.clone(), unknown.bitrate);
+        if previous.as_ref().is_some_and(|previous| place <= *previous) {
+            return Err(ValidationError::UnsortedRenditions.into());
+        }
+        previous = Some(place);
+        match Codec::from_name(&unknown.codec) {
+            Some(codec) => renditions.push(Rendition {
+                codec,
+                bitrate: unknown.bitrate,
+                blake3_root: unknown.blake3_root,
+                size: unknown.size,
+                seek: unknown.seek,
+            }),
+            None => unknown_renditions.push(unknown),
+        }
+    }
+    let extensions = Extensions::from_value(fields.optional(key::TRACK_EXTENSIONS))?;
     fields.finish()?;
-    Ok(track)
+    Ok(Track {
+        track_id,
+        title,
+        duration_ms,
+        gain_centi_db,
+        true_peak_centi_db,
+        renditions,
+        unknown_renditions,
+        extensions,
+    })
 }
 
-fn rendition_from_value(value: Value) -> Result<Rendition, SchemaError> {
+fn rendition_from_value(value: Value) -> Result<UnknownRendition, SchemaError> {
     let mut fields = Fields::new(value)?;
-    let rendition = Rendition {
+    let rendition = UnknownRendition {
         bitrate: u32::try_from(fields.uint(key::RENDITION_BITRATE)?)
             .map_err(|_| SchemaError::OutOfRange(key::RENDITION_BITRATE))?,
         blake3_root: Blake3Hash::from_bytes(fields.bytes(key::RENDITION_BLAKE3_ROOT)?),
         size: fields.uint(key::RENDITION_SIZE)?,
+        codec: fields.text(key::RENDITION_CODEC)?,
+        seek: fields
+            .optional_array(key::RENDITION_SEEK)?
+            .map(|offsets| {
+                // An empty table has one encoding: the field left out.
+                if offsets.is_empty() {
+                    return Err(SchemaError::OutOfRange(key::RENDITION_SEEK));
+                }
+                offsets
+                    .into_iter()
+                    .map(|offset| match offset {
+                        Value::Uint(offset) => Ok(offset),
+                        _ => Err(SchemaError::WrongType(key::RENDITION_SEEK)),
+                    })
+                    .collect()
+            })
+            .transpose()?
+            .unwrap_or_default(),
     };
     fields.finish()?;
     Ok(rendition)
 }
 
-/// A manifest together with a verified artist signature.
+/// A manifest together with a verified signature.
 ///
 /// Can only be built by [`Manifest::sign`] or [`SignedManifest::decode`], so
-/// holding one is proof that it is canonical, well-formed and signed by
-/// `artist_pubkey`.
+/// holding one is proof that it is canonical, well-formed and signed by the
+/// key it names as its signer. It is not proof that the signer may sign
+/// for the artist: see the module documentation.
 #[derive(Clone, Debug)]
 pub struct SignedManifest {
     manifest: Manifest,
+    signer: PublicKey,
     signature: Signature,
     bytes: Vec<u8>,
     hash: Blake3Hash,
@@ -558,30 +850,20 @@ impl SignedManifest {
         let Value::Map(mut fields) = Value::decode(bytes)? else {
             return Err(SchemaError::NotAMap.into());
         };
-        let signature = match fields.remove(&key::SIGNATURE) {
-            Some(Value::Bytes(signature)) => Signature::from_bytes(
-                signature
-                    .try_into()
-                    .map_err(|_| SchemaError::WrongType(key::SIGNATURE))?,
-            ),
-            Some(_) => return Err(SchemaError::WrongType(key::SIGNATURE).into()),
-            None => return Err(SchemaError::MissingField(key::SIGNATURE).into()),
-        };
+        let signature = take_signature(&mut fields, key::SIGNATURE)?;
         // The input was canonical, so re-encoding the map without the
-        // signature yields exactly the bytes the artist signed.
-        let body = Value::Map(fields);
-        let body_bytes = body.encode();
-        let manifest = Manifest::from_fields(Fields::new(body)?)?;
+        // signature yields exactly the bytes that were signed. The signer
+        // is part of them.
+        let body_bytes = Value::Map(fields.clone()).encode();
+        let mut fields = Fields::new(Value::Map(fields))?;
+        let signer = PublicKey::from_bytes(fields.bytes(key::SIGNER)?);
+        let manifest = Manifest::from_fields(fields)?;
         manifest.validate()?;
-        keys::verify(
-            &manifest.artist_pubkey,
-            Domain::Manifest,
-            &body_bytes,
-            &signature,
-        )
-        .map_err(|_| ManifestError::BadSignature)?;
+        keys::verify(&signer, Domain::Manifest, &body_bytes, &signature)
+            .map_err(|_| ManifestError::BadSignature)?;
         Ok(SignedManifest {
             manifest,
+            signer,
             signature,
             hash: Blake3Hash::of(bytes),
             bytes: bytes.to_vec(),
@@ -593,7 +875,12 @@ impl SignedManifest {
         &self.manifest
     }
 
-    /// The artist's signature.
+    /// The key that signed.
+    pub fn signer(&self) -> PublicKey {
+        self.signer
+    }
+
+    /// The signature.
     pub fn signature(&self) -> &Signature {
         &self.signature
     }
@@ -644,6 +931,7 @@ mod tests {
     /// build manifests that are correctly signed but malformed.
     fn sign_fields(key: &SecretKey, mut fields: BTreeMap<u64, Value>) -> Vec<u8> {
         fields.remove(&key::SIGNATURE);
+        fields.insert(key::SIGNER, Value::Bytes(key.public().as_bytes().to_vec()));
         let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
         fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
         Value::Map(fields).encode()
@@ -705,34 +993,50 @@ mod tests {
     fn wrong_key_is_rejected() {
         let artist = secret(1);
         let attacker = secret(2);
+        let with_signer = |signer: &SecretKey, signature: &Signature| {
+            let mut fields = sample_manifest(&artist, 1).to_fields();
+            fields.insert(
+                key::SIGNER,
+                Value::Bytes(signer.public().as_bytes().to_vec()),
+            );
+            fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
+            Value::Map(fields).encode()
+        };
 
-        // Signing someone else's manifest is refused outright.
+        // Anyone can sign a manifest that names any artist. It decodes,
+        // and says who signed it: the artist's profile then says no.
+        let by_attacker = sample_manifest(&artist, 1).sign(&attacker).unwrap();
+        assert_eq!(by_attacker.signer(), attacker.public());
         assert_eq!(
-            sample_manifest(&artist, 1).sign(&attacker),
-            Err(ManifestError::KeyMismatch)
+            SignedManifest::decode(by_attacker.as_bytes())
+                .unwrap()
+                .signer(),
+            attacker.public()
         );
 
-        // A manifest naming the artist but signed by the attacker.
-        let forged = sign_fields(&attacker, sample_manifest(&artist, 1).to_fields());
+        // What cannot be done is to name a signer who did not sign: the
+        // attacker's signature under the artist's name as signer...
         assert_eq!(
-            SignedManifest::decode(&forged),
+            SignedManifest::decode(&with_signer(&artist, by_attacker.signature())),
             Err(ManifestError::BadSignature)
         );
-
-        // A genuine signature moved onto a manifest naming another key.
+        // ... or the artist's genuine signature moved under another signer.
         let genuine = sample_manifest(&artist, 1).sign(&artist).unwrap();
-        let mut fields = genuine.manifest().to_fields();
-        fields.insert(
-            key::ARTIST_PUBKEY,
-            Value::Bytes(attacker.public().as_bytes().to_vec()),
+        assert_eq!(
+            SignedManifest::decode(&with_signer(&attacker, genuine.signature())),
+            Err(ManifestError::BadSignature)
         );
+        // A manifest without a signer is not a manifest.
+        let mut fields = sample_manifest(&artist, 1).to_fields();
         fields.insert(
             key::SIGNATURE,
             Value::Bytes(genuine.signature().as_bytes().to_vec()),
         );
         assert_eq!(
             SignedManifest::decode(&Value::Map(fields).encode()),
-            Err(ManifestError::BadSignature)
+            Err(ManifestError::Schema(SchemaError::MissingField(
+                key::SIGNER
+            )))
         );
     }
 
@@ -740,12 +1044,17 @@ mod tests {
     fn revocation_signature_replayed_as_manifest_is_rejected() {
         let key = secret(1);
         let manifest = sample_manifest(&key, 1);
-        let body = Value::Map(manifest.to_fields()).encode();
+        let signed_fields = || {
+            let mut fields = manifest.to_fields();
+            fields.insert(key::SIGNER, Value::Bytes(key.public().as_bytes().to_vec()));
+            fields
+        };
+        let body = Value::Map(signed_fields()).encode();
 
         // The strongest form of the attack: the artist key signs the exact
         // manifest body, but in the revocation domain.
         let cross_domain = key.sign(Domain::Revocation, &body);
-        let mut fields = manifest.to_fields();
+        let mut fields = signed_fields();
         fields.insert(
             key::SIGNATURE,
             Value::Bytes(cross_domain.as_bytes().to_vec()),
@@ -757,13 +1066,12 @@ mod tests {
 
         // And a real revocation's signature pasted onto the manifest.
         let revocation = Revocation {
-            artist_pubkey: key.public(),
+            artist_id: manifest.artist_id,
             release_id: manifest.release_id,
             revoked_at: Timestamp(1),
         }
-        .sign(&key)
-        .unwrap();
-        let mut fields = manifest.to_fields();
+        .sign(&key);
+        let mut fields = signed_fields();
         fields.insert(
             key::SIGNATURE,
             Value::Bytes(revocation.signature().as_bytes().to_vec()),
@@ -931,11 +1239,8 @@ mod tests {
                 ManifestError::Invalid(ValidationError::RenditionTooLarge)
             );
             // A hostile signer skips validate(): build the wire form by hand.
-            let mut fields = manifest.to_fields();
-            let signature = key.sign(Domain::Manifest, &Value::Map(fields.clone()).encode());
-            fields.insert(key::SIGNATURE, Value::Bytes(signature.as_bytes().to_vec()));
             assert_eq!(
-                SignedManifest::decode(&Value::Map(fields).encode()).unwrap_err(),
+                SignedManifest::decode(&sign_fields(&key, manifest.to_fields())).unwrap_err(),
                 ManifestError::Invalid(ValidationError::RenditionTooLarge)
             );
         }
@@ -1014,12 +1319,347 @@ mod tests {
         assert_eq!(max_rendition_bytes(0, 0), RENDITION_OVERHEAD_BYTES);
     }
 
+    fn unknown(codec: &str, bitrate: u32) -> UnknownRendition {
+        UnknownRendition {
+            codec: codec.into(),
+            bitrate,
+            blake3_root: Blake3Hash::from_bytes([0x44; 32]),
+            // Far beyond anything a known codec could state for this
+            // track: nothing acts on it.
+            size: u64::MAX,
+            seek: Vec::new(),
+        }
+    }
+
+    /// ADR 0018: a rendition in a codec the reader does not know is
+    /// ignored, and the manifest is not rejected for it.
+    #[test]
+    fn unknown_codecs_are_carried_and_ignored() {
+        let key = secret(1);
+        let mut manifest = sample_manifest(&key, 1);
+        manifest.tracks[0].unknown_renditions = vec![
+            unknown("flac", 900_000),
+            unknown("flac", 1_400_000),
+            unknown("zz9", 1),
+        ];
+        let signed = manifest.clone().sign(&key).unwrap();
+        let decoded = SignedManifest::decode(signed.as_bytes()).unwrap();
+        assert_eq!(decoded.manifest(), &manifest);
+        // The known renditions are exactly the ones this reader can play.
+        assert_eq!(decoded.manifest().tracks[0].renditions.len(), 2);
+        assert!(crate::copy::LocalCopy::new(&decoded, 900_000).is_err());
+        assert!(crate::copy::LocalCopy::new(&decoded, 128_000).is_ok());
+
+        let check = |edit: fn(&mut Track), expected: ValidationError| {
+            let mut manifest = sample_manifest(&secret(1), 1);
+            edit(&mut manifest.tracks[0]);
+            assert_eq!(manifest.validate(), Err(expected), "{expected:?}");
+        };
+        // A track with nothing this reader knows is no use to it.
+        check(
+            |t| {
+                t.renditions.clear();
+                t.unknown_renditions = vec![unknown("flac", 1)];
+            },
+            ValidationError::BadRenditionCount,
+        );
+        check(
+            |t| t.unknown_renditions = (0..7).map(|n| unknown("flac", n)).collect(),
+            ValidationError::BadRenditionCount,
+        );
+        check(
+            |t| t.unknown_renditions = vec![unknown("flac", 2), unknown("flac", 1)],
+            ValidationError::UnsortedRenditions,
+        );
+        check(
+            |t| t.unknown_renditions = vec![unknown("flac", 1), unknown("flac", 1)],
+            ValidationError::UnsortedRenditions,
+        );
+        check(
+            |t| t.unknown_renditions = vec![unknown("wav", 1), unknown("flac", 1)],
+            ValidationError::UnsortedRenditions,
+        );
+        for name in [
+            "",
+            "FLAC",
+            "fl ac",
+            "ogg-opus",
+            &"x".repeat(MAX_CODEC_BYTES + 1),
+        ] {
+            let mut manifest = sample_manifest(&key, 1);
+            manifest.tracks[0].unknown_renditions = vec![unknown(name, 1)];
+            assert_eq!(
+                manifest.validate(),
+                Err(ValidationError::BadCodec),
+                "{name:?}"
+            );
+        }
+
+        // On the wire there is one list, in one order.
+        let base = sample_manifest(&key, 1).to_fields();
+        let with_renditions = |edit: fn(&mut Vec<Value>)| {
+            let mut fields = base.clone();
+            let Some(Value::Array(tracks)) = fields.get_mut(&key::TRACKS) else {
+                unreachable!()
+            };
+            let Value::Map(track) = &mut tracks[0] else {
+                unreachable!()
+            };
+            let Some(Value::Array(renditions)) = track.get_mut(&key::TRACK_RENDITIONS) else {
+                unreachable!()
+            };
+            edit(renditions);
+            SignedManifest::decode(&sign_fields(&secret(1), fields))
+        };
+        assert!(with_renditions(|_| {}).is_ok());
+        assert_eq!(
+            with_renditions(|r| r.swap(0, 1)),
+            Err(ManifestError::Invalid(ValidationError::UnsortedRenditions))
+        );
+        assert_eq!(
+            with_renditions(|r| r.push(r[0].clone())),
+            Err(ManifestError::Invalid(ValidationError::UnsortedRenditions))
+        );
+        let without_codec = with_renditions(|r| {
+            let Value::Map(rendition) = &mut r[0] else {
+                unreachable!()
+            };
+            rendition.remove(&key::RENDITION_CODEC);
+        });
+        assert_eq!(
+            without_codec,
+            Err(ManifestError::Schema(SchemaError::MissingField(
+                key::RENDITION_CODEC
+            )))
+        );
+        let empty_seek = with_renditions(|r| {
+            let Value::Map(rendition) = &mut r[0] else {
+                unreachable!()
+            };
+            rendition.insert(key::RENDITION_SEEK, Value::Array(vec![]));
+        });
+        assert_eq!(
+            empty_seek,
+            Err(ManifestError::Schema(SchemaError::OutOfRange(
+                key::RENDITION_SEEK
+            )))
+        );
+    }
+
+    #[test]
+    fn seek_tables_fit_their_rendition() {
+        let key = secret(1);
+        let with = |seek: Vec<u64>| {
+            let mut manifest = sample_manifest(&key, 1);
+            // 180 s, 40 000 bytes.
+            manifest.tracks[0].renditions[0].seek = seek;
+            manifest.validate()
+        };
+        let bad = Err(ValidationError::BadSeekTable);
+        assert_eq!(max_seek_entries(180_000), 19);
+        assert_eq!(max_seek_entries(9_999), 1);
+        assert_eq!(max_seek_entries(10_000), 2);
+        assert_eq!(with(vec![]), Ok(()));
+        assert_eq!(with(vec![0]), Ok(()));
+        assert_eq!(with((0..19).map(|n| n * 2_000).collect()), Ok(()));
+        assert_eq!(with((0..20).map(|n| n * 2_000).collect()), bad);
+        assert_eq!(with(vec![100, 100]), bad);
+        assert_eq!(with(vec![200, 100]), bad);
+        assert_eq!(with(vec![0, 39_999]), Ok(()));
+        assert_eq!(with(vec![0, 40_000]), bad);
+        assert_eq!(with(vec![u64::MAX]), bad);
+
+        let mut manifest = sample_manifest(&key, 1);
+        manifest.tracks[1].renditions[1].seek = vec![4_000, 9_000, 30_000];
+        let signed = manifest.clone().sign(&key).unwrap();
+        assert_eq!(
+            SignedManifest::decode(signed.as_bytes())
+                .unwrap()
+                .manifest(),
+            &manifest
+        );
+        // An unknown rendition's table is held to the same form.
+        let mut manifest = sample_manifest(&key, 1);
+        manifest.tracks[0].unknown_renditions = vec![UnknownRendition {
+            seek: vec![5, 4],
+            ..unknown("flac", 1)
+        }];
+        assert_eq!(manifest.validate(), bad);
+    }
+
+    #[test]
+    fn loudness_fields_and_the_player_rule() {
+        // Gain is applied as measured while it leaves the peak under the
+        // ceiling of -1.0 dBTP, and reduced to exactly that otherwise.
+        assert_eq!(playback_gain_centi_db(-350, -120), -350);
+        assert_eq!(playback_gain_centi_db(600, -900), 600);
+        assert_eq!(playback_gain_centi_db(600, -300), 200);
+        assert_eq!(playback_gain_centi_db(0, 0), -100);
+        assert_eq!(playback_gain_centi_db(-100, 0), -100);
+        assert_eq!(playback_gain_centi_db(500, 50), -150);
+        // Over the whole range a manifest can state, the peak after gain
+        // is at or under the ceiling and the gain is never raised.
+        let limit = MAX_ABS_GAIN_CENTI_DB;
+        for gain in [-limit, -1, 0, 1, limit] {
+            for peak in [-limit, -101, -100, -99, 0, limit] {
+                let applied = playback_gain_centi_db(gain, peak);
+                assert!(applied <= gain);
+                assert!(applied + peak <= PEAK_CEILING_CENTI_DB);
+            }
+        }
+        // Outside it nothing wraps.
+        for (gain, peak) in [(i32::MAX, i32::MIN), (i32::MIN, i32::MAX)] {
+            assert!(playback_gain_centi_db(gain, peak) <= gain);
+        }
+
+        // A quiet interlude on a loud album: on its own it is raised, in
+        // album order it gets the album's gain like every other track.
+        let key = secret(1);
+        let mut manifest = sample_manifest(&key, 1);
+        manifest.album_gain_centi_db = -700;
+        manifest.album_true_peak_centi_db = -20;
+        manifest.tracks[0].gain_centi_db = 900;
+        manifest.tracks[0].true_peak_centi_db = -1500;
+        manifest.tracks[1].gain_centi_db = -750;
+        manifest.tracks[1].true_peak_centi_db = -20;
+        assert_eq!(manifest.playback_gain_centi_db(0, false), Some(900));
+        assert_eq!(manifest.playback_gain_centi_db(0, true), Some(-700));
+        assert_eq!(manifest.playback_gain_centi_db(1, false), Some(-750));
+        assert_eq!(manifest.playback_gain_centi_db(1, true), Some(-700));
+        assert_eq!(manifest.playback_gain_centi_db(2, true), None);
+        let signed = manifest.clone().sign(&key).unwrap();
+        assert_eq!(
+            SignedManifest::decode(signed.as_bytes())
+                .unwrap()
+                .manifest(),
+            &manifest
+        );
+
+        for edit in [
+            (|m| m.album_gain_centi_db = MAX_ABS_GAIN_CENTI_DB + 1) as fn(&mut Manifest),
+            |m| m.album_true_peak_centi_db = -MAX_ABS_GAIN_CENTI_DB - 1,
+            |m| m.tracks[1].true_peak_centi_db = i32::MIN,
+        ] {
+            let mut manifest = sample_manifest(&key, 1);
+            edit(&mut manifest);
+            assert_eq!(manifest.validate(), Err(ValidationError::GainOutOfRange));
+        }
+    }
+
+    /// ADR 0018: extensions are signed, carried, and change nothing.
+    #[test]
+    fn extensions_are_signed_and_change_nothing() {
+        use crate::extensions::ExtensionValue;
+        let key = secret(1);
+        let plain = sample_manifest(&key, 1).sign(&key).unwrap();
+        let mut manifest = sample_manifest(&key, 1);
+        manifest
+            .extensions
+            .insert("upc", ExtensionValue::Text("0123456789012".into()));
+        manifest.tracks[0]
+            .extensions
+            .insert("isrc", ExtensionValue::Text("FIXXX2600001".into()));
+        manifest.tracks[0]
+            .extensions
+            .insert("org.example.unheard-of", ExtensionValue::Uint(7));
+        let signed = manifest.clone().sign(&key).unwrap();
+        let decoded = SignedManifest::decode(signed.as_bytes()).unwrap();
+        assert_eq!(decoded.manifest(), &manifest);
+        assert_eq!(
+            decoded.manifest().tracks[0].extensions.text("isrc"),
+            Some("FIXXX2600001")
+        );
+        // Signed: a different hash. The same release, the same audio.
+        assert_ne!(signed.hash(), plain.hash());
+        assert_eq!(signed.key(), plain.key());
+        assert_eq!(
+            crate::copy::LocalCopy::new(&signed, 128_000)
+                .unwrap()
+                .chunk_count(0),
+            crate::copy::LocalCopy::new(&plain, 128_000)
+                .unwrap()
+                .chunk_count(0)
+        );
+        // Changing one after signing breaks the signature like any field.
+        let mut fields = manifest.to_fields();
+        fields.insert(key::SIGNER, Value::Bytes(key.public().as_bytes().to_vec()));
+        fields.insert(
+            key::SIGNATURE,
+            Value::Bytes(signed.signature().as_bytes().to_vec()),
+        );
+        assert_eq!(
+            SignedManifest::decode(&Value::Map(fields.clone()).encode()),
+            Ok(signed)
+        );
+        fields.remove(&key::EXTENSIONS);
+        assert_eq!(
+            SignedManifest::decode(&Value::Map(fields).encode()),
+            Err(ManifestError::BadSignature)
+        );
+        // The limits hold when signing and when decoding.
+        let mut manifest = sample_manifest(&key, 1);
+        manifest
+            .extensions
+            .insert("Not A Key", ExtensionValue::Uint(1));
+        assert_eq!(
+            manifest.clone().sign(&key),
+            Err(ManifestError::Extensions(ExtensionsError::BadKey))
+        );
+        assert_eq!(
+            SignedManifest::decode(&sign_fields(&key, manifest.to_fields())),
+            Err(ManifestError::Extensions(ExtensionsError::BadKey))
+        );
+    }
+
     #[test]
     fn oversized_manifest_is_rejected() {
         assert_eq!(
             SignedManifest::decode(&vec![0; MAX_MANIFEST_BYTES + 1]),
             Err(ManifestError::TooLarge)
         );
+    }
+
+    /// The 1 MiB limit against the largest things an artist would really
+    /// sign: the numbers quoted in ADR 0018 and `docs/spec/manifest.md`.
+    #[test]
+    fn real_manifests_at_the_track_limit_fit_with_seek_tables() {
+        let key = secret(1);
+        let build = |tracks: u64, duration_ms: u64| {
+            let mut manifest = sample_manifest(&key, 1);
+            let template = manifest.tracks[0].clone();
+            manifest.tracks = (0..tracks)
+                .map(|n| {
+                    let mut track = template.clone();
+                    let mut id = [0u8; 16];
+                    id[..8].copy_from_slice(&n.to_be_bytes());
+                    track.track_id = TrackId::from_bytes(id);
+                    track.title = format!("A title of ordinary length {n:03}");
+                    track.duration_ms = duration_ms;
+                    track.extensions.insert(
+                        "isrc",
+                        crate::extensions::ExtensionValue::Text("FIXXX2600001".into()),
+                    );
+                    for rendition in &mut track.renditions {
+                        rendition.size = duration_ms * u64::from(rendition.bitrate) / 8000;
+                        let step = rendition.size / max_seek_entries(duration_ms);
+                        rendition.seek = (0..max_seek_entries(duration_ms))
+                            .map(|entry| entry * step + 900)
+                            .collect();
+                    }
+                    track
+                })
+                .collect();
+            manifest.sign(&key).map(|signed| signed.as_bytes().len())
+        };
+        // 512 six-minute tracks, two renditions each, full seek tables.
+        let six_minutes = build(512, 360_000).unwrap();
+        assert!((250_000..350_000).contains(&six_minutes), "{six_minutes}");
+        // 512 twenty-minute tracks still fit.
+        let twenty_minutes = build(512, 1_200_000).unwrap();
+        assert!(twenty_minutes < MAX_MANIFEST_BYTES, "{twenty_minutes}");
+        // 512 one-hour tracks with full tables do not: such a release
+        // signs shorter tables or none, which is always allowed.
+        assert_eq!(build(512, 3_600_000), Err(ManifestError::TooLarge));
     }
 
     proptest! {

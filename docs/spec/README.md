@@ -25,7 +25,7 @@ played nor served.
 |---|---|
 | Transport | iroh 1.x (QUIC, peers addressed by public key) |
 | Content verification | BLAKE3 verified streaming |
-| Artist identity | Ed25519 |
+| Artist identity | An id fixed at creation; Ed25519 signing and recovery keys that can be replaced |
 | Manifest encoding | Deterministic CBOR, signed and versioned |
 | Updates and revocations | Gossip over iroh |
 | Audio | Opus in Ogg, 64 kbps and 128 kbps renditions |
@@ -36,7 +36,9 @@ played nor served.
 | Section | File | Status |
 |---|---|---|
 | Threat model: what is trusted, and what never is | [`threats.md`](threats.md) | M2 |
-| Encoding, signing, release manifest, revocation | [`manifest.md`](manifest.md) | M1, implemented |
+| Encoding, signing, release manifest, revocation, extensions | [`manifest.md`](manifest.md) | M1, implemented; additions of ADR 0018 implemented |
+| Artist identity: genesis, profiles, rotation and recovery | [`identity.md`](identity.md) | implemented (ADR 0017); withholding protection in M4 |
+| Test vectors for every signed message | [`vectors-v0.txt`](vectors-v0.txt) | checked by `crates/core/tests/vectors.rs` |
 | Content states (release, local copy), chunk verification | [`states.md`](states.md) | M1, implemented |
 | Transfer and verified streaming | [`transfer.md`](transfer.md) | M2, implemented |
 | Taste-topology mesh and fetch order | `mesh.md` | M3–M4 |

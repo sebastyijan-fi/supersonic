@@ -65,9 +65,16 @@ macro_rules! byte_newtype {
 }
 
 byte_newtype!(
-    /// An Ed25519 public key. Identifies an artist (and, later, a listener
-    /// device).
+    /// An Ed25519 public key: of a key that signs for an artist, or of a
+    /// device. An artist is not a key but an [`ArtistId`].
     PublicKey,
+    32
+);
+byte_newtype!(
+    /// Identifies an artist, for good: the tagged hash of the artist's
+    /// signed genesis document (ADR 0017). Keys come and go; this does not
+    /// change.
+    ArtistId,
     32
 );
 byte_newtype!(
@@ -100,11 +107,11 @@ impl Blake3Hash {
     }
 }
 
-/// The global name of a release: the artist's key plus the artist-chosen id.
+/// The global name of a release: the artist plus the artist-chosen id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ReleaseKey {
     /// The artist that owns the release.
-    pub artist_pubkey: PublicKey,
+    pub artist_id: ArtistId,
     /// The artist-chosen release id.
     pub release_id: ReleaseId,
 }

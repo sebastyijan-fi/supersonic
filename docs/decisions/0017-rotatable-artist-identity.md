@@ -1,6 +1,6 @@
 # 0017 — Artist identity that survives a lost or stolen key
 
-- **Status:** accepted (to be implemented before M4, together with ADR 0018)
+- **Status:** accepted; implemented in `crates/core`, `crates/net` and `crates/node` (2026-12-08), except what "As implemented" at the end lists as open.
 - **Date:** 2026-12-08
 - **Milestone:** before the v0 freeze
 
@@ -14,13 +14,54 @@ after the format is frozen. ADR 0014 already needs a place to list an
 artist's status signers, and nodes need a place to learn an artist's
 origins. All of that is one document: the artist profile.
 
-## To decide at implementation
+## The form of the recovery key
 
-The form in which an artist keeps the recovery key (review of ADR 0019,
-2026-12-08): evaluate SLIP-39 (Shamir shares as words: one share now, a
-k-of-n quorum later in the same format) against plain BIP-39-style
-words, and record the choice here. The desktop app's twelve words are a
-stand-in and not a design.
+Asked for by the review of ADR 0019 (2026-12-08): evaluate SLIP-39
+against plain BIP-39-style words and record the choice.
+
+**Chosen: SLIP-39, a 128-bit master secret, one share of 20 words now.**
+Decided by the engineer at implementation; to be confirmed by the
+architect before any artist is given a sheet, because sheets cannot be
+reissued in another format without the artist's help. Not built yet: the
+desktop app's twelve words remain a stand-in, and the developer CLI
+prints the key as hex.
+
+| | BIP-39-style words | SLIP-39 |
+|---|---|---|
+| Words for 128 bits | 12 (2048-word list) | 20 per share (1024-word list) |
+| Mistyped words | 4-bit checksum: one error in sixteen passes | RS1024 checksum: any three wrong words are detected |
+| Splitting the key | None. A second scheme would be needed later, and a second kind of sheet | Built in: k-of-n shares, also in groups |
+| One share only | The normal case | Allowed: a 1-of-1 share is a valid SLIP-39 backup |
+| Passphrase | Optional, slow KDF | Optional, slow KDF, and a wrong passphrase gives a different secret and no error |
+| Familiar to users | Yes, from wallets | Less |
+| Implementations | Many | Fewer; the specification has test vectors |
+
+What decides it:
+
+- The protocol sees one Ed25519 recovery key and nothing of how it is
+  written down. A quorum by secret sharing therefore needs **no protocol
+  change**: an artist can go from one share to 2-of-3 by generating new
+  shares of the same secret, and nodes cannot tell. With BIP-39 the same
+  step means a new format and new sheets, or a protocol-level quorum of
+  keys, which this ADR defers.
+- An artist copies these words by hand, once, and reads them back years
+  later under stress. The stronger checksum matters more than eight extra
+  words.
+- The cost is familiarity and a smaller choice of libraries. The word
+  handling is small enough to implement from the specification against
+  its published test vectors; it is security code and gets the same
+  treatment as the rest (property tests, hostile input).
+
+How the key is derived: the 16-byte master secret is expanded to the
+32-byte Ed25519 seed with BLAKE3 `derive_key`, context
+`supersonic/recovery-key/v0`. A 128-bit secret matches the security level
+of Ed25519; a 256-bit one would cost 33 words a share for nothing. The
+SLIP-39 passphrase is left empty at first; offering one is a client
+decision that can be made later without changing sheets already written.
+
+Shares of a secret are not a quorum of keys: whoever reassembles the
+secret holds the whole key at that moment. A quorum of separate keys
+(nobody ever holds the whole) is a protocol change and stays deferred.
 
 ## Decision
 
@@ -190,3 +231,74 @@ clients that want to warn; the rule is the same for both.
 - The `DuplicateAudio` anomaly compares artist ids.
 - `docs/spec/threats.md` gains profile handling: withholding, a stolen
   signing key, a stolen recovery key.
+
+## As implemented
+
+Where the text above was silent or said two things, this is what the code
+does. The normative form is `docs/spec/identity.md`.
+
+- **A profile has a date** (`issued_at`). The table above has none, but
+  "at most one year ahead of the profile's own date" needs one. It is not
+  trusted as a clock: it only bounds `publish` delegations (366 days).
+- **The genesis document is signed by both keys**, so that an identity
+  cannot be created with a recovery key nobody holds. The artist id is the
+  tagged hash of the signed bytes, signatures included.
+- **Every signed message says who signed it** (`signer`, inside the signed
+  bytes). The signature is verified against that key at decoding; whether
+  the key counts is a separate question, asked of the profile. Decoding
+  therefore does not depend on what a node knows.
+- **`delegated`, `previous_keys`, `origins` and `support_links` are always
+  present**, possibly empty; `endorsed` and `extensions` are absent when
+  there is nothing. One encoding either way.
+- **The endorsement list covers a manifest whoever signed it.** The text
+  above speaks of earlier signing keys only. A `publish` delegate's
+  manifests would otherwise all fall away when the delegation expires
+  (at most a year), which cannot be meant: the artist lists what the
+  delegate published and keeps, at the next profile.
+- **Revocations: the specific rule wins.** "Rotation" above says that
+  everything signed by a previous key, retired or compromised alike,
+  needs an endorsement. "Revocations and rotation" says that a revocation
+  is permanent unless its key is declared compromised and it is not
+  endorsed. They disagree about a revocation signed by a key that was
+  later retired. Implemented: it stays in force without being listed. A
+  release that was taken down does not come back because of a routine
+  rotation and an incomplete list. **To check:** this is my reading.
+- **A chain is bounded**: 4096 profiles and 4 MiB. A node verifies from
+  the genesis document, so an unbounded chain is an unbounded cost for
+  every new listener. A thief can fill the limit on a branch of the
+  thief's own; the artist's recovery profile sits on the artist's branch
+  and is not affected.
+- **Equal rank:** the chain held is kept, as decided. The node's public
+  API returns the conflict to its caller; it is not yet in the node's
+  list of anomalies for the index.
+- **The verdict is never stored.** Whether a manifest or revocation
+  counts is computed from the current profile whenever it matters, and
+  everything held of an artist is rechecked when a chain is adopted or an
+  endorsement list arrives. While only a missing list can say, the answer
+  is no for anything new, and what was already held is kept but neither
+  played nor served.
+- **How profiles travel today:** a node asks the peers it fetches from
+  for the artist's chain at every fetch and at every revocation refresh
+  (a new request type, `supersonic/artist/0`). It checks all of it and
+  lets fork choice decide. Nothing is pushed yet.
+- **After a forged higher version, a node holds nothing of the release**
+  once the artist has recovered, until it fetches the genuine manifest
+  again (nodes keep only what can still be on air, so the genuine one was
+  dropped when the forgery arrived). Nothing false is played; the release
+  is missing on that node in between. Recorded in the threat model.
+
+Not implemented, and where it belongs:
+
+- **Withholding.** Freshness statements and checkpoints that commit to
+  the rank and hash of the current profile (ADR 0014, M4). Until then a
+  node that reaches only stale or dishonest peers does not learn of a
+  recovery.
+- **Pushing** a newer profile to a peer that shows an older one (gossip,
+  M4).
+- **Rotation and recovery in the clients.** Core and the node do
+  everything; the CLI creates identities but has no `rotate` or `recover`
+  command, and the desktop app has no screens for it. An artist cannot yet
+  rotate without writing code. Next in line after this ADR.
+- **The recovery key as words** (above).
+- **The artist's name.** The table has no field for it. It is the
+  extension keys `name` and `about` for now; see `docs/questions.md`.

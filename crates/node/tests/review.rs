@@ -38,7 +38,7 @@ async fn laundering(as_artwork: bool) {
     }
     let bitrate = if as_artwork { 64_000 } else { 128_000 };
     let evil = open(&tmp.path().join("e"), &clock).await;
-    evil.add_artist_key(ATTACKER_SEED).unwrap();
+    add_artist(&evil, ATTACKER_SEED).await;
     evil.publish(
         &evil_release.manifest,
         &evil_release.files,
@@ -230,6 +230,8 @@ async fn a_blob_larger_than_the_manifest_says_is_not_downloaded() {
     // A peer that serves the lie faithfully.
     let bad = RawPeer::start(blobs_of(&lying), Misbehaviour::None).await;
     let b = open(&tmp.path().join("b"), &clock).await;
+    // The raw peer serves blobs only; the artist is known beforehand.
+    b.add_artist(genesis(ARTIST_SEED)).await.unwrap();
 
     let result = b
         .fetch(lying.manifest.hash(), &[bad.addr()], 128_000, &mut |_| {})
@@ -321,6 +323,8 @@ async fn artwork_larger_than_the_manifest_says_is_not_downloaded() {
     let artwork = lying.manifest.manifest().artwork.blake3_root;
     let bad = RawPeer::start(blobs_of(&lying), Misbehaviour::None).await;
     let b = open(&tmp.path().join("b"), &clock).await;
+    // The raw peer serves blobs only; the artist is known beforehand.
+    b.add_artist(genesis(ARTIST_SEED)).await.unwrap();
 
     let result = b
         .fetch(lying.manifest.hash(), &[bad.addr()], 128_000, &mut |_| {})
@@ -460,7 +464,6 @@ async fn bad_files_are_quarantined_and_the_node_still_starts() {
 /// fact, once per blob, for reporting.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_audio_under_two_artist_keys_is_noted_and_still_served() {
-    use supersonic_core::keys::SecretKey;
     use supersonic_core::release::Anomaly;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -479,7 +482,7 @@ async fn the_same_audio_under_two_artist_keys_is_noted_and_still_served() {
         .await
         .unwrap();
     let thief = open(&tmp.path().join("t"), &clock).await;
-    thief.add_artist_key(ATTACKER_SEED).unwrap();
+    add_artist(&thief, ATTACKER_SEED).await;
     thief
         .publish(&copycat.manifest, &copycat.files, &copycat.artwork)
         .await
@@ -507,10 +510,7 @@ async fn the_same_audio_under_two_artist_keys_is_noted_and_still_served() {
 
     // One anomaly per shared audio blob, naming both keys in the order
     // their releases became known.
-    let artists = [
-        SecretKey::from_seed(ARTIST_SEED).public(),
-        SecretKey::from_seed(ATTACKER_SEED).public(),
-    ];
+    let artists = [artist_id(ARTIST_SEED), artist_id(ATTACKER_SEED)];
     let mut shared: Vec<Blake3Hash> = original.files.keys().copied().collect();
     shared.sort();
     let mut noted: Vec<Blake3Hash> = report

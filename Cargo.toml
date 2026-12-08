@@ -50,9 +50,7 @@ all = { level = "warn", priority = -1 }
 supersonic-core = { path = "crates/core" }
 supersonic-net = { path = "crates/net" }
 supersonic-node = { path = "crates/node" }
-supersonic-sim = { path = "crates/sim" }
 supersonic-ingest = { path = "crates/ingest" }
-supersonic-server = { path = "crates/server" }
 
 # External dependencies. Minimum versions here; the exact versions built and
 # tested are the ones in Cargo.lock, which CI enforces with --locked.

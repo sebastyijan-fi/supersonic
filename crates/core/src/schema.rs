@@ -31,6 +31,23 @@ pub enum SchemaError {
 
 pub(crate) struct Fields(BTreeMap<u64, Value>);
 
+/// Takes the signature out of a decoded message. What is left is exactly
+/// what was signed, because the input was canonical.
+pub(crate) fn take_signature(
+    map: &mut BTreeMap<u64, Value>,
+    key: u64,
+) -> Result<crate::types::Signature, SchemaError> {
+    match map.remove(&key) {
+        Some(Value::Bytes(signature)) => Ok(crate::types::Signature::from_bytes(
+            signature
+                .try_into()
+                .map_err(|_| SchemaError::WrongType(key))?,
+        )),
+        Some(_) => Err(SchemaError::WrongType(key)),
+        None => Err(SchemaError::MissingField(key)),
+    }
+}
+
 impl Fields {
     pub(crate) fn new(value: Value) -> Result<Self, SchemaError> {
         match value {
@@ -89,6 +106,14 @@ impl Fields {
         self.optional(key)
             .map(|value| fixed_bytes(key, value))
             .transpose()
+    }
+
+    pub(crate) fn optional_array(&mut self, key: u64) -> Result<Option<Vec<Value>>, SchemaError> {
+        match self.optional(key) {
+            None => Ok(None),
+            Some(Value::Array(items)) => Ok(Some(items)),
+            Some(_) => Err(SchemaError::WrongType(key)),
+        }
     }
 
     /// Fails if any field was not consumed.

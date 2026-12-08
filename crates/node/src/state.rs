@@ -4,10 +4,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
+use supersonic_core::identity::{
+    ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
+};
 use supersonic_core::manifest::SignedManifest;
 use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseError, ReleaseRecord};
 use supersonic_core::revocation::SignedRevocation;
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 use supersonic_net::RevocationAnswer;
 
 use crate::ReleaseInfo;
@@ -58,12 +61,43 @@ pub(crate) struct Revoked {
     pub(crate) dropped: Vec<(Blake3Hash, u32)>,
 }
 
+/// Why a manifest or revocation was not taken in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The release record refused it.
+    Release(ReleaseError),
+    /// Nothing is known of the artist it names: no genesis document.
+    UnknownArtist(ArtistId),
+    /// Its signer may not sign for the artist, by the profile held.
+    NotAuthorized,
+    /// Only the endorsement list the artist's profile names can say, and
+    /// it is not here.
+    NeedsEndorsements(Endorsed),
+}
+
+/// What a change of an artist's profile, or the arrival of an endorsement
+/// list, leaves the node to do.
+#[derive(Default)]
+pub(crate) struct Rechecked {
+    /// Manifests whose signature no longer counts. Their files go.
+    pub(crate) removed: Vec<Blake3Hash>,
+    /// Revocations that no longer count. Their files go.
+    pub(crate) lifted: Vec<Blake3Hash>,
+    /// The copies that were dropped: (manifest hash, bitrate).
+    pub(crate) dropped: Vec<(Blake3Hash, u32)>,
+    /// Blobs nothing standing names any more.
+    pub(crate) orphans: Vec<Blake3Hash>,
+}
+
 pub(crate) struct State {
     records: HashMap<ReleaseKey, ReleaseRecord>,
     /// Local copies by (manifest hash, bitrate).
     copies: HashMap<(Blake3Hash, u32), LocalCopy>,
-    /// Artists whose secret key this node holds.
-    authorities: HashSet<PublicKey>,
+    /// What this node knows of each artist: genesis document, the branch
+    /// of the profile chain it keeps, the endorsement list.
+    artists: HashMap<ArtistId, ArtistRecord>,
+    /// The public halves of the artist signing keys this node holds.
+    keys: HashSet<PublicKey>,
     /// Per release: when a remote peer last answered, in an exchange with
     /// this node, that it knows of no revocation. Never set from local
     /// data, never persisted.
@@ -77,15 +111,161 @@ impl State {
         Self {
             records: HashMap::new(),
             copies: HashMap::new(),
-            authorities: HashSet::new(),
+            artists: HashMap::new(),
+            keys: HashSet::new(),
             last_checks: HashMap::new(),
             anomalies: Vec::new(),
             revocation_grace_secs,
         }
     }
 
-    pub(crate) fn add_authority(&mut self, artist: PublicKey) {
-        self.authorities.insert(artist);
+    pub(crate) fn add_key(&mut self, key: PublicKey) {
+        self.keys.insert(key);
+    }
+
+    /// Whether this node is where the artist's releases are made: it holds
+    /// the key that signs for the artist now.
+    pub(crate) fn is_authority(&self, artist: &ArtistId) -> bool {
+        self.artists
+            .get(artist)
+            .is_some_and(|record| self.keys.contains(&record.signing_key()))
+    }
+
+    pub(crate) fn artist(&self, artist: &ArtistId) -> Option<&ArtistRecord> {
+        self.artists.get(artist)
+    }
+
+    pub(crate) fn artists(&self) -> Vec<ArtistRecord> {
+        self.artists.values().cloned().collect()
+    }
+
+    /// Takes in what another party holds of an artist, already checked
+    /// link by link from its genesis document. If it outranks what is held
+    /// here (or nothing was), it is adopted and everything held of the
+    /// artist is rechecked against it.
+    pub(crate) fn adopt_artist(
+        &mut self,
+        offered: &ArtistRecord,
+        now: Timestamp,
+    ) -> Result<(ProfileOutcome, Rechecked), ChainError> {
+        let artist = offered.artist_id();
+        let list_before = self
+            .artists
+            .get(&artist)
+            .and_then(|held| held.endorsements())
+            .map(|list| list.named().hash);
+        let outcome = match self.artists.get_mut(&artist) {
+            Some(held) => held.offer(offered.chain())?,
+            None => {
+                self.artists.insert(artist, offered.clone());
+                ProfileOutcome::Adopted {
+                    replaced_branch: false,
+                }
+            }
+        };
+        let mut rechecked = match outcome {
+            ProfileOutcome::Adopted { .. } => self.recheck(artist, now),
+            _ => Rechecked::default(),
+        };
+        // The list the earlier profile named, if the new one names another.
+        rechecked
+            .orphans
+            .extend(list_before.filter(|list| !self.is_referenced(list)));
+        Ok((outcome, rechecked))
+    }
+
+    /// Hands over the endorsement list an artist's profile names, and
+    /// rechecks what waited for it.
+    pub(crate) fn set_endorsements(
+        &mut self,
+        artist: ArtistId,
+        list: EndorsementList,
+        now: Timestamp,
+    ) -> Result<Rechecked, EndorsementError> {
+        self.artists
+            .get_mut(&artist)
+            .ok_or(EndorsementError::NotTheListNamed)?
+            .set_endorsements(list)?;
+        Ok(self.recheck(artist, now))
+    }
+
+    /// Brings every release of `artist` in line with the profile held:
+    /// manifests and revocations whose signature no longer counts go, with
+    /// the copies and blobs that only they accounted for.
+    fn recheck(&mut self, artist: ArtistId, now: Timestamp) -> Rechecked {
+        let mut rechecked = Rechecked::default();
+        let Some(artist_record) = self.artists.get(&artist) else {
+            return rechecked;
+        };
+        // Content of what is removed, to be orphaned unless still named.
+        let mut released: Vec<Blake3Hash> = Vec::new();
+        for record in self.records.values_mut() {
+            if record.key().artist_id != artist {
+                continue;
+            }
+            let before: Vec<SignedManifest> = record.manifests().to_vec();
+            let was_revoked = record.is_revoked();
+            let change = record.recheck(artist_record, now);
+            for manifest in before.iter().filter(|m| change.removed.contains(&m.hash())) {
+                released.push(manifest.hash());
+                // Of a revoked release the content is gone already.
+                if !was_revoked {
+                    released.extend(content_of(manifest));
+                }
+            }
+            rechecked.removed.extend(change.removed);
+            rechecked
+                .lifted
+                .extend(change.lifted.iter().map(SignedRevocation::hash));
+        }
+        self.copies.retain(|id, _| {
+            let keep = !rechecked.removed.contains(&id.0);
+            if !keep {
+                rechecked.dropped.push(*id);
+            }
+            keep
+        });
+        self.records
+            .retain(|_, record| !record.manifests().is_empty() || record.is_revoked());
+        released.sort_unstable();
+        released.dedup();
+        rechecked.orphans = released
+            .into_iter()
+            .filter(|root| !self.is_referenced(root))
+            .collect();
+        rechecked
+    }
+
+    /// Whether `manifest`'s signature counts for its artist now.
+    pub(crate) fn manifest_standing(
+        &self,
+        manifest: &SignedManifest,
+        now: Timestamp,
+    ) -> Result<(), Refused> {
+        let artist = manifest.key().artist_id;
+        let record = self
+            .artists
+            .get(&artist)
+            .ok_or(Refused::UnknownArtist(artist))?;
+        match record.manifest_standing(manifest, now) {
+            Standing::Valid => Ok(()),
+            Standing::NotAuthorized => Err(Refused::NotAuthorized),
+            Standing::NeedsEndorsements(named) => Err(Refused::NeedsEndorsements(named)),
+        }
+    }
+
+    /// Whether `revocation`'s signature counts for its artist now.
+    pub(crate) fn revocation_standing(&self, revocation: &SignedRevocation) -> Result<(), Refused> {
+        let artist = revocation.key().artist_id;
+        let record = self
+            .artists
+            .get(&artist)
+            .ok_or(Refused::UnknownArtist(artist))?;
+        match record.revocation_standing(revocation) {
+            Standing::Valid => Ok(()),
+            Standing::NotAuthorized => Err(Refused::NotAuthorized),
+            Standing::NeedsEndorsements(named) => Err(Refused::NeedsEndorsements(named)),
+        }
     }
 
     /// Records a remote peer's answer that no revocation of `release` was
@@ -105,28 +285,56 @@ impl State {
         }
     }
 
-    /// Applies a manifest to its release's record. Returns the record's
-    /// verdict and the anomalies this manifest brought to light, which are
-    /// also kept for reporting: two different manifests claiming one
-    /// version, and audio that a release by another artist key already
-    /// names.
+    /// Applies a manifest to its release's record, if its signature counts
+    /// for the artist. Returns the record's verdict and the anomalies this
+    /// manifest brought to light, which are also kept for reporting: two
+    /// different manifests claiming one version, and audio that a release
+    /// of another artist already names.
     pub(crate) fn apply_manifest(
         &mut self,
         manifest: SignedManifest,
-    ) -> Result<(Applied, Vec<Anomaly>), ReleaseError> {
+        now: Timestamp,
+    ) -> Result<(Applied, Vec<Anomaly>), Refused> {
+        self.manifest_standing(&manifest, now)?;
+        self.insert_manifest(manifest)
+    }
+
+    /// Takes back a manifest this node accepted before it last stopped.
+    /// Unlike a new one, it is also kept while only a missing endorsement
+    /// list can say whether its signature counts: that is how the record
+    /// stood when the node stopped, and nothing of the release is served
+    /// or played until the list is here.
+    pub(crate) fn restore_manifest(
+        &mut self,
+        manifest: SignedManifest,
+        now: Timestamp,
+    ) -> Result<(), Refused> {
+        match self.manifest_standing(&manifest, now) {
+            Ok(()) | Err(Refused::NeedsEndorsements(_)) => {
+                self.insert_manifest(manifest).map(|_| ())
+            }
+            Err(refused) => Err(refused),
+        }
+    }
+
+    fn insert_manifest(
+        &mut self,
+        manifest: SignedManifest,
+    ) -> Result<(Applied, Vec<Anomaly>), Refused> {
         let key = manifest.key();
         let applied = self
             .records
             .entry(key)
             .or_insert_with(|| ReleaseRecord::new(key))
-            .apply_manifest(manifest.clone())?;
+            .apply_manifest(manifest.clone())
+            .map_err(Refused::Release)?;
         let mut anomalies: Vec<Anomaly> = applied.anomaly.into_iter().collect();
         if applied.outcome == ManifestOutcome::Accepted {
             for root in audio_of(&manifest) {
                 let other = self
                     .records
                     .values()
-                    .filter(|record| record.key().artist_pubkey != key.artist_pubkey)
+                    .filter(|record| record.key().artist_id != key.artist_id)
                     .find(|record| {
                         let mut named = record.manifests().iter().flat_map(audio_of);
                         named.any(|blob| blob == root)
@@ -134,7 +342,7 @@ impl State {
                 if let Some(other) = other {
                     anomalies.push(Anomaly::DuplicateAudio {
                         blake3_root: root,
-                        artists: [other.key().artist_pubkey, key.artist_pubkey],
+                        artists: [other.key().artist_id, key.artist_id],
                     });
                 }
             }
@@ -179,19 +387,30 @@ impl State {
         }
     }
 
-    /// Applies a revocation: the release is revoked for good, its copies are
-    /// dropped, and its blobs are handed back for deletion unless a release
-    /// that still stands names them too.
+    /// Applies a revocation, if its signature counts for the artist: the
+    /// release is revoked, its copies are dropped, and its blobs are handed
+    /// back for deletion unless a release that still stands names them too.
+    ///
+    /// `restoring` is for a revocation this node accepted before it last
+    /// stopped. Like a manifest then, it is also kept while only a missing
+    /// endorsement list can say whether its signature counts; the release
+    /// stays revoked in the meantime, as it was.
     pub(crate) fn apply_revocation(
         &mut self,
         revocation: SignedRevocation,
-    ) -> Result<Revoked, ReleaseError> {
+        restoring: bool,
+    ) -> Result<Revoked, Refused> {
+        match self.revocation_standing(&revocation) {
+            Err(Refused::NeedsEndorsements(_)) if restoring => {}
+            standing => standing?,
+        }
         let key = revocation.key();
         let new = self
             .records
             .entry(key)
             .or_insert_with(|| ReleaseRecord::new(key))
-            .apply_revocation(revocation)?;
+            .apply_revocation(revocation)
+            .map_err(Refused::Release)?;
         let standing: HashSet<Blake3Hash> = self
             .records
             .values()
@@ -224,15 +443,27 @@ impl State {
     }
 
     /// Whether this node has a reason to keep the blob: it is a manifest
-    /// held in a record, or content of a release that still stands. Such a
-    /// blob must not be deleted on behalf of anything else.
+    /// held in a record, content of a release that still stands, or an
+    /// endorsement list in use. Such a blob must not be deleted on behalf
+    /// of anything else.
     pub(crate) fn is_referenced(&self, root: &Blake3Hash) -> bool {
-        self.records.values().any(|record| {
-            let mut manifests = record.manifests().iter();
-            manifests.any(|manifest| {
-                manifest.hash() == *root
-                    || (!record.is_revoked() && content_of(manifest).any(|blob| blob == *root))
+        self.is_endorsement_list(root)
+            || self.records.values().any(|record| {
+                let mut manifests = record.manifests().iter();
+                manifests.any(|manifest| {
+                    manifest.hash() == *root
+                        || (!record.is_revoked() && content_of(manifest).any(|blob| blob == *root))
+                })
             })
+    }
+
+    /// Whether the blob is the endorsement list of an artist's profile as
+    /// held here.
+    fn is_endorsement_list(&self, root: &Blake3Hash) -> bool {
+        self.artists.values().any(|artist| {
+            artist
+                .endorsements()
+                .is_some_and(|list| list.named().hash == *root)
         })
     }
 
@@ -293,12 +524,23 @@ impl State {
         self.anomalies.clone()
     }
 
+    /// Whether every manifest the record holds is signed for the artist as
+    /// the profile held says. Not so only in between: a new profile names
+    /// an endorsement list that has not arrived. Then nothing of the
+    /// release is served or played.
+    fn in_good_standing(&self, record: &ReleaseRecord, now: Timestamp) -> bool {
+        record
+            .manifests()
+            .iter()
+            .all(|manifest| self.manifest_standing(manifest, now).is_ok())
+    }
+
     /// The context core needs to judge a copy of this release. The artist's
     /// own node is where revocations of its releases are made, so its check
     /// is always fresh. Any other node has only what a remote peer last
     /// answered for this very release.
     fn context<'a>(&self, record: &'a ReleaseRecord, now: Timestamp) -> CopyContext<'a> {
-        let authoritative = self.authorities.contains(&record.key().artist_pubkey);
+        let authoritative = self.is_authority(&record.key().artist_id);
         CopyContext {
             record,
             now,
@@ -319,7 +561,17 @@ impl State {
     ) -> Option<CopyState> {
         let copy = self.copies.get(&(manifest_hash, bitrate))?;
         let record = self.records.get(&copy.key())?;
-        Some(copy.state(&self.context(record, now)))
+        Some(self.state_of(copy, record, now))
+    }
+
+    /// The state of a copy. Core judges it against the release record; on
+    /// top of that, a copy that core would play is only held while a
+    /// manifest of its release is not known to be signed for the artist.
+    fn state_of(&self, copy: &LocalCopy, record: &ReleaseRecord, now: Timestamp) -> CopyState {
+        match copy.state(&self.context(record, now)) {
+            CopyState::Playable if !self.in_good_standing(record, now) => CopyState::Verified,
+            state => state,
+        }
     }
 
     /// The serve gate. Fail-closed, and decided per release: that some
@@ -352,17 +604,25 @@ impl State {
     ///    of its tracks does not get to publish it early, or to keep it in
     ///    circulation after the artist revoked it.
     ///
+    /// Before any of that: nothing of a release is served while one of its
+    /// manifests is not known to be signed for the artist (a profile names
+    /// an endorsement list that is not here yet). And one more kind of blob
+    /// is served: the endorsement list of an artist's profile as held here,
+    /// which is public and which whoever got the profile from this node
+    /// needs next.
+    ///
     /// Anything this node cannot place is refused.
     pub(crate) fn may_serve(&self, root: &Blake3Hash, now: Timestamp) -> bool {
         // (named as audio by, allowed to be served as audio by): the
         // artists this node is the origin for, and everyone else.
         let (mut own, mut others) = ((false, false), (false, false));
         for record in self.records.values() {
-            let side = if self.authorities.contains(&record.key().artist_pubkey) {
+            let side = if self.is_authority(&record.key().artist_id) {
                 &mut own
             } else {
                 &mut others
             };
+            let good = self.in_good_standing(record, now);
             for manifest in record.manifests() {
                 for rendition in manifest
                     .manifest()
@@ -374,10 +634,11 @@ impl State {
                         continue;
                     }
                     side.0 = true;
-                    side.1 |= self
-                        .copies
-                        .get(&(manifest.hash(), rendition.bitrate))
-                        .is_some_and(|copy| copy.serving_allowed(&self.context(record, now)));
+                    side.1 |= good
+                        && self
+                            .copies
+                            .get(&(manifest.hash(), rendition.bitrate))
+                            .is_some_and(|copy| copy.serving_allowed(&self.context(record, now)));
                 }
             }
         }
@@ -387,11 +648,15 @@ impl State {
         if others.0 {
             return others.1;
         }
+        if self.is_endorsement_list(root) {
+            return true;
+        }
         self.records.values().any(|record| {
             record.manifests().iter().any(|manifest| {
                 manifest.hash() == *root
                     || (manifest.manifest().artwork.blake3_root == *root
                         && !record.is_revoked()
+                        && self.in_good_standing(record, now)
                         && self.context(record, now).revocation_check_is_fresh())
             })
         })
@@ -407,7 +672,7 @@ impl State {
                         .copies
                         .values()
                         .filter(|copy| copy.manifest_hash() == manifest.hash())
-                        .map(|copy| (copy.bitrate(), copy.state(&self.context(record, now))))
+                        .map(|copy| (copy.bitrate(), self.state_of(copy, record, now)))
                         .collect();
                     copies.sort_unstable_by_key(|(bitrate, _)| *bitrate);
                     ReleaseInfo {

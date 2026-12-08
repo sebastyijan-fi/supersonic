@@ -3,6 +3,162 @@
 Short entries, newest last, written while working. The report for the
 architect goes at the top when a session ends.
 
+## Report: autonomous session of 2026-12-08
+
+Written at the end of the session. The entries below it are the trail.
+
+### What is on `main`
+
+| Change | PR | CI |
+|---|---|---|
+| ADR 0017 (artist identity that survives a lost or stolen key) and ADR 0018 (manifest additions), in core, net, node, ingest and the CLI, with spec and test vectors | #2 | green |
+| ADR 0020 points 2, 3 and 4: fetch a track as it plays (35-second window, the rest after 30 seconds listened), prefetch of the next track, serving incomplete copies | #3 | green |
+| The five M3 follow-up simulation runs and the simulator settings for them | #5 | green |
+
+Each was a fast-forward of a branch whose pull request had passed
+`check`, `desktop` and `dco`. This report itself is a docs-only pull
+request.
+
+### What is on branches, and why
+
+| Branch | PR | State | Why it is not merged |
+|---|---|---|---|
+| `m4-lookup` | #4 | CI green | Holder lookup through the artist's origin (ADR 0020 point 1) works, but **without per-artist device identifiers**, which that ADR decided on. Merging would ship a tracker by which origins can link a device across artists. Your call: question 5, ADR 0021 (proposed). |
+| `origin-pairing` | #6, stacked on #4 | **CI has not run** (it runs on pull requests to `main` only); fmt, clippy and all tests pass locally | `supersonic origin`, `pair`, `push`. No ADR specified pairing; the design is mine (ADR 0022, proposed) and it makes one exception to a rule in the spec. Your call: question 6. |
+
+### Decisions I made that you should check
+
+Hard to change later, or security-relevant:
+
+1. **Every partial copy includes the file's last 16 KiB chunk** (on
+   `main`). A fetcher proves a file's size from its last chunk before
+   asking for content; a node holding only the start could not give that
+   proof, so nobody could have fetched from it. Found by test. It is
+   behaviour between nodes: `docs/spec/transfer.md`.
+2. **The fetch window is 35 seconds and "30 seconds" means time listened
+   in this play**, not playhead position (on `main`). ADR 0020 named only
+   the threshold. A seek does not by itself fetch the rest.
+3. **The holders protocol's wire format** (PR #4): announcements last 24
+   hours and name files, not ranges; 64 holders a file; a lookup asks for
+   3; a mirror is any node the profile's `origins` names.
+   `docs/spec/holders.md`.
+4. **Deviation from ADR 0020: no per-artist device identifiers** (PR #4).
+   A holder must be dialable, and the transport dials a key; one
+   identifier per artist is one network endpoint per artist, hundreds on
+   a phone. I stopped and wrote ADR 0021 with four options. IP addresses
+   link devices whatever is chosen, unless connections are relayed.
+5. **Pairing needs the code and the artist's signature** (PR #6). The
+   roadmap mentions the code only. With the code alone, whoever saw it
+   could make the server an origin for any artist.
+6. **An exception to "no audio before `release_at`, by anyone"** (PR #6):
+   the node holding the artist's key sends early to an origin it has
+   paired with for that artist, and to nobody else. Core's rule is
+   unchanged; the node's serve gate, which now knows who is asking, makes
+   the exception. A new signing domain, `supersonic/pairing/v0`.
+7. **Chain limits** from the identity work, already on `main`: 4096
+   profiles and 4 MiB a chain (ADR 0013, revised).
+8. **The recovery key as words: SLIP-39**, chosen in ADR 0017, not built.
+
+### Questions only you can answer
+
+In `docs/questions.md`, each with context, a recommendation and what it
+blocks:
+
+1. The artist's name as a real profile field.
+2. A revocation signed by a key that was later retired stays in force.
+3. Confirm SLIP-39.
+4. CLI commands to rotate and recover (none exist; no artist should
+   publish for real before they do).
+5. Per-artist device identifiers (blocks merging #4).
+6. The pairing design and the early-audio exception (blocks merging #6).
+
+And from the follow-up runs: **the 64 kbit/s rendition** (run c), below.
+
+### Tests and CI
+
+- `main`: `cargo fmt --check`, clippy with warnings denied, and the whole
+  test suite pass, locally and in CI.
+- Security code has adversarial and property tests: the holder table and
+  both new message codecs (no input panics; whatever decodes re-encodes
+  to the same bytes; the table's counts and limits hold under random
+  operations), the fetch arithmetic (total for any input), pairing
+  (wrong, reused, exhausted and expired codes; a forged signature; a
+  signature made for another device; a device pushing another artist's
+  release or revocation).
+- Run by hand on this machine over loopback, with a throwaway identity:
+  `keygen`, `publish` (one future-dated release, one current), `origin`,
+  `pair`, `push`, then `fetch` from the origin with the artist's node not
+  running.
+
+**Not verified:**
+
+- CI on #6.
+- The fuzz workflow has never run. Three fuzz targets were added for the
+  identity documents; none for the holders or pairing codecs.
+- The Tauri window has never been looked at. Its build is checked in CI
+  only.
+- Nothing has run across a real network, through NAT or a relay. Every
+  test is on loopback.
+- No test vector for the pairing statement.
+- Withholding protection for profiles (a peer serving an old chain) is
+  not built.
+- Not built in the lookup: withdrawing on deletion, renewing
+  announcements on a timer, any check that an announcer has the bytes.
+  Announcements are unchecked: a file's 64 places can be filled with
+  keys that serve nothing, and listeners then fall back on the origin.
+- Not built for origins: installer, systemd unit, Docker image, updates,
+  TLS, health display, unpairing, the status delegate.
+
+### Follow-up simulation runs
+
+[`docs/results/m3/follow-ups.md`](results/m3/follow-ups.md). One seed;
+nothing tuned; lookup and hybrid start on unless stated.
+
+| Run | Result |
+|---|---|
+| a | Supporters still matter with lookup on: 73.6% of bytes from peers with none, 80.7% at 8%, 83.9% at 15%. Rarity eviction gains 3 to 4 points and fetches 12 to 33% more bytes with more failed plays. **LRU stands.** |
+| b | Plays that fail at the default outage rate: 1,721 with the origin as the only tracker; 1,701 with remembered holders; 746 with one mirror; 663 with two (652 with a tracker that is never down). With origins away 10% of the time: 34,513; 33,816; 15,367; 13,644. **Mirrors matter; remembered holders hardly do.** An origin that is the only tracker fails as many plays as no lookup at all. |
+| c | 64k from peers: 46.1% with lookup alone (M3 without lookup: 1.5%). (i) Supporters keep both renditions: 65.8%, origin bytes down 13%, about 470 MB more fetched per supporter over 60 days. (ii) 64k from origins only: 0%, origin bytes up 37%. **The simulator does not report storage.** Yours to decide; lookup has already removed most of the problem. |
+| d | An artist's desktop that is on like a supporter: 93.6% from peers and origin bytes down two thirds. On like a laptop: 82.4%, two points. It depends on uptime nobody knows. |
+| e | Genre cohorts computed on the device: 44.7% without lookup against 42.5% for server-made artist cohorts. With lookup on, neither changes anything. **Cohorts stay deferred.** |
+
+### What I would do next
+
+1. Your decisions on questions 5 and 6, then merge #4 and #6.
+2. `rotate` and `recover` in the CLI (question 4): the identity work is
+   not usable by an artist without them.
+3. For the first real deployment: the systemd unit and install script,
+   renewing announcements on the refresh timer, and a run across two
+   machines, since nothing has yet left loopback.
+4. A check that an announcer holds what it announces, before the tracker
+   is exposed to strangers.
+5. Run the fuzz workflow once, and add targets for the two new codecs.
+
+### Roadmap excerpt
+
+**Product decisions** (accepted 2026-12-08; unchanged in this session):
+
+| Decision | Status in the code |
+|---|---|
+| Free launch; settlement stays a spec | Nothing built, as decided. |
+| No listening history on the server | Nothing collects plays. Run (e) shows device-computed genre cohorts are enough if cohorts come back. |
+| Free accounts | Not started (M5). |
+| The service hosts no audio and no artwork | Holds: origins are artists' own; trackers are per artist. |
+| The artist's own VPS origin is the primary path | Protocol and CLI built on a branch (#6, proposed). Install, updates, TLS, health: not built. |
+| Durability behind origins: patron pinning | Not started. Run (d) measured the artist's own desktop. |
+| The desktop app is a listener node | UI on a mock (ADR 0019). `Node::play` and `read_track` are what it will call. |
+
+**Milestones:**
+
+| Milestone | Status |
+|---|---|
+| M1: formats, signing, state machines | Done. Extended by ADR 0017 and 0018 this session. |
+| M2: two nodes, verified transfer | Done. "Batch later" review items still open. |
+| M3: simulator | Done and reported. Follow-up runs (a) to (e) done this session. |
+| M4: protocol | **In progress.** On `main`: ranged fetch, window then burst, next-track prefetch, incomplete copies. On branches: holder lookup, hybrid start, mirrors, remembered holders (#4); origin and pairing (#6). Open: per-artist identifiers, revocation set reconciliation, signed checkpoints, peer selection, eclipse resistance, withholding protection, patron pinning. |
+| M5: accounts, index, verification, blocklist, fingerprint check | Not started. |
+| M6 and later | Not started. |
+
 ## 2026-12-08, autonomous session
 
 - **Pushed `main`** (nine commits, up to the M3 results), as approved.

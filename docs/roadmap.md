@@ -31,7 +31,15 @@ reached the builder when they were made.
    it: the questions in `docs/questions.md` (the artist's name as a real
    field; the recovery key as SLIP-39 words), rotation and recovery
    commands in the clients, and withholding protection, which is M4.
-3. M4: the decisions of ADR 0020, then `supersonic origin` with pairing
+3. In progress (2026-12-08). Merged: fetching a track as it plays
+   (window, then burst), the next track's prefetch, and serving
+   incomplete copies (ADR 0020, points 2 to 4). Built and waiting for a
+   decision, on branches: holder lookup through the origin (PR #4;
+   per-artist device identifiers are open, ADR 0021 proposed) and
+   `supersonic origin` with pairing (PR #6; ADR 0022 proposed). See the
+   report at the top of `docs/worklog.md`.
+
+   M4: the decisions of ADR 0020, then `supersonic origin` with pairing
    (requirements in the table above). The aim is one working path end to
    end: an artist publishes from the desktop app or CLI to a paired VPS
    origin; a listener finds the release by link or by artist and plays
@@ -43,7 +51,9 @@ reached the builder when they were made.
 ### Follow-up simulation runs (accepted 2026-12-08; run beside the work above)
 
 From a separate worktree and target directory, so that code changes do
-not mix into results. Reported when they finish.
+not mix into results. **All five are done (2026-12-08):
+[`results/m3/follow-ups.md`](results/m3/follow-ups.md).** Run (c) is the
+architect's to decide.
 
 | Run | Question |
 |---|---|
@@ -125,17 +135,17 @@ The simulator models these. Building them into `net` and `node` is M4.
 
 | Milestone | Item | Notes |
 |---|---|---|
-| M4 | `BlobTransport::fetch_range` | Needed by the two items below. |
+| M4, done | `BlobTransport::fetch_range` | Needed by the two items below. |
 | Deferred | Hedged head fetch | The start of a track from two peers at once. Deferred by ADR 0020, with taste sketches and cohorts. |
-| M4 (accepted, ADR 0020) | Queue prefetch | The first chunks of the next queued track. |
+| M4 (accepted, ADR 0020), done | Queue prefetch | The first chunks of the next queued track. |
 | M4 | Revocation set reconciliation between peers | Range-based set reconciliation (as in Negentropy and Willow): sorted items, a fingerprint per range, recursion into ranges that differ. ADR before coding, on the fingerprint: XOR of hashes is broken by linear algebra; a sum mod 2^256 is open to generalised-birthday (Wagner) attacks when an attacker can add many elements, and here anyone can mint keys and revoke their own fake releases; an elliptic-curve multiset hash (Ristretto255) rests on discrete log but costs CPU. To evaluate as well: hashing elements with a nonce fresh to each session before summing, so that a collision cannot be prepared in advance. A collision hides a revocation between one pair of peers; gossip and checkpoints limit the damage. Read Meyer's RBSR paper and the Negentropy design notes first. |
-| M4 (accepted, ADR 0020) | Per-artist device identifiers | The artist's origin answers holder lookups, so a device shows each artist a different identifier: artists cannot link a listener across each other. |
-| M4 (accepted, ADR 0020) | Holder lookup | The artist's origin is the tracker for its artist's releases, with the start of the track from the origin while the lookup runs. Origin unreachable: the profile's other origins and mirrors, then holders remembered from recent lookups. No hash table for now. |
-| M4 (accepted, ADR 0020) | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
+| M4 (accepted, ADR 0020), **open: ADR 0021 proposed** | Per-artist device identifiers | The artist's origin answers holder lookups, so a device shows each artist a different identifier: artists cannot link a listener across each other. |
+| M4 (accepted, ADR 0020), built, PR #4 unmerged | Holder lookup | The artist's origin is the tracker for its artist's releases, with the start of the track from the origin while the lookup runs. Origin unreachable: the profile's other origins and mirrors, then holders remembered from recent lookups. No hash table for now. |
+| M4 (accepted, ADR 0020), done | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
 | M4 | Peer selection against free identities | Rejecting a peer after one bad chunk does not keep an attacker away: keys are free. Prefer established, long-lived, same-cohort peers; cap how many unknown peers one fetch uses; drop a peer whose throughput stays under twice the bitrate for 1 to 2 seconds. |
 | M4 | Eclipse resistance of the gossip overlay | See `spec/threats.md`. |
-| M4 (accepted, ADR 0020) | Skip-gated fetching | A window ahead of the playhead until the listener passes 30 seconds, then the rest of the track in one burst. Needs `fetch_range`. |
-| Dropped | Rarity-weighted eviction | M3: more origin bytes, not fewer. LRU, the 24-hour grace period and the 6-hour refresh stay (ADR 0020). Run (a) above checks this again with lookup on. |
+| M4 (accepted, ADR 0020), done | Skip-gated fetching | A window ahead of the playhead until the listener passes 30 seconds, then the rest of the track in one burst. Needs `fetch_range`. |
+| Dropped | Rarity-weighted eviction | M3: more origin bytes, not fewer. LRU, the 24-hour grace period and the 6-hour refresh stay (ADR 0020). Run (a) checked this again with lookup on: LRU stands. |
 | M4 | Signed server revocation checkpoints | Commit to the whole revocation set. Supersedes the status statements of ADR 0014; the artist's status key becomes optional. One refresh then covers every release a node holds, instead of one question per release as today. |
 | Withdrawn | Fallback origin | Was: run by Supersonic, blobs only, tried last. Withdrawn with the ADR 0017 review (2026-12-08): the service hosts no audio; origins are the artist's own. The M3 runs with a fallback origin are kept as a record of what it would have carried. |
 | M4 / M6 | Patron pinning in the desktop node | A fan's node keeps an artist's catalogue. Needs the artist profile ADR. |

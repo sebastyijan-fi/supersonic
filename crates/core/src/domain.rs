@@ -20,6 +20,10 @@ pub const GENESIS_TAG: &str = "supersonic/genesis/v0";
 /// Domain tag for artist profiles.
 pub const PROFILE_TAG: &str = "supersonic/profile/v0";
 
+/// Domain tag for the statement that pairs an artist's device with an
+/// origin.
+pub const PAIRING_TAG: &str = "supersonic/pairing/v0";
+
 /// Prefix of the hash that makes an artist id from a signed genesis
 /// document. Not a signing domain: nothing is signed under it.
 pub const ARTIST_ID_TAG: &str = "supersonic/artist/v0";
@@ -35,15 +39,18 @@ pub enum Domain {
     Genesis,
     /// An artist profile.
     Profile,
+    /// A pairing statement.
+    Pairing,
 }
 
 impl Domain {
     /// Every domain. Used to check that the tags stay distinct.
-    pub const ALL: [Domain; 4] = [
+    pub const ALL: [Domain; 5] = [
         Domain::Manifest,
         Domain::Revocation,
         Domain::Genesis,
         Domain::Profile,
+        Domain::Pairing,
     ];
 
     /// The domain tag. Never contains a zero byte.
@@ -53,6 +60,7 @@ impl Domain {
             Domain::Revocation => REVOCATION_TAG,
             Domain::Genesis => GENESIS_TAG,
             Domain::Profile => PROFILE_TAG,
+            Domain::Pairing => PAIRING_TAG,
         }
     }
 

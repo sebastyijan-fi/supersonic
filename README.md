@@ -116,7 +116,7 @@ cargo run --release -p supersonic-sim -- crowd
 `suite` runs the baseline (the protocol as the node implements it today),
 every proposed feature on its own, everything together, a sweep of how
 many listeners run a desktop supporter node and checks on the main
-assumptions, and writes a comparison (about 90 runs, over an hour on
+assumptions, and writes a comparison (79 runs, about eighty minutes on
 three cores). `crowd` is a separate, coarse model of release night.
 `--set key=value` changes one setting; `supersonic-sim defaults` lists them
 all. The same scenario always gives the same numbers.

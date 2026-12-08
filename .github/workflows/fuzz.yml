@@ -1,0 +1,44 @@
+name: Fuzz
+
+# Real fuzzing of the decoders that every untrusted byte hits first. The
+# stable proptest in crates/core/tests/decode_robustness.rs runs on every
+# push; this runs libFuzzer every night, where nobody needs nightly locally.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [signed_manifest_decode, signed_revocation_decode]
+    steps:
+      - uses: actions/checkout@v4
+      - name: install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      # The corpus carries over from night to night, so each run starts
+      # where the last one stopped.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: fuzz for five minutes
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=300 -max_len=1048576
+      - name: upload crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crashes-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore

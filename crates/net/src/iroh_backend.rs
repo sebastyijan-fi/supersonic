@@ -15,7 +15,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::request::get_verified_size;
-use iroh_blobs::get::{fsm::DecodeError, GetError};
+use iroh_blobs::get::{fsm, fsm::DecodeError, GetError};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode,
@@ -652,6 +652,34 @@ impl IrohBlobs {
 /// blob looks on the wire, so it is unavailability. A broken connection is
 /// unreachability. Anything else in a response is a malformed answer, and a
 /// peer that answers with garbage is treated like one that tampers.
+/// Asks for the chunk that holds byte `offset` of a blob and checks it
+/// against the blob's hash as it arrives. Nothing is kept.
+async fn get_one_chunk(connection: &Connection, hash: Hash, offset: u64) -> Result<(), GetError> {
+    let ranges = ChunkRanges::bytes(offset..offset.saturating_add(1));
+    let request = GetRequest::blob_ranges(hash, ranges);
+    let connected = fsm::start(connection.clone(), request, Default::default())
+        .next()
+        .await?;
+    let fsm::ConnectedNext::StartRoot(start) = connected.next().await? else {
+        unreachable!("the request names the blob itself");
+    };
+    let (mut content, _size) = start.next().next().await?;
+    let end = loop {
+        match content.next().await {
+            fsm::BlobContentNext::More((next, item)) => {
+                item?;
+                content = next;
+            }
+            fsm::BlobContentNext::Done(end) => break end,
+        }
+    };
+    let fsm::EndBlobNext::Closing(closing) = end.next() else {
+        unreachable!("the request names one blob");
+    };
+    closing.next().await?;
+    Ok(())
+}
+
 fn classify(error: GetError) -> FetchError {
     let text = format!("{error:#}");
     match error {
@@ -863,6 +891,29 @@ impl BlobTransport for IrohBlobs {
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<FetchStats, FetchError> {
         self.fetch_part(peer, root, limit, None, on_progress).await
+    }
+
+    async fn probe(
+        &self,
+        peer: &PeerAddr,
+        root: Blake3Hash,
+        offset: u64,
+    ) -> Result<(), FetchError> {
+        let connection = self.connection(peer, iroh_blobs::ALPN).await?;
+        let asked = self
+            .within_idle(get_one_chunk(&connection, hash(root), offset))
+            .await;
+        match asked {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => {
+                self.abandon(&connection);
+                Err(classify(error))
+            }
+            Err(stalled) => {
+                self.abandon(&connection);
+                Err(stalled)
+            }
+        }
     }
 
     async fn fetch_range(

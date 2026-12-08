@@ -13,6 +13,7 @@ somebody online usually does. The artist's origin keeps the list of who.
 A node is a **tracker** for an artist if
 
 - it holds the artist's current signing key (it is the artist's origin); or
+- the artist's device has paired with it ([`origin.md`](origin.md)); or
 - the artist's current profile lists it in `origins`
   ([`identity.md`](identity.md), section 2): an entry whose text is a peer
   address naming the node's own key.
@@ -41,9 +42,10 @@ is recorded under the key of the connection the request came on.
 
 | Request | Encoding | Answer |
 |---|---|---|
-| Announce | `[0, address, [root, …]]` | uint: how many of the roots the tracker now lists the announcer for |
+| Announce | `[0, address, [root, …]]` | uint: how many of the roots the tracker lists the announcer for or has taken to check |
 | Withdraw | `[1, [root, …]]` | uint 0 |
 | Lookup | `[2, root, max]` | `[address, …]` |
+| Report | `[3, root, holder key]` | uint 0 |
 
 - `root`: bytes(32), a blob's BLAKE3 root. A list of roots has 1 to 1024
   entries in strictly ascending byte order.
@@ -55,11 +57,19 @@ is recorded under the key of the connection the request came on.
 reached at this address." The address MUST name the key of the connection;
 if it does not, the request is not answered and nothing is recorded. Roots
 the tracker keeps no list for are skipped without error; the count says
-how many were taken. Announcing again renews, and replaces the address.
+how many were taken. A tracker lists nobody on an announcement alone
+(section 3a). Announcing again renews, and replaces the address.
 
 **Withdraw.** Removes the announcer from the lists of these blobs. A node
 SHOULD withdraw when it deletes a blob it announced. (Not built yet; the
 announcement runs out by itself.)
+
+**Report.** "This holder, which a lookup named, gave me nothing of this
+blob." `holder key` is bytes(32). The tracker does not take the
+reporter's word: if it lists that holder for that blob it checks the
+holder again (section 3a) and drops it only if the check fails. A node
+SHOULD report a holder a tracker named that it tried and got no verified
+byte from.
 
 **Lookup.** The answer names holders whose announcements still count,
 never the asker itself. An empty array means the tracker keeps a list for
@@ -69,8 +79,8 @@ spreads.
 
 ## 3. What a tracker keeps, and for how long
 
-- An announcement counts for **24 hours** from when the tracker received
-  it, by the tracker's clock. That is the revocation grace period
+- An announcement counts for **24 hours** from when the tracker last
+  checked the announcer for that blob, by the tracker's clock. That is the revocation grace period
   ([`transfer.md`](transfer.md)): a holder that has been out of touch for
   longer has stopped serving anyway. A holder SHOULD renew on its
   revocation refresh schedule (every 6 hours).
@@ -81,8 +91,42 @@ spreads.
 - The list is kept in memory. After a restart it is empty and fills as
   holders renew.
 
-A tracker checks nothing else. It does not know whether an announcer has
-the bytes.
+## 3a. Nobody is listed unchecked
+
+A tracker MUST NOT name a holder for a blob that it has not itself seen
+serve a verified piece of that blob.
+
+**The check.** The tracker connects to the address announced and asks
+for one 1 KiB chunk of the blob, at an offset it picks uniformly at
+random and does not reveal beforehand, and verifies the chunk against the
+blob's BLAKE3 root as in [`transfer.md`](transfer.md). The music proves
+itself, so the check costs about a chunk and its proof. If the holder
+does not have that place (it holds a part; section 4, "After fetching"),
+the tracker asks for the blob's last chunk instead, which every holder
+of any part has. The holder passes if either chunk arrives and verifies.
+
+- A tracker can check only blobs it holds some of itself, since it needs
+  the blob's size. It lists nobody for a blob it has none of.
+- A holder that passed is listed for that blob for 24 hours. Within 12
+  hours of a check, an announcement is taken without another; after
+  that, an announcement leads to a new check. A holder renewing every 6
+  hours is checked on every second renewal.
+- A holder that fails is removed from that blob's list, and the tracker
+  takes no announcement from that key for 10 minutes.
+- Checks are made after the announcement is answered, several at a time.
+  The reference node keeps at most 8192 waiting, at most 1024 for one
+  key; an announcement that finds no room is dropped, and the device's
+  next renewal tries again.
+
+**Limits per key.** In any period of 6 hours a tracker takes at most
+8192 announced roots and 256 reports from one key; what is over is
+skipped without error.
+
+What the check does not show: that the holder has more than the two
+places asked, or that it will serve a listener. A node that keeps the
+last 16 KiB of every track and answers checks is listed, gives listeners
+nothing else, and passes again when reported. It costs each listener one
+failed request per such holder; see [`threats.md`](threats.md).
 
 ## 4. What an asker does with an answer
 
@@ -133,9 +177,6 @@ does not say which ranges a holder has.
   every 7 days (ADR 0021), so that no tracker follows it for longer by
   the key; its address and what it holds can still give it away
   ([`threats.md`](threats.md)).
-- Announcements cost nothing to make and keys are free. An attacker can
-  fill a blob's 64 places with keys of its own. Lookups for that blob then
-  name sources that give nothing, and listeners fall back on the origin:
-  the attack turns the mesh off for that blob and costs the origin
-  bandwidth. It cannot make anyone play wrong bytes. Not yet defended
-  against; a tracker could ask an announcer for a chunk before listing it.
+- A tracker connects to every device that announces to it, to check it
+  (section 3a). A device that announces is one that serves, so this
+  shows the tracker nothing an asker could not find out.

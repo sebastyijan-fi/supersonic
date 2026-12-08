@@ -1151,6 +1151,82 @@ impl<T: BlobTransport> Node<T> {
         self.state().origins_of(artist)
     }
 
+    /// As a tracker: checks the devices that have announced since the last
+    /// call, and the listed ones that were reported, and lists those that
+    /// pass. Returns how many checks were made. A node that tracks (an
+    /// origin, a mirror) calls this in a loop.
+    ///
+    /// A check asks the device for one 1 KiB chunk of the blob, at a place
+    /// picked at random, and verifies it against the blob's hash. A device
+    /// that does not have that place is asked for the end of the blob
+    /// instead, which every holder of any part has. Nothing is listed on
+    /// a device's word.
+    pub async fn check_announcers(&self) -> usize {
+        let lane = || async {
+            let mut made = 0;
+            loop {
+                let next = self.state().take_check(self.now());
+                let Some((check, paused)) = next else {
+                    return made;
+                };
+                let passed = !paused && self.holder_passes(&check).await;
+                self.state().finish_check(&check, passed, self.now());
+                made += 1;
+            }
+        };
+        // Several at once: a device that is not there costs a connection
+        // timeout, and should not hold up the others.
+        let made = tokio::join!(
+            lane(),
+            lane(),
+            lane(),
+            lane(),
+            lane(),
+            lane(),
+            lane(),
+            lane()
+        );
+        made.0 + made.1 + made.2 + made.3 + made.4 + made.5 + made.6 + made.7
+    }
+
+    /// How many announcements wait to be checked.
+    pub fn announcers_waiting(&self) -> usize {
+        self.state().checks_waiting()
+    }
+
+    async fn holder_passes(&self, check: &state::HolderCheck) -> bool {
+        let Ok(peer) = check.address.parse::<PeerAddr>() else {
+            return false;
+        };
+        // The check needs the blob's size, and this node has it only if it
+        // holds some of the blob: a tracker checks what it holds.
+        let size = match self.transport.local(check.root).await {
+            Ok(held) => held.size.filter(|size| *size > 0),
+            Err(_) => None,
+        };
+        let Some(size) = size else {
+            return false;
+        };
+        if peer.id() != check.holder {
+            return false;
+        }
+        let random = storage::random_seed();
+        let mut pick = [0u8; 8];
+        pick.copy_from_slice(&random[..8]);
+        let offset = u64::from_le_bytes(pick) % size;
+        match self.transport.probe(&peer, check.root, offset).await {
+            Ok(()) => true,
+            // Not having that place is no fault in a device that holds a
+            // part. The end of the blob is what every such device has.
+            Err(supersonic_net::FetchError::Unavailable(_)) => self
+                .transport
+                .probe(&peer, check.root, size - 1)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        }
+    }
+
     /// How many announcements of holders this node keeps, as an origin.
     /// Ones that no longer count are dropped first.
     pub fn holders_listed(&self) -> usize {

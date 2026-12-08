@@ -97,10 +97,15 @@ rotated weekly: ADR 0021)
   and the transport dials a key, so a different identifier per artist is
   a different network identity per artist. Instead a device has one key
   and replaces it weekly.
+- **A tracker lists nobody it has not checked** (added 2026-12-08, on
+  the architect's instruction): a random verified chunk from the
+  announcer before it is listed, limits per key, and a `Report` message
+  by which a listener says a named holder gave nothing.
+  `docs/spec/holders.md`, section 3a. This added a message to the wire
+  format.
 - Not built: withdrawing on deletion (announcements run out instead),
-  renewing on the refresh schedule without a play (`Node::announce`
-  exists; nothing calls it on a timer yet), and any check that an
-  announcer has the bytes.
+  and renewing on the refresh schedule without a play (`Node::announce`
+  exists; nothing calls it on a timer yet).
 
 ## What is not decided here
 

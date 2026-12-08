@@ -13,7 +13,7 @@ use supersonic_core::keys::SecretKey;
 use supersonic_core::playback::PREFETCH_BYTES;
 use supersonic_core::types::Blake3Hash;
 use supersonic_net::BlobTransport;
-use supersonic_node::{Lookup, NodeError, Part, SourceOutcome};
+use supersonic_node::{Lookup, Node, NodeError, Part, SourceOutcome};
 
 const SIZE: u64 = 300_777;
 const NOW: u64 = RELEASE_AT + 10;
@@ -55,6 +55,7 @@ async fn listeners_find_each_other_through_the_origin() {
     assert_eq!(report.lookup, Lookup::Answered(0));
     assert_eq!(report.announced, 1);
     assert_eq!(report.sources.len(), 1);
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 1);
 
     // The second listener is sent to the first. The origin supplies the
@@ -80,6 +81,7 @@ async fn listeners_find_each_other_through_the_origin() {
     let start = c.read_track(hash, 128_000, 0, 0..window).await.unwrap();
     assert_eq!(start, release.audio_128k[0][..window as usize]);
     assert_eq!(report.announced, 1);
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 2);
 
     // What is here already asks nobody and announces nothing new.
@@ -190,6 +192,8 @@ async fn a_mirror_in_the_profile_stands_in_for_the_origin() {
         .await
         .unwrap();
     assert_eq!(report.announced, 2);
+    a.check_announcers().await;
+    m.check_announcers().await;
     assert_eq!((a.holders_listed(), m.holders_listed()), (1, 1));
 
     // The origin goes away. C is given only the origin's address by
@@ -205,6 +209,7 @@ async fn a_mirror_in_the_profile_stands_in_for_the_origin() {
     assert_eq!(report.sources[0].outcome, SourceOutcome::Ok);
     // C announced to the mirror; the origin in the profile did not answer.
     assert_eq!(report.announced, 1);
+    m.check_announcers().await;
     assert_eq!(m.holders_listed(), 2);
     for node in [m, b, c] {
         node.shutdown().await;
@@ -240,6 +245,25 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
     assert!(ask("b", lookup.clone()).await.is_err());
     clock.set(NOW);
 
+    // Saying so is not holding. C announces a track it has none of: the
+    // origin takes the announcement, asks C for a piece of the track, and
+    // lists nothing.
+    let empty = ask("c", announce(c.addr().to_string(), vec![root])).await;
+    assert_eq!(count(empty), 1);
+    assert_eq!((a.holders_listed(), a.announcers_waiting()), (0, 1));
+    assert_eq!(a.check_announcers().await, 1);
+    assert_eq!((a.holders_listed(), a.announcers_waiting()), (0, 0));
+    assert_eq!(found(ask("b", lookup.clone()).await), Vec::<String>::new());
+    // Having failed, C is left alone for a while: announcing again at
+    // once is not even taken.
+    let again = ask("c", announce(c.addr().to_string(), vec![root])).await;
+    assert_eq!(count(again), 0);
+
+    // B does hold the release.
+    b.fetch(release.manifest.hash(), &[a.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+
     // A blob that is nothing to this origin is not listed, among others
     // that are.
     let mut roots = vec![
@@ -252,6 +276,7 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
         count(ask("b", announce(b.addr().to_string(), roots)).await),
         2
     );
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 2);
     let unknown = Request::Lookup {
         root: Blake3Hash::of(b"somebody else's"),
@@ -271,6 +296,7 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
     assert!(ask("c", announce("not an address".into(), vec![root]))
         .await
         .is_err());
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 2);
 
     // C is told about B. B, asking, is not told about itself.
@@ -290,8 +316,10 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
     // Withdrawing removes B for that blob only. C cannot withdraw B.
     let gone = Request::Withdraw { roots: vec![root] };
     assert_eq!(count(ask("c", gone.clone()).await), 0);
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 2);
     assert_eq!(count(ask("b", gone).await), 0);
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 1);
     assert_eq!(found(ask("c", lookup.clone()).await), Vec::<String>::new());
 
@@ -300,10 +328,12 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
         count(ask("b", announce(b.addr().to_string(), vec![root])).await),
         1
     );
+    a.check_announcers().await;
     clock.set(NOW + DEFAULT_REVOCATION_GRACE_SECS - 10);
     assert_eq!(found(ask("c", lookup.clone()).await).len(), 1);
     clock.set(NOW + DEFAULT_REVOCATION_GRACE_SECS + 10);
     assert_eq!(found(ask("c", lookup.clone()).await), Vec::<String>::new());
+    a.check_announcers().await;
     assert_eq!(a.holders_listed(), 0);
 
     // A revoked release has no holders to name.
@@ -321,4 +351,85 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
     for node in [a, b, c] {
         node.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_that_gives_nothing_is_reported_checked_and_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(NOW);
+    let release = long_release(&tmp.path().join("src"));
+    let a = origin(&tmp.path().join("a"), &clock, &release).await;
+    let b = open(&tmp.path().join("b"), &clock).await;
+    let c = open(&tmp.path().join("c"), &clock).await;
+    let d = open(&tmp.path().join("d"), &clock).await;
+    let hash = release.manifest.hash();
+    let origins = [a.addr()];
+
+    let report = b
+        .play(hash, &origins, 128_000, 0, playing(0, 0), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!((report.announced, report.reported), (1, 0));
+    a.check_announcers().await;
+    assert_eq!(a.holders_listed(), 1);
+
+    // B goes away without a word. The origin still names it.
+    let gone = b.addr().id();
+    b.shutdown().await;
+    let report = c
+        .play(hash, &origins, 128_000, 0, playing(0, 0), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.lookup, Lookup::Answered(1));
+    assert_eq!(report.sources[0].peer.id(), gone);
+    assert!(matches!(
+        report.sources[0].outcome,
+        SourceOutcome::Failed(_)
+    ));
+    // C got the track from the origin all the same, and said who failed.
+    assert_eq!(report.reported, 1);
+
+    // The origin does not take C's word: it asks B, gets nothing, and
+    // drops it. C, which does hold the track, is listed.
+    assert_eq!(a.holders_listed(), 1);
+    assert_eq!(a.check_announcers().await, 2);
+    assert_eq!(a.holders_listed(), 1);
+    let report = d
+        .play(hash, &origins, 128_000, 0, playing(0, 0), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.lookup, Lookup::Answered(1));
+    assert_eq!(report.sources[0].peer.id(), c.addr().id());
+    assert_eq!(
+        (report.sources[0].outcome.clone(), report.reported),
+        (SourceOutcome::Ok, 0)
+    );
+
+    // A report about a holder that does serve drops nobody.
+    let root = release.audio_128k_root(0);
+    let slander = Request::Report {
+        root,
+        holder: c.addr().id(),
+    };
+    d.transport()
+        .holders(&a.addr(), slander.encode().unwrap())
+        .await
+        .unwrap();
+    a.check_announcers().await;
+    let lookup = Request::Lookup { root, max: 8 };
+    let answer = ask_holders(&d, &a, lookup).await;
+    assert!(answer.contains(&c.addr().to_string()), "{answer:?}");
+
+    for node in [a, c, d] {
+        node.shutdown().await;
+    }
+}
+
+async fn ask_holders(from: &Node, to: &Node, request: Request) -> Vec<String> {
+    let answer = from
+        .transport()
+        .holders(&to.addr(), request.encode().unwrap())
+        .await
+        .unwrap();
+    holders::decode_holders(&answer).unwrap()
 }

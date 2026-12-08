@@ -632,9 +632,20 @@ async fn main() -> Result<()> {
                             report.refreshed, report.revoked, report.unanswered
                         );
                     }
-                    tokio::select! {
-                        result = &mut stop => break result?,
-                        () = tokio::time::sleep(jittered(*refresh_every)) => {}
+                    // Until the next refresh: check whoever announces that
+                    // it holds a track of an artist this node answers for.
+                    let wait = tokio::time::sleep(jittered(*refresh_every));
+                    tokio::pin!(wait);
+                    let stopped = loop {
+                        node.check_announcers().await;
+                        tokio::select! {
+                            result = &mut stop => break Some(result),
+                            () = &mut wait => break None,
+                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
+                    };
+                    if let Some(result) = stopped {
+                        break result?;
                     }
                 }
             }
@@ -656,6 +667,7 @@ async fn main() -> Result<()> {
                 tokio::pin!(stop);
                 let mut known = paired.len();
                 loop {
+                    node.check_announcers().await;
                     if node.process_origin_work().await? > 0 {
                         let paired = node.paired_artists();
                         if paired.len() != known {

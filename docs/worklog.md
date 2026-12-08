@@ -398,3 +398,14 @@ session").
   "serving"; who, to whom and what are spelled out. Mirrors are servers
   paired the same way; tested with two. A paired node keeps its network
   key (no rotation).
+- **An origin lists no holder it has not checked.** `BlobTransport::probe`
+  asks for one chunk and verifies it, keeping nothing. Announcements go
+  to a queue; `Node::check_announcers` probes a random place (falling
+  back to the last chunk, which every partial holder has) and lists who
+  passes. New message `Report`: a listener says which named holder gave
+  nothing; the origin checks again and drops on failure. Per-key limits
+  (`holders::Budget`). Flagged: a wire-format addition; and what the
+  check does not stop is written in `threats.md` (a node that keeps the
+  last 16 KiB of each track passes).
+- **Fuzz targets** for the holders and pairing codecs added to the
+  nightly workflow.

@@ -91,6 +91,25 @@ pub(crate) struct Rechecked {
     pub(crate) orphans: Vec<Blake3Hash>,
 }
 
+/// A device that says it holds some of a blob, to be checked before it is
+/// listed (or, if it is listed and was reported, before it stays).
+#[derive(Clone, Debug)]
+pub(crate) struct HolderCheck {
+    pub(crate) holder: PublicKey,
+    pub(crate) address: String,
+    pub(crate) root: Blake3Hash,
+}
+
+/// Most checks waiting in all. An announcement that finds the queue full
+/// is dropped; the device announces again on its next refresh.
+const MAX_CHECKS: usize = 8192;
+/// Most checks waiting for one device: one request's worth.
+const MAX_CHECKS_PER_DEVICE: usize = holders::MAX_ROOTS_PER_REQUEST;
+/// How long a device that failed a check is left alone.
+const FAILED_CHECK_PAUSE_SECS: u64 = 10 * 60;
+/// Most devices remembered as having failed.
+const MAX_FAILED_CHECKS: usize = 1 << 16;
+
 /// Something a paired device told this origin to do, waiting to be done.
 pub(crate) enum OriginWork {
     /// Take in what is known of an artist.
@@ -134,6 +153,15 @@ pub(crate) struct State {
     /// blobs this node answers for (see [`State::tracked_roots`]). In
     /// memory only.
     holders: HolderTable,
+    /// What each device has asked of this node as a tracker.
+    budget: holders::Budget,
+    /// Announcements not yet listed: the announcer is checked first.
+    checks: VecDeque<HolderCheck>,
+    /// How many checks each device has waiting.
+    checks_of: HashMap<PublicKey, usize>,
+    /// Devices that failed a check, and when: they are not checked again
+    /// for a while.
+    failed_checks: HashMap<PublicKey, Timestamp>,
     /// How many lookups have been answered: which holders an answer
     /// names rotates with it.
     lookups: u64,
@@ -164,6 +192,10 @@ impl State {
             anomalies: Vec::new(),
             me: None,
             holders: HolderTable::default(),
+            budget: holders::Budget::default(),
+            checks: VecDeque::new(),
+            checks_of: HashMap::new(),
+            failed_checks: HashMap::new(),
             lookups: 0,
             remembered: HashMap::new(),
             offer: None,
@@ -482,15 +514,33 @@ impl State {
                 if named.id() != *asker {
                     return None;
                 }
+                // Nothing is listed on the announcer's word. A holder
+                // checked not long ago stays as it is; anything else
+                // waits for `Node::check_announcers`.
                 let tracked = self.tracked_roots(now);
-                let mut listed = 0;
+                let paused = self.check_paused(asker, now);
+                let mut taken = 0;
                 for root in roots {
-                    if tracked.contains(&root) && self.holders.announce(*asker, &address, root, now)
-                    {
-                        listed += 1;
+                    if !tracked.contains(&root) || !self.budget.take_announcement(*asker, now) {
+                        continue;
+                    }
+                    let listed = self.holders.checked_recently(*asker, root, now);
+                    if listed || (!paused && self.queue_check(*asker, &address, root)) {
+                        taken += 1;
                     }
                 }
-                Some(holders::encode_count(listed))
+                Some(holders::encode_count(taken))
+            }
+            Request::Report { root, holder } => {
+                // The reporter's word drops nobody: the holder is checked
+                // again, and dropped if it fails.
+                if self.tracked_roots(now).contains(&root) && self.budget.take_report(*asker, now) {
+                    if let Some(address) = self.holders.address_of(holder, root) {
+                        let address = address.to_owned();
+                        self.queue_check(holder, &address, root);
+                    }
+                }
+                Some(holders::encode_count(0))
             }
             Request::Withdraw { roots } => {
                 for root in roots {
@@ -509,6 +559,78 @@ impl State {
                 Some(holders::encode_holders(&found))
             }
         }
+    }
+
+    fn check_paused(&self, device: &PublicKey, now: Timestamp) -> bool {
+        self.failed_checks
+            .get(device)
+            .is_some_and(|at| *at <= now && now.0 - at.0 < FAILED_CHECK_PAUSE_SECS)
+    }
+
+    fn queue_check(&mut self, holder: PublicKey, address: &str, root: Blake3Hash) -> bool {
+        let waiting = self.checks_of.get(&holder).copied().unwrap_or(0);
+        if self.checks.len() >= MAX_CHECKS || waiting >= MAX_CHECKS_PER_DEVICE {
+            return false;
+        }
+        if waiting > 0
+            && self
+                .checks
+                .iter()
+                .any(|check| check.holder == holder && check.root == root)
+        {
+            return true;
+        }
+        self.checks.push_back(HolderCheck {
+            holder,
+            address: address.to_owned(),
+            root,
+        });
+        *self.checks_of.entry(holder).or_default() += 1;
+        true
+    }
+
+    /// The next announcement to check, if any. `None` for `paused` means
+    /// the device failed a check a moment ago: the caller records this
+    /// one as failed without asking again.
+    pub(crate) fn take_check(&mut self, now: Timestamp) -> Option<(HolderCheck, bool)> {
+        let check = self.checks.pop_front()?;
+        if let Some(count) = self.checks_of.get_mut(&check.holder) {
+            *count -= 1;
+            if *count == 0 {
+                self.checks_of.remove(&check.holder);
+            }
+        }
+        let paused = self.check_paused(&check.holder, now);
+        Some((check, paused))
+    }
+
+    /// How many announcements wait to be checked.
+    pub(crate) fn checks_waiting(&self) -> usize {
+        self.checks.len()
+    }
+
+    /// Records how a check came out: a holder that passed is listed (or
+    /// stays listed, for a day from now); one that failed is dropped for
+    /// that blob and left alone for a while.
+    pub(crate) fn finish_check(&mut self, check: &HolderCheck, passed: bool, now: Timestamp) {
+        if passed {
+            // A blob this node stopped answering for meanwhile is not
+            // listed.
+            if self.tracked_roots(now).contains(&check.root) {
+                self.holders
+                    .announce(check.holder, &check.address, check.root, now);
+            }
+            return;
+        }
+        self.holders.withdraw(check.holder, check.root);
+        if self.failed_checks.len() >= MAX_FAILED_CHECKS {
+            self.failed_checks
+                .retain(|_, at| *at <= now && now.0 - at.0 < FAILED_CHECK_PAUSE_SECS);
+            if self.failed_checks.len() >= MAX_FAILED_CHECKS {
+                self.failed_checks.clear();
+            }
+        }
+        self.failed_checks.insert(check.holder, now);
     }
 
     /// How many announcements this node keeps.

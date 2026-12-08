@@ -59,3 +59,17 @@ path = "fuzz_targets/chain_message.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "holders_messages"
+path = "fuzz_targets/holders_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing_messages"
+path = "fuzz_targets/pairing_messages.rs"
+test = false
+doc = false
+bench = false

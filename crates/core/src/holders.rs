@@ -39,6 +39,18 @@ pub const MAX_ANSWER_BYTES: usize = 17 * 1024;
 pub const MAX_HOLDERS_PER_BLOB: usize = 64;
 /// Most blobs one holder may be listed for.
 pub const MAX_BLOBS_PER_HOLDER: usize = 4096;
+/// How long after a holder was checked for a blob it is listed again
+/// without a new check. Half the lifetime of an announcement: a holder
+/// that renews every 6 hours is checked on every second renewal.
+pub const RECHECK_AFTER_SECS: u64 = 12 * 60 * 60;
+/// The length of the period over which a device's requests are counted.
+pub const BUDGET_PERIOD_SECS: u64 = 6 * 60 * 60;
+/// Most blobs one device may announce in a period: twice what it may be
+/// listed for, so that a device at the limit can renew.
+pub const MAX_ANNOUNCED_PER_PERIOD: u32 = 2 * MAX_BLOBS_PER_HOLDER as u32;
+/// Most reports of a holder that did not serve one device may make in a
+/// period.
+pub const MAX_REPORTS_PER_PERIOD: u32 = 256;
 /// Default limit on entries in a whole table.
 pub const DEFAULT_MAX_ENTRIES: usize = 1 << 18;
 
@@ -65,6 +77,15 @@ pub enum Request {
         root: Blake3Hash,
         /// How many holders the asker wants at most.
         max: u8,
+    },
+    /// "This holder, which you named, did not give me any of this blob."
+    /// The origin does not take the reporter's word: it checks the
+    /// holder again and drops it if the check fails.
+    Report {
+        /// The blob.
+        root: Blake3Hash,
+        /// The holder's key.
+        holder: PublicKey,
     },
 }
 
@@ -142,6 +163,11 @@ impl Request {
                 Value::Bytes(root.as_bytes().to_vec()),
                 Value::Uint(u64::from(*max)),
             ]),
+            Request::Report { root, holder } => Value::Array(vec![
+                Value::Uint(3),
+                Value::Bytes(root.as_bytes().to_vec()),
+                Value::Bytes(holder.as_bytes().to_vec()),
+            ]),
         };
         let bytes = value.encode();
         (Request::decode(&bytes).as_ref() == Ok(self)).then_some(bytes)
@@ -181,13 +207,20 @@ impl Request {
                     max,
                 })
             }
+            [Value::Uint(3), root, Value::Bytes(holder)] => Ok(Request::Report {
+                root: root_of(root)?,
+                holder: <[u8; 32]>::try_from(holder.as_slice())
+                    .map(PublicKey::from_bytes)
+                    .map_err(|_| HoldersError::Malformed)?,
+            }),
             _ => Err(HoldersError::Malformed),
         }
     }
 }
 
-/// The answer to an announcement or a withdrawal: how many of the blobs
-/// named the origin now lists the device for (after a withdrawal: 0).
+/// The answer to an announcement, a withdrawal or a report. After an
+/// announcement: how many of the blobs named the origin lists the device
+/// for or has taken to check. Otherwise 0.
 pub fn encode_count(count: usize) -> Vec<u8> {
     Value::Uint(count as u64).encode()
 }
@@ -374,6 +407,27 @@ impl HolderTable {
         true
     }
 
+    /// Where `holder` said it can be reached, if it is listed for `root`.
+    pub fn address_of(&self, holder: PublicKey, root: Blake3Hash) -> Option<&str> {
+        self.by_blob
+            .get(&root)?
+            .iter()
+            .find(|entry| entry.holder == holder)
+            .map(|entry| entry.address.as_str())
+    }
+
+    /// Whether `holder` is listed for `root` on a check that is recent
+    /// enough ([`RECHECK_AFTER_SECS`]) for an announcement to be taken
+    /// without another. [`HolderTable::announce`] is what records a
+    /// check: the owner calls it when the holder has passed one.
+    pub fn checked_recently(&self, holder: PublicKey, root: Blake3Hash, now: Timestamp) -> bool {
+        self.by_blob.get(&root).is_some_and(|list| {
+            list.iter().any(|entry| {
+                entry.holder == holder && now.0 < entry.at.0.saturating_add(RECHECK_AFTER_SECS)
+            })
+        })
+    }
+
     /// Removes `holder` from the list for `root`.
     pub fn withdraw(&mut self, holder: PublicKey, root: Blake3Hash) {
         self.remove_where(&root, |entry| entry.holder == holder);
@@ -416,6 +470,86 @@ impl HolderTable {
         (0..fit.len().min(max).min(MAX_HOLDERS_IN_ANSWER))
             .map(|n| fit[(start + n) % fit.len()].address.clone())
             .collect()
+    }
+}
+
+/// Counts what each device asks of an origin, so that no one key can
+/// make it do unbounded work. Per device and per period
+/// ([`BUDGET_PERIOD_SECS`]): [`MAX_ANNOUNCED_PER_PERIOD`] blobs announced
+/// and [`MAX_REPORTS_PER_PERIOD`] reports. Keys are free, so this bounds
+/// a device, not an attacker; what bounds an attacker is that every
+/// announcement is checked before it is listed, and the size of the
+/// queue of checks.
+#[derive(Clone, Debug, Default)]
+pub struct Budget {
+    used: BTreeMap<PublicKey, Used>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Used {
+    since: Timestamp,
+    announced: u32,
+    reports: u32,
+}
+
+/// Most devices a [`Budget`] counts at once. When it is full, counts
+/// whose period has run out are dropped; if none has, the device is
+/// refused.
+pub const MAX_BUDGET_DEVICES: usize = 1 << 16;
+
+impl Budget {
+    fn entry(&mut self, device: PublicKey, now: Timestamp) -> Option<&mut Used> {
+        let fresh = Used {
+            since: now,
+            announced: 0,
+            reports: 0,
+        };
+        let current = |used: &Used| used.since <= now && now.0 - used.since.0 < BUDGET_PERIOD_SECS;
+        if !self.used.contains_key(&device) && self.used.len() >= MAX_BUDGET_DEVICES {
+            self.used.retain(|_, used| current(used));
+            if self.used.len() >= MAX_BUDGET_DEVICES {
+                return None;
+            }
+        }
+        let used = self.used.entry(device).or_insert(fresh);
+        if !current(used) {
+            *used = fresh;
+        }
+        Some(used)
+    }
+
+    /// Whether `device` may announce one more blob now; if so, it is
+    /// counted.
+    pub fn take_announcement(&mut self, device: PublicKey, now: Timestamp) -> bool {
+        match self.entry(device, now) {
+            Some(used) if used.announced < MAX_ANNOUNCED_PER_PERIOD => {
+                used.announced += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `device` may make one more report now; if so, it is
+    /// counted.
+    pub fn take_report(&mut self, device: PublicKey, now: Timestamp) -> bool {
+        match self.entry(device, now) {
+            Some(used) if used.reports < MAX_REPORTS_PER_PERIOD => {
+                used.reports += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How many devices are being counted.
+    pub fn len(&self) -> usize {
+        self.used.len()
+    }
+
+    /// Whether no device is being counted.
+    pub fn is_empty(&self) -> bool {
+        self.used.is_empty()
     }
 }
 
@@ -652,7 +786,89 @@ mod tests {
         assert_eq!(table.len(), 2);
     }
 
+    #[test]
+    fn a_report_has_one_encoding() {
+        let report = Request::Report {
+            root: root(1),
+            holder: key(2),
+        };
+        let bytes = report.encode().unwrap();
+        assert_eq!(Request::decode(&bytes), Ok(report));
+        // A key of the wrong length is not a key.
+        let short = Value::Array(vec![
+            Value::Uint(3),
+            Value::Bytes(root(1).as_bytes().to_vec()),
+            Value::Bytes(vec![0; 31]),
+        ])
+        .encode();
+        assert_eq!(Request::decode(&short), Err(HoldersError::Malformed));
+    }
+
+    #[test]
+    fn a_check_counts_for_half_a_day() {
+        let mut table = HolderTable::default();
+        assert!(!table.checked_recently(key(1), root(1), T0));
+        assert_eq!(table.address_of(key(1), root(1)), None);
+        assert!(table.announce(key(1), "h1", root(1), T0));
+        assert_eq!(table.address_of(key(1), root(1)), Some("h1"));
+        assert!(table.checked_recently(key(1), root(1), later(RECHECK_AFTER_SECS - 1)));
+        assert!(!table.checked_recently(key(1), root(1), later(RECHECK_AFTER_SECS)));
+        // For that holder and that blob only.
+        assert!(!table.checked_recently(key(2), root(1), T0));
+        assert!(!table.checked_recently(key(1), root(2), T0));
+    }
+
+    #[test]
+    fn a_device_has_a_budget_per_period() {
+        let mut budget = Budget::default();
+        for _ in 0..MAX_ANNOUNCED_PER_PERIOD {
+            assert!(budget.take_announcement(key(1), T0));
+        }
+        assert!(!budget.take_announcement(key(1), T0));
+        assert!(!budget.take_announcement(key(1), later(BUDGET_PERIOD_SECS - 1)));
+        // Another device has its own; reports are counted apart.
+        assert!(budget.take_announcement(key(2), T0));
+        for _ in 0..MAX_REPORTS_PER_PERIOD {
+            assert!(budget.take_report(key(1), T0));
+        }
+        assert!(!budget.take_report(key(1), T0));
+        // A new period, a new budget.
+        assert!(budget.take_announcement(key(1), later(BUDGET_PERIOD_SECS)));
+        assert!(budget.take_report(key(1), later(BUDGET_PERIOD_SECS)));
+        assert_eq!(budget.len(), 2);
+    }
+
     proptest! {
+        /// A budget never lets a device past its limits within a period,
+        /// whatever the order of requests and however the clock moves.
+        #[test]
+        fn a_budget_holds(steps in proptest::collection::vec((0u16..3, any::<bool>(), 0u64..9_000), 0..400)) {
+            let mut budget = Budget::default();
+            let mut now = T0;
+            // Per device: the periods' starts and what was granted in each.
+            let mut granted: BTreeMap<(u16, bool), Vec<Timestamp>> = BTreeMap::new();
+            for (device, report, wait) in steps {
+                now = Timestamp(now.0 + wait);
+                let ok = if report {
+                    budget.take_report(key(device), now)
+                } else {
+                    budget.take_announcement(key(device), now)
+                };
+                if ok {
+                    granted.entry((device, report)).or_default().push(now);
+                }
+            }
+            for ((_, report), times) in granted {
+                let limit = if report { MAX_REPORTS_PER_PERIOD } else { MAX_ANNOUNCED_PER_PERIOD } as usize;
+                // No more than two periods' worth in any stretch shorter
+                // than a period (periods start at a device's first request).
+                for (i, start) in times.iter().enumerate() {
+                    let within = times[i..].iter().filter(|t| t.0 - start.0 < BUDGET_PERIOD_SECS).count();
+                    prop_assert!(within <= 2 * limit);
+                }
+            }
+        }
+
         /// No input makes the decoders panic, and whatever decodes
         /// encodes back to the same bytes.
         #[test]

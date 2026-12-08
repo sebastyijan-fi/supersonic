@@ -101,6 +101,7 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
         .unwrap();
     assert_eq!(report.lookup, Lookup::Answered(0));
     assert_eq!(report.announced, 1);
+    server.check_announcers().await;
     assert_eq!(server.holders_listed(), 1);
     let whole = listener
         .read_track(hash, 128_000, 0, 0..size)

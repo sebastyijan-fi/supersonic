@@ -549,3 +549,53 @@ async fn the_holders_protocol_carries_requests_and_names_who_asks() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_tells_who_holds_a_part_of_a_blob_and_keeps_nothing() {
+    let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let whole = node(&dirs[0], 40, allow_all()).await;
+    let partial = node(&dirs[1], 41, allow_all()).await;
+    let prober = node(&dirs[2], 42, allow_all()).await;
+    let empty = node(&dirs[3], 43, allow_all()).await;
+    let data = blob(1_000_000);
+    let root = whole.add_bytes(data.clone()).await.unwrap();
+    partial
+        .fetch_range(&whole.addr(), root, ANY, 0..100_000, &mut |_| {})
+        .await
+        .unwrap();
+
+    // A node that holds all of it passes anywhere.
+    for offset in [0, 1023, 500_000, 999_999] {
+        prober.probe(&whole.addr(), root, offset).await.unwrap();
+    }
+    // A node that holds the start passes there and at the end (it holds
+    // the last chunk, as every partial holder does), and nowhere else.
+    prober.probe(&partial.addr(), root, 0).await.unwrap();
+    prober.probe(&partial.addr(), root, 99_999).await.unwrap();
+    prober.probe(&partial.addr(), root, 999_999).await.unwrap();
+    let missing = prober.probe(&partial.addr(), root, 500_000).await;
+    assert!(missing.is_err(), "{missing:?}");
+    // A node that holds none of it passes nowhere.
+    let nothing = prober.probe(&empty.addr(), root, 0).await;
+    assert!(nothing.is_err(), "{nothing:?}");
+    // The prober kept nothing.
+    let held = prober.local(root).await.unwrap();
+    assert!(held.verified.is_empty() && held.size.is_none(), "{held:?}");
+
+    // A peer that sends a wrong chunk does not pass.
+    let flip = Misbehaviour::FlipBit {
+        root,
+        offset: 40_000,
+    };
+    let bad = RawPeer::start(vec![data], flip).await;
+    let tampered = prober.probe(&bad.addr(), root, 40_000).await;
+    assert!(
+        matches!(tampered, Err(FetchError::Tampered(_))),
+        "{tampered:?}"
+    );
+
+    bad.shutdown().await;
+    for node in [whole, partial, prober, empty] {
+        node.shutdown().await;
+    }
+}

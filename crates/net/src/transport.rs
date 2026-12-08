@@ -375,6 +375,18 @@ pub trait BlobTransport: Send + Sync {
         request: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>, FetchError>> + Send;
 
+    /// Asks `peer` for the 1 KiB chunk of `root` that holds byte `offset`,
+    /// verifies it against the root, and keeps nothing: a check that the
+    /// peer holds that part of the blob, for a caller that knows the
+    /// blob's size and picks an offset inside it. Succeeds only if the
+    /// peer sent the genuine chunk.
+    fn probe(
+        &self,
+        peer: &PeerAddr,
+        root: Blake3Hash,
+        offset: u64,
+    ) -> impl Future<Output = Result<(), FetchError>> + Send;
+
     /// Like [`BlobTransport::fetch`], for the bytes in `range` only (as far
     /// as the blob goes): what a player asks for as it plays. The transport
     /// may fetch a little more than asked, up to the boundaries of its

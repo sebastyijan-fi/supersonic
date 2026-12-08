@@ -89,11 +89,30 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   are the answer to the second; nothing answers the first but the
   artist's choice of server.
 - **Filling a tracker's list.** Announcements to an artist's origin
-  ([`holders.md`](holders.md)) are free and unchecked. An attacker can
-  take all the places for a blob with keys that serve nothing; listeners
-  then fall back on the origin. Nothing wrong is played, but the mesh is
-  off for that blob. Bounded per blob, per holder and in all; not
-  otherwise defended.
+  ([`holders.md`](holders.md)) are free, and keys are free. The aim of
+  the attack is to take the 64 places for a blob with keys that serve
+  nothing, so that listeners fall back on the origin: nothing wrong is
+  played, but the mesh is off for that blob.
+  - *Defence:* a tracker lists nobody it has not checked. It asks the
+    announcer for a chunk at a random place and verifies it against the
+    blob's root; a holder a listener reports is checked again and
+    dropped if it fails. Announcements and reports are limited per key,
+    and the queue of checks is bounded.
+  - *What is left.* (1) An attacker who really holds a little of each
+    track (the last 16 KiB is enough to pass) and answers checks is
+    listed. It has to run reachable nodes and fetch that much per track;
+    each costs a listener one failed request before the next source.
+    A tracker that preferred holders which passed at the random place
+    would close most of this; not built. (2) Flooding the queue of
+    checks with announcements from many keys delays or drops honest
+    announcements. The list then stays short, which is the old fallback
+    on the origin and no worse. Each fake key costs the tracker one
+    connection attempt. (3) A report costs the tracker one check; 256 a
+    period per key, and keys are free. (4) A tracker's checks make it
+    connect to addresses of an announcer's choosing: an announcer can
+    make an origin send a connection attempt to any address and port
+    (one QUIC handshake, to an address that must answer with the
+    announcer's key for anything further to happen).
 - **One key per device, replaced weekly** (ADR 0021). A device announces
   to every artist's origin under the same key. What remains linkable:
   - Origins that compare lists can tell that one device holds music by

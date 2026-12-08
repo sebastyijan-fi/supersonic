@@ -25,6 +25,8 @@ jobs:
           - signed_genesis_decode
           - signed_profile_decode
           - chain_message
+          - holders_messages
+          - pairing_messages
     steps:
       - uses: actions/checkout@v4
       - name: install nightly and cargo-fuzz

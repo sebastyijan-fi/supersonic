@@ -115,8 +115,11 @@ pub struct PlayReport {
     /// What asking for holders came to.
     pub lookup: Lookup,
     /// How many origins took this node's announcement that it holds the
-    /// track.
+    /// track. An origin lists the node once it has checked it.
     pub announced: usize,
+    /// How many holders a lookup named that then gave nothing, and were
+    /// reported to the origins for it.
+    pub reported: usize,
 }
 
 /// What asking an artist's origins for holders of a track came to.
@@ -735,6 +738,25 @@ impl<T: BlobTransport> Node<T> {
         None
     }
 
+    /// Tells `trackers` that a holder they may have named gave this node
+    /// nothing of `root`. Best effort: a tracker that is away is skipped.
+    async fn report_holder(&self, root: Blake3Hash, holder: &PeerAddr, trackers: &[PeerAddr]) {
+        let me = self.transport.addr().id();
+        let request = Request::Report {
+            root,
+            holder: holder.id(),
+        }
+        .encode();
+        let Some(request) = request else {
+            return;
+        };
+        for tracker in trackers {
+            if tracker.id() != me && tracker.id() != holder.id() {
+                self.transport.holders(tracker, request.clone()).await.ok();
+            }
+        }
+    }
+
     /// Tells `trackers` which tracks of a copy this node holds some of.
     /// Returns how many of them list this node for at least one blob
     /// afterwards. A tracker that is away or does not answer for the
@@ -850,6 +872,7 @@ impl<T: BlobTransport> Node<T> {
         // the artist's profile lists. Nobody is asked if what is wanted is
         // here already.
         let mut lookup = Lookup::NotAsked;
+        let mut named: Vec<PeerAddr> = Vec::new();
         let mut trackers: Vec<PeerAddr> = Vec::new();
         if find_holders {
             trackers = sources.to_vec();
@@ -880,6 +903,7 @@ impl<T: BlobTransport> Node<T> {
                 Some(found) => {
                     lookup = Lookup::Answered(found.len());
                     self.state().remember_holders(root, &found);
+                    named.clone_from(&found);
                     found
                 }
                 None => {
@@ -932,6 +956,24 @@ impl<T: BlobTransport> Node<T> {
         // failed part-way: it is what may be played and served.
         self.sync_copy(&mut copy).await?;
         self.state().put_copy(copy);
+        // Holders an origin named that were tried and gave nothing: the
+        // origin is told, so that it can check them again. Told whether
+        // or not the fetch succeeded in the end.
+        let mut reported = 0;
+        for holder in &named {
+            let failed = session.sources.iter().any(|source| {
+                source.peer.id() == holder.id()
+                    && source.bytes == 0
+                    && matches!(
+                        source.outcome,
+                        SourceOutcome::Failed(_) | SourceOutcome::Rejected(_)
+                    )
+            });
+            if failed {
+                self.report_holder(root, holder, &trackers).await;
+                reported += 1;
+            }
+        }
         fetched?;
         let state = self
             .copy_state(manifest_hash, bitrate)
@@ -945,6 +987,7 @@ impl<T: BlobTransport> Node<T> {
         Ok(PlayReport {
             lookup,
             announced,
+            reported,
             wanted,
             time_to_first_audio: session.first_audio,
             elapsed: session.started.elapsed(),

@@ -916,3 +916,32 @@ command line (the desktop app still runs on the mock).
   flow in the app; noted for it.
 - The VPS is now paired with that throwaway identity and holds the
   trial releases. To be wiped before a real identity is made.
+
+## 2026-12-08, eighth session: the second flaky cause, a real one
+
+- CI failed again on a change of documents only, in a third test, with
+  the error seen once before: `encode error ... NotFound`.
+- **Cause found, in our code, and it loses data.** Deleting a blob
+  removes our tag and leaves the bytes to the store's collector. Until
+  the collector ran, the node still saw the blob as held. A fetch of
+  the same blob in that window found it "complete", asked nobody,
+  **and did not tag it again**; the collector then removed it. The
+  release was left pointing at nothing: reads and serving failed with
+  `NotFound`. In the tests the window is 100 ms; in a real node it is
+  up to 5 minutes after a release is dropped (a revoked release
+  published again, a fetch that failed and was retried, a release
+  evicted and wanted again).
+- **Fix:** a blob without our tag is not held, for every read of the
+  store. A fetch then tags and fetches as for any blob it lacks (the
+  bytes still on disk are used, not downloaded again).
+- **Test:** drop a blob, fetch it again within one collector interval,
+  read it after the next run; 150 rounds. Before the fix it failed in
+  round 0.
+- This explains the failure of the second session and today's. It may
+  explain the "no source" failure of the fifth session; I cannot show
+  that it does.
+- I was wrong in the fifth session to conclude that the collector was
+  not involved. The collector does what it says; our early return
+  before tagging was the fault, and I had read only the collector.
+- ADR 0025 removes the collector and the tags altogether. Until then
+  this fix stands.

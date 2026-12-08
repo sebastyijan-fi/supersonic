@@ -597,6 +597,27 @@ impl IrohBlobs {
         }
     }
 
+    /// Whether this node keeps the blob: whether it carries our tag.
+    ///
+    /// A blob that was deleted stays in the store until the collector
+    /// reclaims it. For this node it is gone from the moment its tag is:
+    /// taking it for held, and so not fetching and tagging it again, left
+    /// a release with blobs that vanished at the collector's next run
+    /// (found 2026-12-08).
+    async fn kept(&self, root: Blake3Hash) -> Result<bool, TransportError> {
+        let found = self.store.tags().get(tag(root)).await.map_err(err)?;
+        Ok(found.is_some())
+    }
+
+    /// An error unless this node keeps the blob.
+    async fn held(&self, root: Blake3Hash) -> Result<(), TransportError> {
+        if self.kept(root).await? {
+            Ok(())
+        } else {
+            Err(TransportError("the blob is not held".to_owned()))
+        }
+    }
+
     /// Fetches what is missing of a blob, or of one range of it, from a
     /// peer. See [`BlobTransport::fetch`] and [`BlobTransport::fetch_range`].
     async fn fetch_part(
@@ -842,6 +863,13 @@ impl BlobTransport for IrohBlobs {
     }
 
     async fn local(&self, root: Blake3Hash) -> Result<LocalBlob, TransportError> {
+        if !self.kept(root).await? {
+            return Ok(LocalBlob {
+                size: None,
+                verified: Vec::new(),
+                complete: false,
+            });
+        }
         let bitfield = self.store.blobs().observe(hash(root)).await.map_err(err)?;
         let size = bitfield.validated_size();
         // The boundaries alternate between the start and the end of a
@@ -865,6 +893,7 @@ impl BlobTransport for IrohBlobs {
     }
 
     async fn read(&self, root: Blake3Hash) -> Result<Vec<u8>, TransportError> {
+        self.held(root).await?;
         let bytes = self
             .store
             .blobs()
@@ -876,6 +905,7 @@ impl BlobTransport for IrohBlobs {
 
     async fn export(&self, root: Blake3Hash, target: &Path) -> Result<u64, TransportError> {
         let target = std::path::absolute(target).map_err(err)?;
+        self.held(root).await?;
         self.store
             .blobs()
             .export(hash(root), target)
@@ -1045,6 +1075,7 @@ impl BlobTransport for IrohBlobs {
         range: std::ops::Range<u64>,
     ) -> Result<Vec<u8>, TransportError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        self.held(root).await?;
         let length = usize::try_from(range.end.saturating_sub(range.start)).map_err(err)?;
         let mut reader = self.store.blobs().reader(hash(root));
         reader

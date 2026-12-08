@@ -678,3 +678,37 @@ async fn a_node_starts_without_its_relay() {
     assert_eq!(node.read(root).await.unwrap(), b"held");
     node.shutdown().await;
 }
+
+/// A blob that is dropped and wanted again a moment later, while the
+/// store's collector may be reclaiming it, must end up held and readable:
+/// either the old copy survives or the new one replaces it, never a tag
+/// over nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_dropped_and_fetched_again_at_once_is_held() {
+    let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let source = node(&dirs[0], 51, allow_all()).await;
+    let b = node(&dirs[1], 52, allow_all()).await;
+    let data = blob(50_000);
+    let root = source.add_bytes(data.clone()).await.unwrap();
+    for round in 0..150u64 {
+        b.fetch(&source.addr(), root, ANY, &mut |_| {})
+            .await
+            .unwrap_or_else(|error| panic!("round {round}: fetch: {error:?}"));
+        b.delete(&[root]).await.unwrap();
+        // Somewhere within one collector interval of the drop.
+        tokio::time::sleep(Duration::from_millis(60 + round * 7 % 80)).await;
+        b.fetch(&source.addr(), root, ANY, &mut |_| {})
+            .await
+            .unwrap_or_else(|error| panic!("round {round}: fetch again: {error:?}"));
+        // Past the collector's next run: the copy must still be there.
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        let read = b.read(root).await;
+        assert!(
+            read.as_ref().is_ok_and(|bytes| *bytes == data),
+            "round {round}: {:?}",
+            read.map(|bytes| bytes.len())
+        );
+    }
+    source.shutdown().await;
+    b.shutdown().await;
+}

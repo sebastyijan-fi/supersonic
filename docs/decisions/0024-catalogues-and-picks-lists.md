@@ -1,8 +1,7 @@
 # 0024 — Catalogues and picks lists instead of a central index
 
-- **Status:** proposed. That there is no central index at launch is the
-  architect's decision of 2026-12-08 (roadmap, A1); the formats below
-  are the builder's proposal.
+- **Status:** accepted by the architect, 2026-12-08, with the answers
+  to its four questions written in below. Not built.
 - **Date:** 2026-12-08
 - **Milestone:** M5 (in place of the index)
 
@@ -147,7 +146,21 @@ over iroh only.
   kind 2 by this mechanism; what following it obliges a node to do is
   not decided here.
 
-## Open questions for the architect
+## The questions this ADR asked, and the answers (2026-12-08)
+
+1. **Starter feeds:** tiny and removable. At first the architect's own
+   origin's catalogue, and a "Commons" catalogue once there is one. On
+   first run they are **offered** ("Start with these?"), never
+   subscribed to silently.
+2. **An origin's signature on its catalogue is enough for listing.**
+   Every release is still verified by its artist's signature when
+   fetched. **An origin is shown as an artist's official host only if
+   the artist's profile lists that origin;** otherwise the app says
+   "listed by <origin>", not that this is the artist's home.
+3. **SQLite with FTS5 in the desktop app:** yes.
+4. **Upcoming releases:** listed, audio locked (section 2).
+
+As asked:
 
 1. **Who may be in the bundled starter set**, and by what rule? (An
    editorial question; the format does not care.)

@@ -118,20 +118,16 @@ Clicks are counted in aggregate only (roadmap, C15).
 No conversion. Everything so far is a test; the architect keeps his
 masters and encodes again.
 
-## 12. Tracks as `<hash>.data` or `<hash>.opus` on disk?
+## 12 and 13: decided 2026-12-08
 
-The roadmap says `<hash>.opus`. ADR 0025 proposes `.data` for every
-blob, since the store also holds manifests and artwork and does not
-know which is which; a web server names the content type. `.opus` for
-tracks is possible at the cost of telling the store the kind at
-import. I will build `.data` unless you say otherwise.
-
-## 13. The questions at the end of ADR 0024
-
-Decided 2026-12-08: upcoming releases are listed, audio locked until
-the date. Still open: the starter feeds and who chooses them; whether
-an origin's signature on its catalogue is enough; SQLite in the
-desktop app. None blocks current work.
+- **12.** `<hash>.data` for every blob; what a file is comes from the
+  manifest.
+- **13.** ADR 0024 accepted, with the answers written into it: starter
+  feeds are tiny, removable and offered, never silent; an origin's
+  signature is enough for listing, and an origin is an artist's
+  "official host" only if the artist's profile lists it, otherwise
+  "listed by"; SQLite with FTS5 in the app; upcoming releases listed
+  with audio locked.
 
 ## 14. Do ALPNs take the `supersonic.zone` form too?
 

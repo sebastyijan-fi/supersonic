@@ -1025,3 +1025,21 @@ command line (the desktop app still runs on the mock).
   from a link, and without an index a library starts empty. Needed for
   the trial albums to appear at all: a contract method and a field in
   the app to paste a link into. To be designed with the first slice.
+- **Questions 12 and 13 answered; ADR 0024 accepted** with the answers
+  written into it.
+- **My regression test of the eighth session failed in CI, at round
+  92.** It hammered the drop-and-fetch-again case against a collector
+  running every 100 ms, and so also hit a second, rarer race that is
+  inside iroh-blobs: a fetch that begins while the collector is
+  deleting that blob's untagged bytes can leave it tagged and gone. I
+  looked for a way to close it from outside (the library does not let
+  a caller delete, nor hold off a sweep; its one hook runs before the
+  sweep, not around it) and found none that is not worse than the
+  fault. **So: the fault we could fix is fixed and now tested
+  deterministically** (a long interval, the drop and the second fetch
+  inside it); **the one inside the library remains**, needs a fetch of
+  a just-dropped blob to coincide with a sweep that lasts
+  milliseconds every five minutes, and goes when the store does (ADR
+  0025). The tests still run the collector every 100 ms, so it may
+  show in CI again as `encode error ... NotFound`; that message now
+  has a known cause.

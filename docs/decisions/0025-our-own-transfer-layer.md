@@ -35,6 +35,11 @@ Reasons to replace it now, before anything real is stored in it:
   tags on everything; classifying its errors by where they arose
   (2026-12-08: a refusal that arrived late was taken for a peer that
   was away); a gate bolted on its request events.
+- **A race we cannot fix from outside** (2026-12-08): a blob fetched
+  again at the moment the collector is deleting its untagged bytes can
+  end up tagged and gone. Our own part of that fault is fixed (a
+  dropped blob is no longer taken for held); what is left is inside
+  the library, and rare.
 - What we use of it is small: one blob, ranges of it, verified. `core`
   verifies chunks with `bao-tree` itself already (`core::chunk`).
 
@@ -48,6 +53,9 @@ beside `IrohBlobs`, and replaces it when it passes the same tests.
 iroh 1.x stays: endpoints, QUIC, hole punching, relays.
 
 ### 2. On disk: plain files
+
+(Question 12, decided 2026-12-08: `.data` for every blob. What a file
+is comes from the manifest.)
 
 ```
 <data dir>/store/v1/<first two hex digits>/<hash in hex>.data

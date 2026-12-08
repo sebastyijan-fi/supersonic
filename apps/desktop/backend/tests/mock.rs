@@ -1,6 +1,6 @@
 //! The mock keeps the contract: the flows the UI is built on.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use supersonic_desktop_backend::contract::*;
 use supersonic_desktop_backend::dispatch::{dispatch, COMMANDS};
 use supersonic_desktop_backend::mock::{Mock, Start};

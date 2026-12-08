@@ -17,6 +17,7 @@ pub mod domain;
 pub mod extensions;
 pub mod fetch;
 pub mod fixed;
+pub mod holders;
 pub mod identity;
 pub mod keys;
 pub mod manifest;

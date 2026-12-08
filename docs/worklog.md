@@ -887,3 +887,32 @@ anything was changed; the verdicts are in the report at the top.
   production quality".
 - **Estimate for the transfer layer: 7 to 9 sessions**, least sure
   about the store itself. Not started.
+
+## 2026-12-08, seventh session: a first trial with real music
+
+At the architect's request, his own albums as a trial, from the
+command line (the desktop app still runs on the mock).
+
+- **Published locally** under a throwaway identity (the key derivation
+  changes with A6, so nothing made now is kept): 8 releases, 60 tracks,
+  from WAV and FLAC masters, 3.2 GB in, 392 MB out (64k and 128k Opus).
+  About half an hour of encoding on this machine.
+- **Paired** this machine with the VPS and **pushed** all eight. Each
+  push took 1 to 6 seconds. The server reports 8 releases, 8 complete.
+- **Fetched back as a fresh listener from the server alone** (the
+  publishing node not running): all 8, 60 Ogg files, every copy
+  playable; one track in 0.8 s, a 7-track album in 1.9 s.
+- **The server:** 26 MB of memory used by the origin after the pushes,
+  292 MB available of 512; 392 MB of disk.
+- **Still not tried:** a push from behind a home router. This machine
+  turned out to have a public address, so the trial does not show it.
+  Also not tried: playing while fetching (there is no `play` command),
+  two listeners sharing, relays.
+- **Found while doing it:** `publish` requires artwork (three albums
+  had none; a placeholder was used); track order and titles come from
+  file names only, so albums without numbered files come out in
+  alphabetical order; there is no way to list what an identity has
+  published except the server's count. All three belong to the publish
+  flow in the app; noted for it.
+- The VPS is now paired with that throwaway identity and holds the
+  trial releases. To be wiped before a real identity is made.

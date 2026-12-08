@@ -6,6 +6,9 @@
 #   cargo install cargo-fuzz
 #   cargo +nightly fuzz run signed_manifest_decode
 #   cargo +nightly fuzz run signed_revocation_decode
+#   cargo +nightly fuzz run signed_genesis_decode
+#   cargo +nightly fuzz run signed_profile_decode
+#   cargo +nightly fuzz run chain_message
 [package]
 name = "supersonic-fuzz"
 version = "0.0.0"
@@ -32,6 +35,27 @@ bench = false
 [[bin]]
 name = "signed_revocation_decode"
 path = "fuzz_targets/signed_revocation_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_genesis_decode"
+path = "fuzz_targets/signed_genesis_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_profile_decode"
+path = "fuzz_targets/signed_profile_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain_message"
+path = "fuzz_targets/chain_message.rs"
 test = false
 doc = false
 bench = false

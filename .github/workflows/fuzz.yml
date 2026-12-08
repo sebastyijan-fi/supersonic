@@ -19,7 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [signed_manifest_decode, signed_revocation_decode]
+        target:
+          - signed_manifest_decode
+          - signed_revocation_decode
+          - signed_genesis_decode
+          - signed_profile_decode
+          - chain_message
     steps:
       - uses: actions/checkout@v4
       - name: install nightly and cargo-fuzz

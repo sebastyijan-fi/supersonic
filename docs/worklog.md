@@ -823,3 +823,45 @@ anything was changed; the verdicts are in the report at the top.
 - **Not checked:** that a pairing made before the update survives it
   (there was none); the update path from a published release.
 - Root over SSH for now; a deploy user later, as the architect says.
+
+## 2026-12-08, fifth session: the flaky tests, and a third batch of decisions
+
+- **The third batch of decisions** is in `docs/roadmap.md`, with the
+  order of work and a list of where it changes what was written
+  before. Nothing of it is built yet.
+- **Two tests failed in CI on a change that touched only documents**
+  (PR #17): `a_mirror_in_the_profile_stands_in_for_the_origin` (a
+  holder that should have been listed was not) and
+  `an_artist_recovers_with_the_recovery_key_on_a_new_machine` (a fetch
+  from a single source found "no source").
+- **First cause, found and fixed.** A peer that does not have the part
+  asked for resets the stream. Depending on when that reset arrives,
+  the transport reported it as "unavailable" or, about one time in
+  twenty, as "unreachable". A tracker's check of a holder then did not
+  fall back to the blob's last chunk, and a holder of a part failed its
+  check; since the review fixes, a fetch also stopped asking such a
+  source for anything else. A reset is now the peer's answer whenever
+  it arrives. Test: 300 probes of a missing part, each must be
+  "unavailable" (it failed at round 31 before the fix; three clean
+  runs after). This was a real fault and not one of the garbage
+  collector's.
+- **I suspected the garbage collector and was wrong, as far as I can
+  tell.** I read iroh-blobs 0.105's collector: what is written during a
+  run is protected until the next, and our fetch sets the tag before
+  the first byte. I found no race there.
+- **Second failure: cause not found.** The log said only "could not
+  fetch track 1 from any source". The error now carries what each
+  source said, so the next occurrence names its cause. Not reproduced
+  in 16 rounds of three test binaries side by side, nor in 8 rounds of
+  four binaries pinned to one core. A candidate, unproven: the tests'
+  500 ms idle timeout on a busy two-core runner. I did not lengthen it
+  on a guess.
+- **The failure noted in the second session** (`encode error ...
+  NotFound`) did not recur and is still unexplained.
+- **A mistake of mine:** I ran busy loops to load the machine while
+  hunting; the architect stopped that. They are gone (checked), and
+  the later runs used one pinned core instead. An earlier loop reported
+  "50 of 50 failed" because the test binaries had not been built; that
+  figure meant nothing and was not used.
+- **Flagged:** `NodeError::NoSource` has a new field, `why` (a public
+  type of the node crate).

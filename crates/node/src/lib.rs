@@ -233,10 +233,13 @@ pub enum NodeError {
     #[error("the manifest is superseded by a version this node already holds")]
     Stale,
     /// No source could supply something that was needed.
-    #[error("could not fetch {what} from any source")]
+    #[error("could not fetch {what} from any source{}", if why.is_empty() { String::new() } else { format!(" ({why})") })]
     NoSource {
         /// What could not be fetched.
         what: String,
+        /// What each source that was asked said, for a person to read:
+        /// empty if none was asked.
+        why: String,
     },
     /// The blob a signed manifest names is not the size the manifest says.
     /// The manifest is lying or was made carelessly; either way no source
@@ -749,7 +752,10 @@ impl<T: BlobTransport> Node<T> {
                 let what = format!("\"{}\" at {} bit/s", track.title, rendition.bitrate);
                 let path = files
                     .get(&rendition.blake3_root)
-                    .ok_or(NodeError::NoSource { what: what.clone() })?;
+                    .ok_or(NodeError::NoSource {
+                        what: what.clone(),
+                        why: String::new(),
+                    })?;
                 wanted.push((path, rendition.blake3_root, rendition.size, what));
             }
         }

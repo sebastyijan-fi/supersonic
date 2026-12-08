@@ -122,3 +122,7 @@ link, and an artist can label one "Donate".
 - c. Remove the field before the freeze.
 
 Blocks nothing in the node. The desktop mock shows them today.
+
+*Later the same day:* the third batch counts clicks on support links
+(roadmap, C15), so the links are shown. I read that as (a). Please
+confirm.

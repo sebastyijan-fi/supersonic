@@ -65,6 +65,78 @@ real deployment; a release night on a shared server is the next
 simulation; limits per network address, the push cap per device, no bio
 field and listing holders at the address seen are accepted.
 
+### Decisions of 2026-12-08, third batch
+
+One consolidated message from the architect, after two more rounds of
+research. Where it differs from the batches above, **this one counts**;
+the differences are listed at the end. "Scheduled" refers to the order
+of work below.
+
+**A. Architecture**
+
+| # | Decision | Status | What it means here |
+|---|---|---|---|
+| A1 | **No central index at launch** | Decided; proposed ADR first, then built (step 4) | Each origin publishes a signed catalogue of its artists' releases, over HTTPS and over iroh. Anyone (Supersonic, collectives, artists, fans) can publish signed picks lists. The app subscribes to catalogues and picks lists (a few starter ones bundled) and searches them locally (for example SQLite FTS5). The catalogue format is specified so that third parties can run aggregators in the manner of the Podcast Index: they take on an index's duties, not Supersonic. |
+| A2 | **Replace iroh-blobs with our own thin transfer layer** on iroh 1.x and bao-tree, before any public launch | Decided; proposed ADR, a migration plan and an honest estimate first (step 2) | Reasons: iroh-blobs is still marked non-production, has an open crash-recovery issue (#254: a hard kill during a fetch orphans files), and its store is opaque. Target: plain files on disk (`<hash>.opus` and an outboard), verified range requests over our own ALPN, partial copies tracked by a bitfield, atomic deletes (a takedown is a delete), the same files served by an origin's web pages. The `BlobTransport` boundary stays (ADR 0010, to be updated). |
+| A3 | **Two self-hosted iroh relays** in the EU (for example Helsinki and Germany) | Decided; the architect provisions the servers (step 3 prepares) | n0's public relays are for development and rate-limited. To prepare: configuration, a runbook, and relay URLs passed explicitly (artist profiles, holder answers) so that dialling never depends on n0's DNS discovery. |
+| A4 | **Limits per device are the primary control; per-address limits are a generous flood backstop** | Decided (step 3). **Changes what was accepted earlier the same day.** | Finnish mobile broadband puts many households behind one carrier address (CGNAT). Per device means per key or token. IPv6 is bucketed by /64. |
+| A5 | **Fair sharing on shared origins** | Decided; proposed ADR (step 2), built in step 5, easiest after A2 | In-process and work-conserving: a per-artist scheduler (deficit round robin over quanta of 32 to 64 KiB), a global egress cap, a reserved lane for control traffic (lookups, revocations, catalogues), a hard ceiling on connections. An idle server gives one artist everything; under contention artists take turns. Next simulation: a release night on a shared server. |
+| A6 | **Artist keys on the desktop** | Decided (step 5); ADR 0017 to be updated | The seed is in a file encrypted with a passphrase (Argon2id, XChaCha20-Poly1305), unlocked only to sign and zeroized after. Optional "remember on this computer" through the OS keychain (`keyring` crate). Keys are derived from the BIP-39 words with SLIP-0010 on a fixed, documented Supersonic path, with separate keys for the artist identity and for later uses. |
+| A7 | **The compliance blocklist is a signed, transparent feed** | Decided, not yet scheduled | As Bluesky's labelers: the official apps follow Supersonic's by default; the protocol stays neutral. Origins honour it for what they host. Its three levels are in the second batch. |
+
+**B. Product and legal** (decided earlier; scheduled only where it says)
+
+| # | Decision | Status |
+|---|---|---|
+| B8 | Licence field in the manifest before the freeze: signed by the artist, non-commercial, permitting caching and re-sharing among Supersonic listeners. Wording from a lawyer later; a DRAFT placeholder until then. | Step 5 |
+| B9 | Takedowns reach every device: stop serving and evict **immediately**. | Step 5 |
+| B10 | Publish flow: a rights confirmation; a note that members of collecting societies (Teosto, STIM, GEMA, PRS and others) may need to notify their society to use their right to grant non-commercial licences; encouragement to add a mirror. | Not yet scheduled |
+| B11 | Reporting: a "Report" action in the app that opens the notice flow; block or mute an artist on the client; the default home can show curated picks. | Not yet scheduled |
+| B12 | Takedown verification, to be written as `docs/operators/takedowns.md` for origin operators and Supersonic: check completeness (identifier, legal ground, notifier's name and email, good-faith statement); sanity-check the sender's identity; check that the content really matches; then act, log, and send a statement of reasons; allow counter-notices. Escalate to the artist only after repeated verified takedowns, to the server only after notifying the operator and confirming systemic refusal. Optionally a yearly count of notices. | Not yet scheduled |
+| B13 | Origin operator's starter kit: `supersonic origin unpublish`; a generated page with an abuse contact, and templates for terms and privacy; holder tables in memory only, with short expiry; no IP addresses in logs. | Not yet scheduled; builds on A2 |
+
+**C. Web, counting, distribution** (design and preparation)
+
+| # | Decision | Status |
+|---|---|---|
+| C14 | Origin release pages: a small public page per release; Ogg Opus played by a plain `<audio>` element over HTTP range requests straight from the origin (all current browsers, Safari from 18.4). No MSE, no WebCodecs. Verification in the browser only for untrusted hosts, later. Respects `release_at`, revocations and the blocklist. | Design; builds on A2 |
+| C15 | Counting without tracking: "supported by N fans" in thresholds (fewer than 5, then 5+, 10+ and so on), refreshed hourly; clicks on support links as daily aggregate counters; no IP addresses or user agents stored. | Design |
+| C16 | Distribution: the Tauri updater key in CI secrets only, HTTPS only, no downgrades, the updater disabled for .deb and Flatpak; CI targets for macOS (signing ready but off until there is an Apple account), Windows (ready for SignPath Foundation), Linux .deb and Flatpak. Licensing stays OSI-only, with no commercial dual licensing. | Last |
+| C17 | Mobile, later: standard uniffi Swift and Kotlin bindings wrapped in an Expo module; the native players (AVPlayer, ExoPlayer) play from a loopback HTTP server in the Rust core, which needs the protections of the desktop test bridge: a random port, a per-session token in the URL, a check of the Host header. | Later |
+
+**D. Infrastructure.** The current VPS (512 MB) is enough for the
+architect's own music; he may move to a larger one (for example 4 GB in
+Helsinki) before inviting other artists. **Nothing may need more than
+about 512 MB for a single-artist origin**, and real memory use under
+load is to be measured and documented.
+
+**Order of work** (the architect's):
+
+1. The flaky test: find and fix the cause.
+2. Proposed ADRs for A1, A2 and A5; then A2 (the transfer layer), since
+   A5, B13 and C14 build on it.
+3. A3 and A4 (relay support, the limits fix).
+4. A1 (catalogues, picks lists, local search).
+5. A5, A6, B8, B9.
+6. The rest as time allows; distribution preparation last.
+
+**Where this batch changes what is written above or in an ADR:**
+
+- The central index was "under discussion"; it is now decided: none at
+  launch (A1). M5's index is replaced by catalogues and picks lists.
+  The first batch's "the service runs the index" no longer describes
+  the launch.
+- Limits per network address were accepted as the main limit; they are
+  now the backstop, and limits per device the main one (A4). The code
+  on `main` does the earlier thing until step 3.
+- ADR 0010 chose iroh-blobs; A2 replaces it behind the same boundary.
+- ADR 0017: BIP-39 words (second batch), now with SLIP-0010 derivation
+  and an encrypted seed file (A6).
+- B9 adds "immediately" to what the second batch said of takedowns.
+- C15 counts clicks on support links, so the links are shown: the
+  builder reads that as answering question 10 with (a), and asks the
+  architect to confirm.
+
 ### Order of work after M3 (M3 approved 2026-12-08)
 
 1. Done: M3 pushed; the desktop app's review changes made and the

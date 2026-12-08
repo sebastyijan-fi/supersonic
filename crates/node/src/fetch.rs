@@ -286,6 +286,7 @@ impl<T: BlobTransport> Session<'_, T> {
             // The part wanted is here already: nobody is asked.
         } else {
             let mut tried = HashSet::new();
+            let mut why: Vec<String> = Vec::new();
             while let Some(index) = self.pick(&tried).await {
                 let peer = self.sources[index].peer.clone();
                 tried.insert(peer.id());
@@ -330,6 +331,7 @@ impl<T: BlobTransport> Session<'_, T> {
                         break;
                     }
                     Err(FetchError::Tampered(reason)) => {
+                        why.push(format!("{}: {reason}", peer.short_id()));
                         source.outcome = SourceOutcome::Rejected(reason);
                         self.hash_failures += 1;
                         (self.on_event)(FetchEvent::SourceRejected {
@@ -342,6 +344,7 @@ impl<T: BlobTransport> Session<'_, T> {
                     // wrong by having it.
                     Err(FetchError::WrongSize { actual }) => return Err(wrong_size(actual)),
                     Err(error) => {
+                        why.push(format!("{}: {error}", peer.short_id()));
                         if matches!(error, FetchError::Unreachable(_)) {
                             self.standing.insert(peer.id(), Standing::Unreachable);
                         }
@@ -352,6 +355,7 @@ impl<T: BlobTransport> Session<'_, T> {
             if !supplied {
                 return Err(NodeError::NoSource {
                     what: what.to_owned(),
+                    why: why.join("; "),
                 });
             }
         }

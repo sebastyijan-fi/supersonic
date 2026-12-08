@@ -766,6 +766,15 @@ async fn get_one_chunk(connection: &Connection, hash: Hash, offset: u64) -> Resu
     Ok(())
 }
 
+/// Whether a read failed because the peer reset the stream, as opposed
+/// to the connection being lost.
+fn reset_by_peer(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<iroh::endpoint::ReadError>())
+        .is_some_and(|read| matches!(read, iroh::endpoint::ReadError::Reset(_)))
+}
+
 fn classify(error: GetError) -> FetchError {
     let text = format!("{error:#}");
     match error {
@@ -773,6 +782,14 @@ fn classify(error: GetError) -> FetchError {
             DecodeError::ChunkNotFound { .. }
             | DecodeError::LeafNotFound { .. }
             | DecodeError::ParentNotFound { .. } => FetchError::Unavailable(text),
+            // The peer reset the stream: that is its answer ("not this"),
+            // and it can arrive while the header is read (below) or while
+            // content is. Either way the peer is there. Taking the second
+            // for a peer that is away failed holders that held a part
+            // (found 2026-12-08).
+            DecodeError::Read { source, .. } if reset_by_peer(&source) => {
+                FetchError::Unavailable(text)
+            }
             DecodeError::Read { .. } => FetchError::Unreachable(text),
             DecodeError::Write { .. } => FetchError::Local(text),
             _ => FetchError::Tampered(text),

@@ -585,6 +585,17 @@ async fn a_probe_tells_who_holds_a_part_of_a_blob_and_keeps_nothing() {
     let missing = prober.probe(&partial.addr(), root, 500_000).await;
     assert!(missing.is_err(), "{missing:?}");
     // A node that holds none of it passes nowhere.
+    // "I do not have that" is always that, however early or late in the
+    // exchange the refusal arrives: a holder of a part is never taken for
+    // one that is away.
+    for round in 0..300 {
+        let offset = 200_000 + round * 1024;
+        let missing = prober.probe(&partial.addr(), root, offset).await;
+        assert!(
+            matches!(missing, Err(FetchError::Unavailable(_))),
+            "round {round}: {missing:?}"
+        );
+    }
     let nothing = prober.probe(&empty.addr(), root, 0).await;
     assert!(nothing.is_err(), "{nothing:?}");
     // The prober kept nothing.

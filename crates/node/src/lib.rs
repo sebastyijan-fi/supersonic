@@ -41,7 +41,7 @@ use supersonic_net::{
 };
 
 pub use fetch::{
-    FetchEvent, FetchReport, RefreshReport, SourceOutcome, SourceReport,
+    FetchEvent, FetchReport, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
     DEFAULT_REFRESH_INTERVAL_SECS,
 };
 use state::{Rechecked, Refused, State};
@@ -147,6 +147,12 @@ pub enum NodeError {
     /// An endorsement list is not the one the artist's profile names.
     #[error("endorsement list rejected: {0}")]
     Endorsements(#[from] EndorsementError),
+    /// The release has no track with that number (counted from 0).
+    #[error("the release has no track {0}")]
+    NoSuchTrack(usize),
+    /// That part of the track is not here, or may not be played now.
+    #[error("that part of the track is not held, or may not be played now")]
+    NotHeld,
     /// The release has no rendition at that bitrate.
     #[error("the release has no {0} bit/s rendition for every track")]
     NoSuchBitrate(u32),
@@ -808,6 +814,44 @@ impl<T: BlobTransport> Node<T> {
             .await?;
         written.push(artwork);
         Ok(written)
+    }
+
+    /// Reads the bytes in `range` of a track, for a player. The range is
+    /// cut off at the end of the track. Refuses unless every byte of it is
+    /// here and verified and core says it may be played right now: the
+    /// copy need not be complete.
+    pub async fn read_track(
+        &self,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+        track: usize,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, NodeError> {
+        let (root, range) = {
+            let state = self.state();
+            let manifest = state
+                .manifest(&manifest_hash)
+                .ok_or(NodeError::UnknownManifest(manifest_hash))?;
+            let rendition = manifest
+                .manifest()
+                .tracks
+                .get(track)
+                .ok_or(NodeError::NoSuchTrack(track))?
+                .renditions
+                .iter()
+                .find(|rendition| rendition.bitrate == bitrate)
+                .ok_or(NodeError::NoSuchBitrate(bitrate))?;
+            let range = range.start..range.end.min(rendition.size);
+            if !state.may_play(manifest_hash, bitrate, track, &range, self.now()) {
+                return Err(NodeError::NotHeld);
+            }
+            (rendition.blake3_root, range)
+        };
+        // The copy's marks say it is here; the store has the last word.
+        self.transport
+            .read_range(root, range)
+            .await
+            .map_err(|_| NodeError::NotHeld)
     }
 
     /// Stops serving and closes the store.

@@ -553,6 +553,51 @@ impl State {
         }
     }
 
+    /// Whether fetching for a copy can go straight on: the copy is kept,
+    /// its release is released, on air, in good standing, not revoked, and
+    /// the last revocation check is fresh. Otherwise the manifest, the
+    /// artist and the revocation have to be asked about first.
+    pub(crate) fn ready_to_fetch(
+        &self,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+        now: Timestamp,
+    ) -> bool {
+        let Some(copy) = self.copies.get(&(manifest_hash, bitrate)) else {
+            return false;
+        };
+        self.records.get(&copy.key()).is_some_and(|record| {
+            self.in_good_standing(record, now) && copy.serving_allowed(&self.context(record, now))
+        })
+    }
+
+    /// Whether the bytes in `range` of a track of a copy may be played
+    /// right now: core's rule for every verification chunk the range
+    /// touches, and the release in good standing with its artist's
+    /// profile. An empty range may never be played.
+    pub(crate) fn may_play(
+        &self,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+        track: usize,
+        range: &std::ops::Range<u64>,
+        now: Timestamp,
+    ) -> bool {
+        let Some(copy) = self.copies.get(&(manifest_hash, bitrate)) else {
+            return false;
+        };
+        let Some(record) = self.records.get(&copy.key()) else {
+            return false;
+        };
+        if range.start >= range.end || !self.in_good_standing(record, now) {
+            return false;
+        }
+        let context = self.context(record, now);
+        let chunk = supersonic_core::chunk::CHUNK_SIZE;
+        (range.start / chunk..=(range.end - 1) / chunk)
+            .all(|index| copy.may_play_chunk(track, index, &context))
+    }
+
     pub(crate) fn copy_state(
         &self,
         manifest_hash: Blake3Hash,

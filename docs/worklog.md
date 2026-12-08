@@ -146,3 +146,33 @@ architect goes at the top when a session ends.
   deleted the build caches of the merged desktop worktree and of the
   main checkout (45 GB together, all rebuildable) and now build in one
   target directory.
+- **ADR 0017 and 0018 merged to `main`** (PR #2; `check`, `desktop` and
+  `dco` green; fast-forward). The finished desktop worktree and its
+  build output are removed.
+- **M4, fetching** (branch `m4-fetch`; ADR 0020 points 2, 3, 4):
+  - Core: `playback`, the arithmetic of what a player wants fetched: a
+    35-second window until 30 seconds are listened to, then the rest;
+    the first 32 KiB of the next track. Uses the seek table where it has
+    an entry. A property test found that my first version could ask for
+    *less* as the playhead moved past the end of a short seek table;
+    fixed.
+  - Transport: `fetch_range` and `read_range`. Found by test: a node
+    holding only the start of a file could not pass it on. Two causes.
+    A fetcher proves the file's size from its last chunk before asking
+    for content, and a node with only the start cannot give that proof;
+    and iroh-blobs records a partly fetched 16 KiB group as held but
+    cannot serve it. So every ranged fetch takes the last chunk along
+    and asks for whole 16 KiB chunks. Flagged: this is behaviour between
+    nodes, written into `docs/spec/transfer.md`.
+  - Node: `fetch_for_playback` and `read_track`. The first request for a
+    release settles manifest, artist and revocation; later ones, while
+    the check is fresh, ask for audio only. Reading goes through core's
+    per-chunk play rule. Tests with real nodes: window, then rest, read
+    as it arrives, restart, revocation; and a listener holding only the
+    first window supplying it to a third node.
+  - Not built: a fetcher does not know which ranges a source holds. It
+    asks and moves on. That belongs to the holder announcement.
+- **Follow-up simulations.** Run (a) finished earlier. For run (b) the
+  simulator got `lookup_mirrors` and `remember_holders`; with both off
+  the output is byte-identical to the build before the change (checked
+  on two short scenarios). Eleven runs are going in the background.

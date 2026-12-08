@@ -53,6 +53,32 @@ ADR 0016 describes the model and its limits.
    Longer grace periods changed nothing measurable.
 6. **Deferred:** hedged fetching, taste sketches, cohorts.
 
+## As implemented
+
+Points 2, 3 and 4 are built (`supersonic_core::playback`,
+`BlobTransport::fetch_range` and `read_range`, `Node::fetch_for_playback`
+and `read_track`); `docs/spec/transfer.md`, "Fetching a track as it
+plays". Choices made in building them, all changeable without touching a
+signed format:
+
+- **The window is 35 seconds**, the length M3 measured. The decision names
+  only the 30-second threshold.
+- **"30 seconds" is time listened in this play**, not the playhead's
+  position: a seek into a track does not by itself fetch the rest of it.
+- **The next track's prefetch is 32 KiB** (two chunks), the M3 setting.
+- **Every partial copy includes the blob's last chunk.** A fetcher proves
+  a blob's size from its last chunk before asking for content. A peer
+  that held only the start of a track could not give that proof, so
+  nobody could have fetched from it. The fetcher therefore always takes
+  the last chunk along (at most 16 KiB a track).
+- **Ranges are whole 16 KiB chunks.** A chunk is the smallest piece that
+  can be verified, and so the smallest a peer can pass on.
+- A fetcher does not yet know which ranges a source holds. It asks, and
+  goes to the next source on failure. Knowing in advance belongs to the
+  holder announcement (point 1).
+
+Point 1 (lookup, hybrid start, per-artist identifiers) is not built.
+
 ## What is not decided here
 
 - What a holder's announcement and a lookup look like on the wire, how

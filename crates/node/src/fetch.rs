@@ -13,11 +13,13 @@
 //! manifest, which core has already capped. The transport establishes a
 //! blob's real size before requesting its content and refuses a mismatch.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, LocalCopy};
 use supersonic_core::identity::{ArtistRecord, EndorsementList};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
+use supersonic_core::playback::Timeline;
 use supersonic_core::release::Anomaly;
 use supersonic_core::revocation::SignedRevocation;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseKey, Timestamp};
@@ -75,6 +77,59 @@ pub struct FetchReport {
     pub state: CopyState,
 }
 
+/// Which part of a track a player wants fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The track is playing: what core's fetch rule
+    /// (`supersonic_core::playback`) asks for at this point.
+    Playing {
+        /// Where the playhead is in the track, in milliseconds.
+        playhead_ms: u64,
+        /// How much of the track the listener has listened to in this
+        /// play, in milliseconds.
+        listened_ms: u64,
+    },
+    /// The track is next in the queue: its start, so that it begins at
+    /// once.
+    Next,
+}
+
+/// The result of fetching part of a track for playback.
+#[derive(Clone, Debug)]
+pub struct PlayReport {
+    /// The bytes of the track's file that were wanted. After a successful
+    /// fetch they are here, and can be read with `Node::read_track`.
+    pub wanted: Range<u64>,
+    /// Time until the first verified audio bytes arrived, if any had to
+    /// be fetched.
+    pub time_to_first_audio: Option<Duration>,
+    /// Total time.
+    pub elapsed: Duration,
+    /// One entry per source, in the order given.
+    pub sources: Vec<SourceReport>,
+    /// How many times a source's data failed hash verification.
+    pub hash_failures: u32,
+    /// Whether the whole copy is now complete.
+    pub state: CopyState,
+}
+
+/// What is settled about a release before any of its audio is fetched.
+struct Begun {
+    manifest: SignedManifest,
+    anomalies: Vec<Anomaly>,
+    copy: LocalCopy,
+    revocation_checked: bool,
+    time_to_manifest: Duration,
+}
+
+/// Whether `range` lies inside one of the verified ranges held.
+fn covered(held: &[Range<u64>], range: &Range<u64>) -> bool {
+    range.start >= range.end
+        || held
+            .iter()
+            .any(|have| have.start <= range.start && range.end <= have.end)
+}
+
 /// Progress of a fetch, for display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FetchEvent {
@@ -123,6 +178,20 @@ impl<T: BlobTransport> Session<'_, T> {
         what: &str,
         is_audio: bool,
     ) -> Result<bool, NodeError> {
+        self.part(root, limit, None, what, is_audio).await
+    }
+
+    /// Like [`Session::blob`], for the bytes in `range` only, if one is
+    /// given. A source that holds part of a blob can supply the ranges it
+    /// has; one that lacks the range fails, and the next is asked.
+    async fn part(
+        &mut self,
+        root: Blake3Hash,
+        limit: SizeLimit,
+        range: Option<Range<u64>>,
+        what: &str,
+        is_audio: bool,
+    ) -> Result<bool, NodeError> {
         let wrong_size = |actual| NodeError::SizeMismatch {
             what: what.to_owned(),
             expected: limit.max(),
@@ -130,11 +199,16 @@ impl<T: BlobTransport> Session<'_, T> {
         };
         let held = self.transport.local(root).await?;
         let mut supplied = false;
+        let here = range.as_ref().is_some_and(|range| {
+            held.size.is_some_and(|size| limit.allows(size)) && covered(&held.verified, range)
+        });
         if held.complete {
             let size = held.size.unwrap_or_default();
             if !limit.allows(size) {
                 return Err(wrong_size(size));
             }
+        } else if here {
+            // The part wanted is here already: nobody is asked.
         } else {
             for index in 0..self.sources.len() {
                 if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
@@ -144,15 +218,24 @@ impl<T: BlobTransport> Session<'_, T> {
                 let mut received = 0;
                 let mut first_bytes_at = None;
                 let started = self.started;
-                let result = self
-                    .transport
-                    .fetch(&peer, root, limit, &mut |bytes| {
-                        if bytes > 0 && first_bytes_at.is_none() {
-                            first_bytes_at = Some(started.elapsed());
-                        }
-                        received = bytes;
-                    })
-                    .await;
+                let mut progress = |bytes| {
+                    if bytes > 0 && first_bytes_at.is_none() {
+                        first_bytes_at = Some(started.elapsed());
+                    }
+                    received = bytes;
+                };
+                let result = match range.clone() {
+                    None => {
+                        self.transport
+                            .fetch(&peer, root, limit, &mut progress)
+                            .await
+                    }
+                    Some(range) => {
+                        self.transport
+                            .fetch_range(&peer, root, limit, range, &mut progress)
+                            .await
+                    }
+                };
                 let source = &mut self.sources[index];
                 source.bytes += received;
                 if is_audio && self.first_audio.is_none() {
@@ -457,79 +540,13 @@ impl<T: BlobTransport> Node<T> {
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<FetchReport, NodeError> {
         let mut session = self.session(sources, on_event);
-
-        // 1. The manifest: named by its hash, at most MAX_MANIFEST_BYTES,
-        //    then fully verified (encoding, limits, signature). It names
-        //    its artist and says which key signed; whether that key may
-        //    sign for the artist is decided by the artist's profile, so
-        //    the sources are asked for the profile chain (and the
-        //    endorsement list, if one is needed) before the manifest is
-        //    weighed against what is already known of the release. If it
-        //    fails any of that, the bytes just fetched are thrown away.
-        let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
-        session
-            .blob(manifest_hash, limit, "the manifest", false)
-            .await?;
-        let accepted = async {
-            let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
-            self.learn_artist(&mut session, manifest.key().artist_id)
-                .await?;
-            let anomalies = self.accept_manifest(&manifest).await?;
-            Ok::<_, NodeError>((manifest, anomalies))
-        }
-        .await;
-        let (manifest, anomalies) = match accepted {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                self.discard(&[manifest_hash]).await?;
-                return Err(error);
-            }
-        };
-        let time_to_manifest = session.started.elapsed();
-        (session.on_event)(FetchEvent::Manifest {
-            title: manifest.manifest().title.clone(),
-            tracks: manifest.manifest().tracks.len(),
-        });
-
-        // 2. The revocation check. A manifest is only metadata and travels
-        //    freely, also for a release that has been revoked; so before
-        //    anything is fetched, played or served on its account, a source
-        //    is asked what it knows. A source that holds the revocation
-        //    hands it over, and the takedown reaches this node along with
-        //    the manifest. A source that says none was known as of some time
-        //    gives this node a revocation check of that age, not a new one, until signed status statements exist
-        //    (ADR 0014). No answer from anyone is not a check: the grace
-        //    period keeps running. What is already on disk is never asked.
-        let counts =
-            |revocation: &SignedRevocation| self.state().revocation_standing(revocation).is_ok();
-        let status = session.revocation_status(manifest.key(), counts).await;
-        if let Ok(Err(revocation)) = &status {
-            self.apply_revocation(revocation).await?;
-            return Err(NodeError::Revoked);
-        }
-        let revocation_checked = status.is_ok();
-        if let Ok(Ok(as_of)) = status {
-            self.state()
-                .note_revocation_check(manifest.key(), as_of, self.now());
-        }
-
-        // 3. The copy: the one already kept, or a new one that carries over
-        //    whatever is held of other versions of the release. It is
-        //    remembered from here on, however little it holds.
-        let kept = self.state().copy(manifest_hash, bitrate);
-        let mut copy = match kept {
-            Some(copy) => copy,
-            None => {
-                let mut copy = LocalCopy::new(&manifest, bitrate)
-                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
-                let others = self.state().copies_of(manifest.key());
-                for other in &others {
-                    copy.carry_over_from(other);
-                }
-                copy
-            }
-        };
-        self.keep_copy(copy.clone()).await?;
+        let Begun {
+            manifest,
+            anomalies,
+            mut copy,
+            revocation_checked,
+            time_to_manifest,
+        } = self.begin(&mut session, manifest_hash, bitrate).await?;
 
         // 4. Artwork, at exactly the size the manifest states. It may travel
         //    before the release date. Then audio, only once the release
@@ -576,6 +593,205 @@ impl<T: BlobTransport> Node<T> {
             revocation_checked,
             anomalies,
             state,
+        })
+    }
+
+    /// Fetches the part of one track that a player wants now (see
+    /// [`Part`]), from `sources` in the order given. A source need not
+    /// hold the whole track: one that holds the part wanted can supply it,
+    /// and what is fetched here can in turn be served to others at once.
+    ///
+    /// The first call for a release settles what [`Node::fetch`] settles
+    /// (manifest, artist, revocation) before any audio is asked for; calls
+    /// after that, while the revocation check is fresh, ask only for
+    /// audio. A release whose date has not passed has no audio to fetch.
+    pub async fn fetch_for_playback(
+        &self,
+        manifest_hash: Blake3Hash,
+        sources: &[PeerAddr],
+        bitrate: u32,
+        track: usize,
+        part: Part,
+        on_event: &mut (dyn FnMut(FetchEvent) + Send),
+    ) -> Result<PlayReport, NodeError> {
+        let mut session = self.session(sources, on_event);
+        let ready = self
+            .state()
+            .ready_to_fetch(manifest_hash, bitrate, self.now());
+        let settled = if ready {
+            let state = self.state();
+            state
+                .manifest(&manifest_hash)
+                .zip(state.copy(manifest_hash, bitrate))
+        } else {
+            None
+        };
+        let first_time = settled.is_none();
+        let (manifest, mut copy) = match settled {
+            Some(settled) => settled,
+            None => {
+                let begun = self.begin(&mut session, manifest_hash, bitrate).await?;
+                (begun.manifest, begun.copy)
+            }
+        };
+        if self.now() < manifest.release_at() {
+            (session.on_event)(FetchEvent::NotYetReleased);
+            let state = self
+                .copy_state(manifest_hash, bitrate)
+                .unwrap_or(CopyState::Unverified);
+            return Err(NodeError::NotPlayable(state));
+        }
+
+        let described = manifest
+            .manifest()
+            .tracks
+            .get(track)
+            .ok_or(NodeError::NoSuchTrack(track))?;
+        let rendition = described
+            .renditions
+            .iter()
+            .find(|rendition| rendition.bitrate == bitrate)
+            .ok_or(NodeError::NoSuchBitrate(bitrate))?;
+        let timeline = Timeline {
+            size: rendition.size,
+            duration_ms: described.duration_ms,
+            seek: &rendition.seek,
+        };
+        let wanted = match part {
+            Part::Playing {
+                playhead_ms,
+                listened_ms,
+            } => timeline.wanted(playhead_ms, listened_ms),
+            Part::Next => timeline.prefetch(),
+        };
+        let what = format!("track {} \"{}\"", track + 1, described.title);
+        let limit = SizeLimit::Exactly(rendition.size);
+        let fetched = session
+            .part(
+                rendition.blake3_root,
+                limit,
+                Some(wanted.clone()),
+                &what,
+                true,
+            )
+            .await;
+        // The artwork, once the audio is on its way; a player can do
+        // without it, so failing to get it fails nothing.
+        if first_time && fetched.is_ok() {
+            let artwork = manifest.manifest().artwork;
+            let limit = SizeLimit::Exactly(artwork.size);
+            session
+                .blob(artwork.blake3_root, limit, "the artwork", false)
+                .await
+                .ok();
+        }
+
+        // Record what the store now verifiably holds, also when the fetch
+        // failed part-way: it is what may be played and served.
+        self.sync_copy(&mut copy).await?;
+        self.state().put_copy(copy);
+        fetched?;
+        let state = self
+            .copy_state(manifest_hash, bitrate)
+            .expect("the copy was just stored");
+        Ok(PlayReport {
+            wanted,
+            time_to_first_audio: session.first_audio,
+            elapsed: session.started.elapsed(),
+            sources: session.sources,
+            hash_failures: session.hash_failures,
+            state,
+        })
+    }
+
+    /// What is settled before any audio of a release is fetched: the
+    /// manifest, who its artist is, whether the release is revoked, and
+    /// the local copy to fill.
+    async fn begin(
+        &self,
+        session: &mut Session<'_, T>,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+    ) -> Result<Begun, NodeError> {
+        // 1. The manifest: named by its hash, at most MAX_MANIFEST_BYTES,
+        //    then fully verified (encoding, limits, signature). It names
+        //    its artist and says which key signed; whether that key may
+        //    sign for the artist is decided by the artist's profile, so
+        //    the sources are asked for the profile chain (and the
+        //    endorsement list, if one is needed) before the manifest is
+        //    weighed against what is already known of the release. If it
+        //    fails any of that, the bytes just fetched are thrown away.
+        let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
+        session
+            .blob(manifest_hash, limit, "the manifest", false)
+            .await?;
+        let accepted = async {
+            let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
+            self.learn_artist(session, manifest.key().artist_id).await?;
+            let anomalies = self.accept_manifest(&manifest).await?;
+            Ok::<_, NodeError>((manifest, anomalies))
+        }
+        .await;
+        let (manifest, anomalies) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                self.discard(&[manifest_hash]).await?;
+                return Err(error);
+            }
+        };
+        let time_to_manifest = session.started.elapsed();
+        (session.on_event)(FetchEvent::Manifest {
+            title: manifest.manifest().title.clone(),
+            tracks: manifest.manifest().tracks.len(),
+        });
+
+        // 2. The revocation check. A manifest is only metadata and travels
+        //    freely, also for a release that has been revoked; so before
+        //    anything is fetched, played or served on its account, a source
+        //    is asked what it knows. A source that holds the revocation
+        //    hands it over, and the takedown reaches this node along with
+        //    the manifest. A source that says none was known as of some time
+        //    gives this node a revocation check of that age, not a new one, until signed status statements exist
+        //    (ADR 0014). No answer from anyone is not a check: the grace
+        //    period keeps running. What is already on disk is never asked.
+        let counts =
+            |revocation: &SignedRevocation| self.state().revocation_standing(revocation).is_ok();
+        let status = session.revocation_status(manifest.key(), counts).await;
+        if let Ok(Err(revocation)) = &status {
+            self.apply_revocation(revocation).await?;
+            return Err(NodeError::Revoked);
+        }
+        let revocation_checked = status.is_ok();
+        if let Ok(Ok(as_of)) = status {
+            self.state()
+                .note_revocation_check(manifest.key(), as_of, self.now());
+        }
+
+        // 3. The copy: the one already kept, or a new one that carries over
+        //    whatever is held of other versions of the release. It is
+        //    remembered from here on, however little it holds.
+        let kept = self.state().copy(manifest_hash, bitrate);
+        let copy = match kept {
+            Some(copy) => copy,
+            None => {
+                let mut copy = LocalCopy::new(&manifest, bitrate)
+                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
+                let others = self.state().copies_of(manifest.key());
+                for other in &others {
+                    copy.carry_over_from(other);
+                }
+                copy
+            }
+        };
+        self.keep_copy(copy.clone()).await?;
+        // What the store holds of it is marked by now.
+        let copy = self.state().copy(manifest_hash, bitrate).unwrap_or(copy);
+        Ok(Begun {
+            manifest,
+            anomalies,
+            copy,
+            revocation_checked,
+            time_to_manifest,
         })
     }
 }

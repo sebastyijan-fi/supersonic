@@ -56,6 +56,57 @@ verification for at least the rest of that fetch.
 A manifest that is invalid, belongs to a revoked release, or is stale (see
 [`states.md`](states.md)) MUST NOT be kept, and nothing it names is fetched.
 
+## Fetching a track as it plays
+
+Decided in ADR 0020; the arithmetic is `supersonic_core::playback`. A
+player does not fetch a track whole when it starts: a listener who skips
+after five seconds should not have cost anyone four minutes of audio.
+
+- **Window.** While the listener has listened to less than 30 seconds of
+  this play of the track, the player keeps fetched what is needed to play
+  from the playhead to 35 seconds ahead of it.
+- **Burst.** Once the listener has listened to 30 seconds, the player
+  fetches everything from the playhead to the end of the track in one
+  request. It does not top a buffer up every few seconds: on a phone each
+  top-up wakes the radio.
+- **Next track.** The player fetches the first 32 KiB (two chunks) of the
+  next track in the queue, so that it starts at once.
+
+What counts for the threshold is time listened in this play, not the
+position: seeking to the middle of a track does not fetch the rest.
+
+Byte positions come from the rendition's seek table
+([`manifest.md`](manifest.md)) where it has an entry, and otherwise from
+the track's duration and the file's size as if the bitrate were constant,
+widened by one chunk either way. Both are hints: a player that finds it
+needs bytes it does not have asks for them.
+
+A request names a byte range of one blob. The fetcher rounds it outwards
+to whole 16 KiB chunks, leaves out what it already holds, and adds the
+blob's last chunk if it does not hold it.
+
+- The size rule of "Limits" applies to a range as to a whole blob: the
+  blob's size is proven before content is requested. A peer that holds the
+  blob's last chunk has that proof and need not ask for it again.
+- A peer that has fetched any part of a blob therefore holds the last
+  chunk too, and can prove the blob's size to the next peer.
+- What is fetched is verified chunk by chunk as it arrives, and each
+  verified chunk may be played at once and served at once, if
+  [`states.md`](states.md) allows it. A copy need not be complete for
+  either.
+
+A source that holds only part of a blob supplies the ranges it has. Asked
+for a range it lacks, it fails the request; that is not misbehaviour, and
+the fetcher asks the next source. How a fetcher learns in advance which
+ranges a source holds is part of holder lookup, which is not specified yet
+(M4).
+
+The first request for a release settles what "Fetch order" and
+"Revocation" settle (the manifest, the artist, the revocation check)
+before any audio is asked for. While that revocation check is fresh,
+later requests ask for audio only. Artwork is fetched after the first
+audio range, and failing to get it fails nothing.
+
 ## Serving
 
 Serving is decided per release. A blob is served only in a role that a

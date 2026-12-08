@@ -118,6 +118,9 @@ struct Peer {
     plays_now: Vec<u32>,
     plays_before: Vec<u32>,
     origin_down_until: Vec<Ms>,
+    /// Holders that lookups named, newest first, by release and rendition
+    /// (`release * 2 + bitrate`). Only kept with `remember_holders`.
+    remembered: BTreeMap<usize, Vec<u32>>,
     refresh_generation: u64,
     /// Which peers' whole libraries this peer has seen, as a bit set.
     seen_libraries: Vec<u64>,
@@ -218,6 +221,8 @@ pub struct Sim {
     /// How long the last search for sources took before any lookup.
     ask_delay: Ms,
     cohort: Vec<usize>,
+    /// Per device: the artists whose own device it is (`artist_desktops`).
+    desktop_of: Vec<Vec<usize>>,
     takedown_of: BTreeMap<usize, usize>,
     metrics: Metrics,
 }
@@ -279,6 +284,23 @@ impl Sim {
             limit: None,
             ask_delay: 0,
             cohort: vec![GENERAL; listeners],
+            desktop_of: {
+                let mut desktop_of = vec![Vec::new(); listeners];
+                let supporters = listeners as u64 * scenario.supporter_percent / 100;
+                let laptops = listeners as u64 * scenario.laptop_percent / 100;
+                let (first, count) = if scenario.artist_desktops_are_laptops && laptops > 0 {
+                    (supporters, laptops)
+                } else {
+                    (0, supporters)
+                };
+                if scenario.artist_desktops && count > 0 {
+                    for artist in 0..artists {
+                        let device = first + mix(scenario.seed, &[29, artist as u64]) % count;
+                        desktop_of[device as usize].push(artist);
+                    }
+                }
+                desktop_of
+            },
             takedown_of: BTreeMap::new(),
             metrics: Metrics {
                 days: vec![Day::default(); scenario.days as usize],
@@ -415,6 +437,14 @@ impl Sim {
 
     fn origin_of(&self, artist: usize) -> usize {
         self.listeners() + artist
+    }
+
+    /// The `n`th party besides the origin that answers lookups for
+    /// `artist`: one of the supporter devices, if there are any.
+    fn mirror_of(&self, artist: usize, n: u64) -> Option<usize> {
+        let supporters = self.listeners() as u64 * self.scenario.supporter_percent / 100;
+        (supporters > 0)
+            .then(|| (mix(self.scenario.seed, &[23, artist as u64, n]) % supporters) as usize)
     }
 
     fn fallback(&self) -> usize {
@@ -1135,6 +1165,7 @@ impl Sim {
                 }
             }
         }
+        self.stock_desktop(node);
         self.peers[node].refresh_generation += 1;
         if self.scenario.refresh_hours > 0 {
             self.refresh(node);
@@ -1337,6 +1368,19 @@ impl Sim {
         track: usize,
         exclude: Option<usize>,
     ) -> (Vec<(usize, SourceClass)>, Ms) {
+        if self.scenario.low_rendition_from_origins_only && bitrate == 0 {
+            // The data-saver rendition is not in the mesh at all.
+            self.ask_delay = 0;
+            let origin = self.origin_of(self.world.releases[release].artist);
+            let mut out = Vec::new();
+            if Some(origin) != exclude {
+                out.push((origin, SourceClass::Origin));
+            }
+            if self.scenario.fallback_origin && Some(self.fallback()) != exclude {
+                out.push((self.fallback(), SourceClass::Fallback));
+            }
+            return (out, 0);
+        }
         // Only peers that have shown each other whole libraries know who
         // has what; a noisy sketch does not say.
         let knows_libraries =
@@ -1386,12 +1430,62 @@ impl Sim {
         self.ask_delay = delay;
         let lookup = self.scenario.holder_lookup;
         let origin = self.origin_of(self.world.releases[release].artist);
+        let artist = self.world.releases[release].artist;
+        // What it costs to find out that the origin gives no answer, and
+        // to ask the mirrors. Counted only when there is something to do
+        // next: with the origin alone the device goes straight on to
+        // fetching from it, and finds out there.
+        let mut lookup_wait = 0;
+        let mut by_mirror = false;
         let answered = match lookup {
             Lookup::None => false,
-            Lookup::Origin => self.is_online(origin),
+            Lookup::Origin if self.is_online(origin) => true,
+            Lookup::Origin => {
+                let mirrors = self.scenario.lookup_mirrors;
+                if out.is_empty() && (mirrors > 0 || self.scenario.remember_holders) {
+                    // Unless the device already knows the origin is away,
+                    // it waits for it first.
+                    if self.peers[peer].origin_down_until[artist] <= self.now {
+                        lookup_wait += self.scenario.ask_timeout_ms;
+                    }
+                    for n in 0..mirrors {
+                        match self.mirror_of(artist, n) {
+                            Some(mirror) if self.is_online(mirror) => {
+                                by_mirror = true;
+                                break;
+                            }
+                            Some(_) => lookup_wait += self.scenario.ask_timeout_ms,
+                            None => {}
+                        }
+                    }
+                }
+                by_mirror
+            }
             _ => true,
         };
-        if answered && out.is_empty() {
+        delay += lookup_wait;
+        self.metrics.mirror_lookups += u64::from(by_mirror);
+        if !answered && out.is_empty() && lookup == Lookup::Origin {
+            // Nobody answers. A device that remembers holders tries them,
+            // without knowing whether they are online or still have it.
+            let most = self.scenario.lookup_holders as usize;
+            let remembered = self.peers[peer]
+                .remembered
+                .get(&(release * 2 + bitrate))
+                .cloned()
+                .unwrap_or_default();
+            for holder in remembered {
+                let holder = holder as usize;
+                if holder != peer && Some(holder) != exclude && out.len() < most {
+                    out.push((holder, SourceClass::KnownHolder));
+                }
+            }
+            if out.is_empty() {
+                self.metrics.unanswered_lookups += 1;
+            } else {
+                self.metrics.remembered_lookups += 1;
+            }
+        } else if answered && out.is_empty() {
             // No neighbour has it: look further. Where a list is started
             // varies, so that the load is spread.
             let start = mix(
@@ -1454,6 +1548,26 @@ impl Sim {
                 };
             }
             self.metrics.lookups += 1;
+            if self.scenario.remember_holders && lookup == Lookup::Origin {
+                // Newest first, without repeats, up to the limit.
+                let limit = self.scenario.remembered_holders as usize;
+                let list = self.peers[peer]
+                    .remembered
+                    .entry(release * 2 + bitrate)
+                    .or_default();
+                let mut merged: Vec<u32> = out
+                    .iter()
+                    .filter(|&&(_, class)| class == SourceClass::KnownHolder)
+                    .map(|&(holder, _)| holder as u32)
+                    .collect();
+                for holder in list.iter() {
+                    if !merged.contains(holder) {
+                        merged.push(*holder);
+                    }
+                }
+                merged.truncate(limit);
+                *list = merged;
+            }
         }
         self.metrics.ask_disclosures += asked;
         self.metrics.asks += u64::from(asked > 0);
@@ -2137,6 +2251,16 @@ impl Sim {
             for other in 0..self.world.releases[release].tracks.len() {
                 self.fetch_in_background(peer, release, bitrate, other, Mode::Background);
             }
+            let both = self.scenario.supporters_keep_both
+                && self.world.devices[peer].class == Class::Supporter;
+            if both && self.open_copy(peer, release, 1 - bitrate) {
+                if let Some(held) = self.held_mut(peer, release, 1 - bitrate) {
+                    held.pinned = true;
+                }
+                for other in 0..self.world.releases[release].tracks.len() {
+                    self.fetch_in_background(peer, release, 1 - bitrate, other, Mode::Background);
+                }
+            }
         }
         // Fetch the start of the next few tracks in the queue.
         for ahead in 1..=self.scenario.prefetch as usize {
@@ -2173,6 +2297,32 @@ impl Sim {
         }
     }
 
+    /// An artist's own device fetches and keeps whatever it lacks of that
+    /// artist's catalogue, both renditions.
+    fn stock_desktop(&mut self, node: usize) {
+        if self.desktop_of[node].is_empty() || !self.is_online(node) {
+            return;
+        }
+        for artist in self.desktop_of[node].clone() {
+            for release in self.world.artists[artist].releases.clone() {
+                if !self.release_is_listed(release, self.now) {
+                    continue;
+                }
+                for bitrate in [1, 0] {
+                    if !self.open_copy(node, release, bitrate) {
+                        continue;
+                    }
+                    if let Some(held) = self.held_mut(node, release, bitrate) {
+                        held.pinned = true;
+                    }
+                    for track in 0..self.world.releases[release].tracks.len() {
+                        self.fetch_in_background(node, release, bitrate, track, Mode::Background);
+                    }
+                }
+            }
+        }
+    }
+
     // ---- days and money ----
 
     fn day_started(&mut self, day: u64) {
@@ -2192,7 +2342,29 @@ impl Sim {
         if day > 0 && day.is_multiple_of(PERIOD_DAYS) {
             self.settle(PERIOD_DAYS);
         }
-        if self.scenario.overlay == Overlay::Cohort {
+        if self.scenario.artist_desktops {
+            // New releases reach the devices that are online.
+            for node in 0..self.listeners() {
+                self.stock_desktop(node);
+            }
+        }
+        if self.scenario.overlay == Overlay::Cohort && self.scenario.cohort_by_genre {
+            // Each device works out which genre it played most in the last
+            // one to two periods. Nobody else needs to see its plays.
+            for peer in 0..self.listeners() {
+                let state = &self.peers[peer];
+                let mut plays = vec![0u64; self.scenario.genres as usize];
+                for artist in 0..state.plays_now.len() {
+                    plays[self.world.artists[artist].genre] +=
+                        u64::from(state.plays_now[artist]) + u64::from(state.plays_before[artist]);
+                }
+                self.cohort[peer] = (0..plays.len())
+                    .map(|genre| (plays[genre], Reverse(genre)))
+                    .max()
+                    .filter(|(plays, _)| *plays > 0)
+                    .map_or(GENERAL, |(_, Reverse(genre))| genre);
+            }
+        } else if self.scenario.overlay == Overlay::Cohort {
             // The server, which sees plays for settlement, groups
             // listeners by the artist they played most in the last one to
             // two periods. A group too small to hide in is not used.

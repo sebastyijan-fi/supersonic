@@ -84,6 +84,26 @@ dht_lookup_ms = 600
 dht_record_minutes = 60
 cohort_ask = 30
 hybrid_start = false
+# With holder_lookup = origin: other parties that also answer lookups for
+# an artist when the origin gives no answer (mirrors named in the artist's
+# profile). Each is a supporter device; it answers only while online.
+lookup_mirrors = 0
+# With holder_lookup = origin: whether a device remembers the holders that
+# lookups named and tries them when nobody answers a lookup.
+remember_holders = false
+# How many it remembers for each rendition of a release.
+remembered_holders = 4
+# Whether a supporter that saves a release keeps both renditions of it.
+supporters_keep_both = false
+# Whether the lower rendition comes from origins only, never from peers.
+low_rendition_from_origins_only = false
+# Whether each artist has a device among the supporters (or the laptops)
+# that keeps their whole catalogue and serves it.
+artist_desktops = false
+artist_desktops_are_laptops = false
+# With overlay = cohort: cohorts by most-played genre, worked out on the
+# device, instead of by most-played artist, worked out by the server.
+cohort_by_genre = false
 grace_hours = 24
 eviction_hints = true
 demand_full_plays_per_week = 10

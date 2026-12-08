@@ -156,6 +156,14 @@ pub struct Metrics {
     pub cell_bytes: u64,
     /// Times a lookup for holders of a track was made.
     pub lookups: u64,
+    /// Lookups that a mirror answered because the origin did not.
+    pub mirror_lookups: u64,
+    /// Times nobody answered a lookup and the device fell back on holders
+    /// it remembered.
+    pub remembered_lookups: u64,
+    /// Times nobody answered a lookup and the device had nothing to fall
+    /// back on but the origin itself.
+    pub unanswered_lookups: u64,
     /// Bytes of track starts fetched from origins while a lookup ran.
     pub hybrid_head_bytes: u64,
     /// Second requests sent because the first had not delivered in time.

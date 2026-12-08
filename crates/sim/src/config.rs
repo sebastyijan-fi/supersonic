@@ -388,6 +388,40 @@ scenario! {
     /// origin at once, while the lookup runs, and the rest from the
     /// holders it finds.
     hybrid_start: bool = false,
+    /// With `holder_lookup = origin`: how many other parties also answer
+    /// lookups for an artist, asked in order when the origin gives no
+    /// answer (the mirrors an artist's profile names). Each is one of the
+    /// supporter devices, chosen per artist. It answers only while it is
+    /// online, knows what the origin would know, and stores nothing on
+    /// that account. 0: the origin alone.
+    lookup_mirrors: u64 = 0,
+    /// With `holder_lookup = origin`: whether a device remembers the
+    /// holders that lookups named, and tries them when a lookup gets no
+    /// answer from anyone. It cannot know whether they are still online
+    /// or still hold the track.
+    remember_holders: bool = false,
+    /// How many holders it remembers for each rendition of a release.
+    remembered_holders: u64 = 4,
+    /// Whether a supporter that saves a release keeps both renditions of
+    /// it, not only the one it plays.
+    supporters_keep_both: bool = false,
+    /// Whether the lower rendition is fetched from origins only: peers are
+    /// neither asked for it nor looked up. One rendition in the mesh, the
+    /// other a data saver.
+    low_rendition_from_origins_only: bool = false,
+    /// Whether every artist has a device of their own among the listener
+    /// devices that keeps their whole catalogue, both renditions, and
+    /// serves it like any peer. The model has no extra devices for this:
+    /// each artist is given one of the supporter devices, so one device
+    /// may keep the catalogues of several artists.
+    artist_desktops: bool = false,
+    /// With `artist_desktops`: the device is one of the laptops instead
+    /// (online for part of the day), or a supporter if there are none.
+    artist_desktops_are_laptops: bool = false,
+    /// With `overlay = cohort`: a device's cohort is the genre it has
+    /// played most, which it can work out itself, instead of the artist
+    /// it has played most, which the server works out.
+    cohort_by_genre: bool = false,
     /// How long after its last revocation check a device goes on serving
     /// a release. Also the longest a revoked release can still be served
     /// by a device that has not heard.
@@ -583,6 +617,10 @@ impl Scenario {
         need(
             self.content_neighbours <= 200,
             "content_neighbours must be at most 200",
+        )?;
+        need(
+            self.lookup_mirrors <= 8 && (1..=16).contains(&self.remembered_holders),
+            "lookup_mirrors <= 8, remembered_holders 1 to 16",
         )?;
         need(
             self.hedge <= 4 && self.prefetch <= 20 && self.head_chunks <= 64,

@@ -388,6 +388,15 @@ pub fn summarize(scenario: &Scenario, m: &Metrics) -> Summary {
         m.hedges_fired.to_string(),
     );
     put("holder_lookups", m.lookups.to_string());
+    put("lookups_answered_by_a_mirror", m.mirror_lookups.to_string());
+    put(
+        "lookups_unanswered_remembered_holders_tried",
+        m.remembered_lookups.to_string(),
+    );
+    put(
+        "lookups_unanswered_nothing_to_try",
+        m.unanswered_lookups.to_string(),
+    );
     put(
         "origin_mb_for_starts_during_lookups",
         megabytes(m.hybrid_head_bytes),

@@ -17,9 +17,10 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, LocalCopy};
+use supersonic_core::holders::{self, Request, MAX_HOLDERS_IN_ANSWER, MAX_ROOTS_PER_REQUEST};
 use supersonic_core::identity::{ArtistRecord, EndorsementList};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
-use supersonic_core::playback::Timeline;
+use supersonic_core::playback::{Timeline, PREFETCH_BYTES};
 use supersonic_core::release::Anomaly;
 use supersonic_core::revocation::SignedRevocation;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseKey, Timestamp};
@@ -111,7 +112,30 @@ pub struct PlayReport {
     pub hash_failures: u32,
     /// Whether the whole copy is now complete.
     pub state: CopyState,
+    /// What asking for holders came to.
+    pub lookup: Lookup,
+    /// How many origins took this node's announcement that it holds the
+    /// track.
+    pub announced: usize,
 }
+
+/// What asking an artist's origins for holders of a track came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// Nobody was asked: the fetch was from given sources only, or what
+    /// was wanted was here already.
+    NotAsked,
+    /// An origin answered, naming this many holders.
+    Answered(usize),
+    /// No origin answered; this many holders remembered from earlier
+    /// lookups were tried instead.
+    Remembered(usize),
+    /// No origin answered, and nothing was remembered.
+    Unanswered,
+}
+
+/// How many holders a lookup asks for.
+const LOOKUP_HOLDERS: u8 = 3;
 
 /// What is settled about a release before any of its audio is fetched.
 struct Begun {
@@ -614,6 +638,134 @@ impl<T: BlobTransport> Node<T> {
         part: Part,
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<PlayReport, NodeError> {
+        self.playback(
+            manifest_hash,
+            sources,
+            false,
+            bitrate,
+            track,
+            part,
+            on_event,
+        )
+        .await
+    }
+
+    /// Like [`Node::fetch_for_playback`], finding the sources itself: the
+    /// artist's origins are asked who holds the track, and the track is
+    /// fetched from the holders they name, with the origins as the last
+    /// resort (ADR 0020).
+    ///
+    /// `origins` are tried first, then the origins the artist's profile
+    /// lists. While the lookup runs, the start of what is wanted is
+    /// fetched from an origin, so that playback does not wait for it.
+    /// If no origin answers the lookup, holders remembered from earlier
+    /// lookups are tried. Afterwards the origins are told that this node
+    /// now holds some of the track.
+    pub async fn play(
+        &self,
+        manifest_hash: Blake3Hash,
+        origins: &[PeerAddr],
+        bitrate: u32,
+        track: usize,
+        part: Part,
+        on_event: &mut (dyn FnMut(FetchEvent) + Send),
+    ) -> Result<PlayReport, NodeError> {
+        self.playback(manifest_hash, origins, true, bitrate, track, part, on_event)
+            .await
+    }
+
+    /// Asks the trackers, in order, who holds `root`, until one answers.
+    /// `None`: none did. An answer is only a list of claims: each address
+    /// is parsed, this node itself and repeats are left out, and what
+    /// remains is tried like any untrusted source.
+    async fn look_up(&self, root: Blake3Hash, trackers: &[PeerAddr]) -> Option<Vec<PeerAddr>> {
+        let me = self.transport.addr().id();
+        let request = Request::Lookup {
+            root,
+            max: LOOKUP_HOLDERS,
+        }
+        .encode()?;
+        for tracker in trackers {
+            if tracker.id() == me {
+                continue;
+            }
+            let Ok(answer) = self.transport.holders(tracker, request.clone()).await else {
+                continue;
+            };
+            let Ok(addresses) = holders::decode_holders(&answer) else {
+                continue;
+            };
+            let mut found: Vec<PeerAddr> = Vec::new();
+            for address in addresses.iter().take(MAX_HOLDERS_IN_ANSWER) {
+                let Ok(holder) = address.parse::<PeerAddr>() else {
+                    continue;
+                };
+                if holder.id() != me && found.iter().all(|other| other.id() != holder.id()) {
+                    found.push(holder);
+                }
+            }
+            return Some(found);
+        }
+        None
+    }
+
+    /// Tells `trackers` which tracks of a copy this node holds some of.
+    /// Returns how many of them list this node for at least one blob
+    /// afterwards. A tracker that is away or does not answer for the
+    /// artist is skipped; announcing again later renews.
+    pub async fn announce(
+        &self,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+        trackers: &[PeerAddr],
+    ) -> Result<usize, NodeError> {
+        let copy = self
+            .state()
+            .copy(manifest_hash, bitrate)
+            .ok_or(NodeError::NoSuchBitrate(bitrate))?;
+        let mut roots = Vec::new();
+        for (root, _) in copy.blobs() {
+            if !self.transport.local(root).await?.verified.is_empty() {
+                roots.push(root);
+            }
+        }
+        roots.sort_by_key(|root| *root.as_bytes());
+        roots.dedup();
+        roots.truncate(MAX_ROOTS_PER_REQUEST);
+        let me = self.transport.addr();
+        let request = Request::Announce {
+            address: me.to_string(),
+            roots,
+        }
+        .encode();
+        let Some(request) = request else {
+            return Ok(0);
+        };
+        let mut listed = 0;
+        for tracker in trackers {
+            if tracker.id() == me.id() {
+                continue;
+            }
+            let answer = self.transport.holders(tracker, request.clone()).await;
+            let count = answer
+                .ok()
+                .and_then(|bytes| holders::decode_count(&bytes).ok());
+            listed += usize::from(count.is_some_and(|count| count > 0));
+        }
+        Ok(listed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn playback(
+        &self,
+        manifest_hash: Blake3Hash,
+        sources: &[PeerAddr],
+        find_holders: bool,
+        bitrate: u32,
+        track: usize,
+        part: Part,
+        on_event: &mut (dyn FnMut(FetchEvent) + Send),
+    ) -> Result<PlayReport, NodeError> {
         let mut session = self.session(sources, on_event);
         let ready = self
             .state()
@@ -666,15 +818,79 @@ impl<T: BlobTransport> Node<T> {
         };
         let what = format!("track {} \"{}\"", track + 1, described.title);
         let limit = SizeLimit::Exactly(rendition.size);
-        let fetched = session
-            .part(
-                rendition.blake3_root,
-                limit,
-                Some(wanted.clone()),
-                &what,
-                true,
-            )
-            .await;
+        let root = rendition.blake3_root;
+
+        // Finding holders. The trackers are the origins given and those
+        // the artist's profile lists. Nobody is asked if what is wanted is
+        // here already.
+        let mut lookup = Lookup::NotAsked;
+        let mut trackers: Vec<PeerAddr> = Vec::new();
+        if find_holders {
+            trackers = sources.to_vec();
+            for origin in self.origins_of(&manifest.key().artist_id) {
+                if trackers.iter().all(|known| known.id() != origin.id()) {
+                    session.sources.push(SourceReport {
+                        peer: origin.clone(),
+                        bytes: 0,
+                        outcome: SourceOutcome::Unused,
+                    });
+                    trackers.push(origin);
+                }
+            }
+        }
+        let held = self.transport.local(root).await?;
+        let here = held.size == Some(rendition.size) && covered(&held.verified, &wanted);
+        let mut head = Ok(false);
+        if find_holders && !here {
+            // The start comes from an origin while the lookup runs, so
+            // that playback does not wait for the lookup.
+            let start = wanted.start..wanted.end.min(wanted.start.saturating_add(PREFETCH_BYTES));
+            let (fetched, found) = tokio::join!(
+                session.part(root, limit, Some(start), &what, true),
+                self.look_up(root, &trackers),
+            );
+            head = fetched;
+            let holders = match found {
+                Some(found) => {
+                    lookup = Lookup::Answered(found.len());
+                    self.state().remember_holders(root, &found);
+                    found
+                }
+                None => {
+                    let remembered = self.state().remembered_holders(&root);
+                    lookup = match remembered.len() {
+                        0 => Lookup::Unanswered,
+                        count => Lookup::Remembered(count),
+                    };
+                    remembered
+                }
+            };
+            // Holders first, the origins after them.
+            let known = |sources: &[SourceReport], peer: &PeerAddr| {
+                sources.iter().any(|source| source.peer.id() == peer.id())
+            };
+            let mut first = Vec::new();
+            for holder in holders {
+                if !known(&session.sources, &holder) && !known(&first, &holder) {
+                    first.push(SourceReport {
+                        peer: holder,
+                        bytes: 0,
+                        outcome: SourceOutcome::Unused,
+                    });
+                }
+            }
+            session.sources.splice(0..0, first);
+        }
+        let fetched = match head {
+            // The start could not be had from any origin. Holders may
+            // still have all of it.
+            Ok(_) | Err(NodeError::NoSource { .. }) => {
+                session
+                    .part(root, limit, Some(wanted.clone()), &what, true)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         // The artwork, once the audio is on its way; a player can do
         // without it, so failing to get it fails nothing.
         if first_time && fetched.is_ok() {
@@ -694,7 +910,15 @@ impl<T: BlobTransport> Node<T> {
         let state = self
             .copy_state(manifest_hash, bitrate)
             .expect("the copy was just stored");
+        // Whoever asks the origins next can be sent here.
+        let announced = if find_holders && lookup != Lookup::NotAsked {
+            self.announce(manifest_hash, bitrate, &trackers).await?
+        } else {
+            0
+        };
         Ok(PlayReport {
+            lookup,
+            announced,
             wanted,
             time_to_first_audio: session.first_audio,
             elapsed: session.started.elapsed(),

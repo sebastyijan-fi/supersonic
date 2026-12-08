@@ -332,3 +332,24 @@ nothing tuned; lookup and hybrid start on unless stated.
   simulator got `lookup_mirrors` and `remember_holders`; with both off
   the output is byte-identical to the build before the change (checked
   on two short scenarios). Eleven runs are going in the background.
+- **M4 fetching merged to `main`** (PR #3; CI green; fast-forward).
+- **M4, holder lookup** (branch `m4-lookup`; ADR 0020 point 1):
+  - Core: `holders`, the tracker's table with bounds on everything a
+    stranger can make it keep, and the announce, withdraw and lookup
+    messages. Property tests on the table and the decoders.
+  - Transport: ALPN `supersonic/holders/0`; the handler is told the
+    asker's key as the connection proved it.
+  - Node: an origin (or a node the profile's `origins` names) answers
+    for its artist's audio only. `Node::play` asks for holders while an
+    origin sends the first 32 KiB, fetches the rest from the holders,
+    remembers them, and announces. Tests with real nodes: second
+    listener served by the first; origin down, remembered holder used;
+    a mirror standing in; what an origin refuses (another's address,
+    other blobs, before release, after revocation, after a day).
+  - **Flagged, wire format:** `docs/spec/holders.md`.
+  - **Flagged, deviation from ADR 0020:** per-artist device identifiers
+    are not built, because a dialable holder needs a network identity
+    and one per artist is one endpoint per artist. Proposed ADR 0021 and
+    question 5. I stopped that line there.
+  - Known gap, written into the spec: announcements are unchecked, so a
+    blob's list can be filled with keys that serve nothing.

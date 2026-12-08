@@ -503,7 +503,8 @@ async fn a_range_is_fetched_read_and_passed_on_before_the_rest_is_here() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_holders_protocol_carries_requests_and_names_who_asks() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let seen: Arc<Mutex<Vec<(PublicKey, Vec<u8>)>>> = Arc::default();
+    type Asked = Vec<(PublicKey, Vec<u8>)>;
+    let seen: Arc<Mutex<Asked>> = Arc::default();
     let log = seen.clone();
     let a = IrohBlobs::start(IrohBlobsConfig {
         holders: Arc::new(move |asker, request| {

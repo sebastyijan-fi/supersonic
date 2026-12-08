@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
+use supersonic_core::holders::{self, HolderTable, Request};
 use supersonic_core::identity::{
     ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
 };
@@ -11,7 +12,7 @@ use supersonic_core::manifest::SignedManifest;
 use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseError, ReleaseRecord};
 use supersonic_core::revocation::SignedRevocation;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
-use supersonic_net::RevocationAnswer;
+use supersonic_net::{PeerAddr, RevocationAnswer};
 
 use crate::ReleaseInfo;
 
@@ -103,6 +104,18 @@ pub(crate) struct State {
     /// data, never persisted.
     last_checks: HashMap<ReleaseKey, Timestamp>,
     anomalies: Vec<Anomaly>,
+    /// This node's own key on the network, once the transport is up.
+    me: Option<PublicKey>,
+    /// Who has told this node that they hold which blob. Kept only for
+    /// blobs this node answers for (see [`State::tracked_roots`]). In
+    /// memory only.
+    holders: HolderTable,
+    /// How many lookups have been answered: which holders an answer
+    /// names rotates with it.
+    lookups: u64,
+    /// Holders that lookups named to this node, by blob, as addresses.
+    /// Tried when no origin answers. In memory only.
+    remembered: HashMap<Blake3Hash, Vec<String>>,
     revocation_grace_secs: u64,
 }
 
@@ -115,8 +128,165 @@ impl State {
             keys: HashSet::new(),
             last_checks: HashMap::new(),
             anomalies: Vec::new(),
+            me: None,
+            holders: HolderTable::default(),
+            lookups: 0,
+            remembered: HashMap::new(),
             revocation_grace_secs,
         }
+    }
+
+    pub(crate) fn set_identity(&mut self, me: PublicKey) {
+        self.me = Some(me);
+    }
+
+    /// The origins an artist's current profile lists, in its order, as
+    /// far as they are addresses this node can read.
+    pub(crate) fn origins_of(&self, artist: &ArtistId) -> Vec<PeerAddr> {
+        self.artists
+            .get(artist)
+            .and_then(ArtistRecord::head)
+            .map(|profile| {
+                profile
+                    .profile()
+                    .origins
+                    .iter()
+                    .filter_map(|origin| origin.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether this node keeps the list of holders for an artist: it is
+    /// where the artist's releases are made, or the artist's current
+    /// profile lists it among the origins.
+    fn tracks_artist(&self, artist: &ArtistId) -> bool {
+        self.is_authority(artist)
+            || self.me.is_some_and(|me| {
+                self.origins_of(artist)
+                    .iter()
+                    .any(|origin| origin.id() == me)
+            })
+    }
+
+    /// The blobs this node answers lookups for and takes announcements
+    /// of: the audio of releases of artists it tracks, as far as other
+    /// nodes may serve it now (released, not revoked, in good standing).
+    fn tracked_roots(&self, now: Timestamp) -> HashSet<Blake3Hash> {
+        let mut roots = HashSet::new();
+        for record in self.records.values() {
+            if record.is_revoked()
+                || !self.tracks_artist(&record.key().artist_id)
+                || !self.in_good_standing(record, now)
+            {
+                continue;
+            }
+            for manifest in record.manifests() {
+                if now < manifest.release_at() {
+                    continue;
+                }
+                roots.extend(
+                    manifest
+                        .manifest()
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.renditions)
+                        .map(|rendition| rendition.blake3_root),
+                );
+            }
+        }
+        roots
+    }
+
+    /// Answers one request on the holders protocol from the peer whose
+    /// key the transport authenticated. `None`: not a request, or not one
+    /// this node answers.
+    ///
+    /// An announcement counts only if the address it gives names the key
+    /// that made it, so that nobody is listed by anyone else, and only for
+    /// blobs this node tracks. A lookup for any other blob gets no answer,
+    /// which tells the asker to try elsewhere; a tracked blob that nobody
+    /// has announced gets an empty list.
+    pub(crate) fn answer_holders(
+        &mut self,
+        asker: &PublicKey,
+        request: &[u8],
+        now: Timestamp,
+    ) -> Option<Vec<u8>> {
+        match Request::decode(request).ok()? {
+            Request::Announce { address, roots } => {
+                let named: PeerAddr = address.parse().ok()?;
+                if named.id() != *asker {
+                    return None;
+                }
+                let tracked = self.tracked_roots(now);
+                let mut listed = 0;
+                for root in roots {
+                    if tracked.contains(&root) && self.holders.announce(*asker, &address, root, now)
+                    {
+                        listed += 1;
+                    }
+                }
+                Some(holders::encode_count(listed))
+            }
+            Request::Withdraw { roots } => {
+                for root in roots {
+                    self.holders.withdraw(*asker, root);
+                }
+                Some(holders::encode_count(0))
+            }
+            Request::Lookup { root, max } => {
+                if !self.tracked_roots(now).contains(&root) {
+                    return None;
+                }
+                self.lookups = self.lookups.wrapping_add(1);
+                let found = self
+                    .holders
+                    .lookup(root, *asker, usize::from(max), now, self.lookups);
+                Some(holders::encode_holders(&found))
+            }
+        }
+    }
+
+    /// How many announcements this node keeps.
+    pub(crate) fn holders_listed(&self) -> usize {
+        self.holders.len()
+    }
+
+    /// Drops announcements that no longer count.
+    pub(crate) fn expire_holders(&mut self, now: Timestamp) {
+        self.holders.expire(now);
+    }
+
+    /// Remembers the holders a lookup named for a blob, newest first.
+    pub(crate) fn remember_holders(&mut self, root: Blake3Hash, found: &[PeerAddr]) {
+        // A bound on what lookups can make this node keep.
+        const BLOBS: usize = 4096;
+        const PER_BLOB: usize = 4;
+        if found.is_empty() {
+            return;
+        }
+        if self.remembered.len() >= BLOBS && !self.remembered.contains_key(&root) {
+            self.remembered.clear();
+        }
+        let list = self.remembered.entry(root).or_default();
+        let mut merged: Vec<String> = found.iter().map(PeerAddr::to_string).collect();
+        for address in list.drain(..) {
+            let known = address.parse::<PeerAddr>().ok().map(|addr| addr.id());
+            if !found.iter().any(|addr| Some(addr.id()) == known) {
+                merged.push(address);
+            }
+        }
+        merged.truncate(PER_BLOB);
+        *list = merged;
+    }
+
+    /// The holders remembered for a blob.
+    pub(crate) fn remembered_holders(&self, root: &Blake3Hash) -> Vec<PeerAddr> {
+        self.remembered
+            .get(root)
+            .map(|list| list.iter().filter_map(|a| a.parse().ok()).collect())
+            .unwrap_or_default()
     }
 
     pub(crate) fn add_key(&mut self, key: PublicKey) {

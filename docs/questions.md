@@ -137,3 +137,11 @@ import. I will build `.data` unless you say otherwise.
 The starter feeds and who chooses them; whether an origin's signature
 on its catalogue is enough; SQLite in the desktop app; whether
 upcoming releases are listed. None blocks the transfer layer.
+
+## 14. The exact form of the `supersonic.zone` names
+
+Decided: `supersonic.zone` is the namespace (2026-12-08). Proposed
+form, to confirm: `supersonic.zone/<name>/<version>` for signing tags
+and ALPNs (for example `supersonic.zone/manifest/v0`), and
+`zone.supersonic.desktop` as the app's identifier. Applied with the
+freeze, since it changes every signature and test vector.

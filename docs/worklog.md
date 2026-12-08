@@ -996,3 +996,12 @@ command line (the desktop app still runs on the mock).
   anyone.
 - CI: one job hung in the runner's package installation before any of
   our steps; cancelled and rerun. Nothing of ours.
+
+## 2026-12-08, eleventh session
+
+- **Decided by the architect: the `supersonic.zone` namespace** for
+  protocol names and app identifiers. Recorded on the freeze checklist
+  with what it touches; not applied. The exact form is question 14.
+- Asked and not yet answered: whether to pause the transfer layer
+  after step 1 and connect the desktop app to the real node first, and
+  whether ADR 0025 is accepted.

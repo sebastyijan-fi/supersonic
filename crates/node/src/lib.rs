@@ -30,13 +30,14 @@ use supersonic_core::identity::{
 };
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{ManifestError, SignedManifest, MAX_MANIFEST_BYTES};
+use supersonic_core::pairing;
 use supersonic_core::release::{Anomaly, ManifestOutcome, ReleaseState};
 use supersonic_core::revocation::{
     Revocation, RevocationError, SignedRevocation, MAX_REVOCATION_BYTES,
 };
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 use supersonic_net::{
-    BlobTransport, IrohBlobs, IrohBlobsConfig, PeerAddr, Reachability, TransportError,
+    BlobTransport, IrohBlobs, IrohBlobsConfig, PeerAddr, Reachability, SizeLimit, TransportError,
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_GC_INTERVAL, DEFAULT_IDLE_TIMEOUT,
 };
 
@@ -44,9 +45,9 @@ pub use fetch::{
     FetchEvent, FetchReport, Lookup, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
     DEFAULT_REFRESH_INTERVAL_SECS,
 };
-use state::{Rechecked, Refused, State};
-use storage::Signed;
+use state::{OriginWork, Rechecked, Refused, State};
 pub use storage::{random_seed, KEY_FILES_ARE_PRIVATE};
+use storage::{Pairing, Signed};
 
 /// Supplies the current time to the node.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
@@ -153,6 +154,12 @@ pub enum NodeError {
     /// That part of the track is not here, or may not be played now.
     #[error("that part of the track is not held, or may not be played now")]
     NotHeld,
+    /// This node has not paired with an origin for the artist.
+    #[error("no origin is paired for artist {0}")]
+    NoOrigin(ArtistId),
+    /// An origin refused, or its answer made no sense.
+    #[error("the origin refused: {0}")]
+    OriginRefused(String),
     /// The release has no rendition at that bitrate.
     #[error("the release has no {0} bit/s rendition for every track")]
     NoSuchBitrate(u32),
@@ -251,6 +258,10 @@ impl Node<IrohBlobs> {
         let revocation_state = state.clone();
         // And every question about an artist's identity.
         let artist_state = state.clone();
+        // And what a paired device tells this node, as an origin, to do.
+        let origin_state = state.clone();
+        let origin_clock = config.clock.clone();
+        let early_clock = config.clock.clone();
         // And every announcement of, and lookup for, who holds what.
         let holder_state = state.clone();
         let holder_clock = config.clock.clone();
@@ -272,10 +283,17 @@ impl Node<IrohBlobs> {
             holders: Arc::new(move |asker, request| {
                 locked(&holder_state).answer_holders(asker, request, holder_clock())
             }),
+            origin: Arc::new(move |asker, request| {
+                locked(&origin_state).answer_origin(asker, request, origin_clock())
+            }),
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
                 *node_key_seed,
-                Arc::new(move |root, _asker| locked(&gate_state).may_serve(root, gate_clock())),
+                Arc::new(move |root, asker| {
+                    let state = locked(&gate_state);
+                    state.may_serve(root, gate_clock())
+                        || state.may_send_early(root, asker, early_clock())
+                }),
             )
         })
         .await?;
@@ -313,6 +331,22 @@ impl<T: BlobTransport> Node<T> {
 
         for key in storage::load_artist_keys(&dir, &mut quarantined)? {
             self.state().add_key(key.public());
+        }
+        // Pairings. One that cannot be read is no pairing: the artist
+        // pairs again.
+        for (artist, text) in storage::load_pairings(&dir, Pairing::Device)? {
+            let device = text.trim().parse::<PeerAddr>();
+            if let (Ok(artist), Ok(device)) = (artist.parse::<ArtistId>(), device) {
+                self.state().set_paired_device(artist, device.id());
+            }
+        }
+        for (artist, text) in storage::load_pairings(&dir, Pairing::Origins)? {
+            let Ok(artist) = artist.parse::<ArtistId>() else {
+                continue;
+            };
+            for origin in text.lines().filter_map(|line| line.trim().parse().ok()) {
+                self.state().add_paired_origin(artist, origin);
+            }
         }
         // Artists first: nothing signed in an artist's name can be checked
         // without the genesis document and the profile chain.
@@ -728,6 +762,9 @@ impl<T: BlobTransport> Node<T> {
         }
         .sign(&key);
         self.apply_revocation(&revocation).await?;
+        // The artist's origins are told at once, as far as they can be
+        // reached; `sync_origins` catches up the ones that were away.
+        self.sync_origins(artist).await.ok();
         Ok(revocation)
     }
 
@@ -821,6 +858,273 @@ impl<T: BlobTransport> Node<T> {
             .await?;
         written.push(artwork);
         Ok(written)
+    }
+
+    /// As an origin: opens an offer to pair and returns the one-time code
+    /// to show. It replaces any earlier offer, lasts a quarter of an hour,
+    /// takes a few wrong tries, and is used up by the first device that
+    /// pairs with it.
+    pub fn offer_pairing(&self) -> String {
+        let random = zeroize::Zeroizing::new(storage::random_seed());
+        self.state().offer_pairing(&random, self.now())
+    }
+
+    /// As an origin: the artists a device has paired this node for.
+    pub fn paired_artists(&self) -> Vec<ArtistId> {
+        self.state().paired_artists()
+    }
+
+    /// As an artist's device: the origins paired with for an artist.
+    pub fn paired_origins(&self, artist: &ArtistId) -> Vec<PeerAddr> {
+        self.state().paired_origins(artist)
+    }
+
+    async fn ask_origin(
+        &self,
+        origin: &PeerAddr,
+        request: pairing::Request,
+    ) -> Result<pairing::Answer, NodeError> {
+        let request = request
+            .encode()
+            .ok_or_else(|| NodeError::OriginRefused("the request cannot be sent".into()))?;
+        let answer = self
+            .transport
+            .origin_request(origin, request)
+            .await
+            .map_err(|error| NodeError::OriginRefused(error.to_string()))?;
+        pairing::Answer::decode(&answer)
+            .map_err(|_| NodeError::OriginRefused("its answer is not one".into()))
+    }
+
+    /// As an artist's device: pairs with the origin at `origin`, using the
+    /// code the origin showed, for an artist whose signing key this node
+    /// holds. From then on the origin does what this device tells it
+    /// about that artist, and this device sends it the artist's releases,
+    /// also ahead of their date.
+    ///
+    /// The origin is dialled by the key in its address, so the code is
+    /// sent to that server and no other.
+    pub async fn pair(
+        &self,
+        origin: &PeerAddr,
+        code: &str,
+        artist: ArtistId,
+    ) -> Result<(), NodeError> {
+        let record = self
+            .artist(&artist)
+            .ok_or(NodeError::UnknownArtist(artist))?;
+        let signing_key = record.signing_key();
+        let key = self
+            .artist_keys()?
+            .into_iter()
+            .find(|key| key.public() == signing_key)
+            .ok_or(NodeError::NoArtistKey(artist))?;
+        let me = self.transport.addr().id();
+        let signature = pairing::sign_pairing(&key, &origin.id(), &me, &artist);
+        let request = pairing::Request::Pair {
+            code: code.to_owned(),
+            chain: record.to_message(),
+            signature,
+        };
+        match self.ask_origin(origin, request).await? {
+            pairing::Answer::Ok => {}
+            pairing::Answer::Refused(pairing::Refusal::BadCode) => {
+                return Err(NodeError::OriginRefused(
+                    "the code is wrong, used or out of time".into(),
+                ))
+            }
+            other => return Err(NodeError::OriginRefused(format!("{other:?}"))),
+        }
+        self.state().add_paired_origin(artist, origin.clone());
+        let text: Vec<String> = self
+            .paired_origins(&artist)
+            .iter()
+            .map(PeerAddr::to_string)
+            .collect();
+        storage::store_pairing(&self.data_dir, Pairing::Origins, &artist, &text.join("\n"))?;
+        Ok(())
+    }
+
+    /// As an artist's device: brings the artist's paired origins up to
+    /// date with the profile chain and every revocation held. Returns how
+    /// many origins took all of it. An origin that is away is skipped;
+    /// calling again later catches it up.
+    pub async fn sync_origins(&self, artist: ArtistId) -> Result<usize, NodeError> {
+        let record = self
+            .artist(&artist)
+            .ok_or(NodeError::UnknownArtist(artist))?;
+        let revocations = self.state().revocations_of(&artist);
+        let mut reached = 0;
+        for origin in self.paired_origins(&artist) {
+            let mut requests = vec![pairing::Request::Profile {
+                chain: record.to_message(),
+            }];
+            requests.extend(
+                revocations
+                    .iter()
+                    .map(|revocation| pairing::Request::Revocation {
+                        signed: revocation.as_bytes().to_vec(),
+                    }),
+            );
+            let mut all = true;
+            for request in requests {
+                let answer = self.ask_origin(&origin, request).await;
+                all &= matches!(answer, Ok(pairing::Answer::Ok));
+            }
+            reached += usize::from(all);
+        }
+        Ok(reached)
+    }
+
+    /// As an artist's device: tells every origin paired for the release's
+    /// artist to fetch the release from this node, all renditions, also
+    /// ahead of its release date. This node has to stay reachable until
+    /// the origins have it ([`Node::push_status`]). Returns, per origin,
+    /// whether it took the request.
+    pub async fn push(
+        &self,
+        manifest_hash: Blake3Hash,
+    ) -> Result<Vec<(PeerAddr, Result<(), String>)>, NodeError> {
+        let manifest = self
+            .state()
+            .manifest(&manifest_hash)
+            .ok_or(NodeError::UnknownManifest(manifest_hash))?;
+        let artist = manifest.key().artist_id;
+        let origins = self.paired_origins(&artist);
+        if origins.is_empty() {
+            return Err(NodeError::NoOrigin(artist));
+        }
+        self.sync_origins(artist).await?;
+        let address = self.transport.addr().to_string();
+        let mut results = Vec::new();
+        for origin in origins {
+            let request = pairing::Request::Push {
+                manifest: manifest_hash,
+                address: address.clone(),
+            };
+            let result = match self.ask_origin(&origin, request).await {
+                Ok(pairing::Answer::Ok) => Ok(()),
+                Ok(other) => Err(format!("{other:?}")),
+                Err(error) => Err(error.to_string()),
+            };
+            results.push((origin, result));
+        }
+        Ok(results)
+    }
+
+    /// As an artist's device: how far each paired origin is with a
+    /// release it was told to fetch. `None`: the origin did not answer.
+    pub async fn push_status(
+        &self,
+        manifest_hash: Blake3Hash,
+    ) -> Result<Vec<(PeerAddr, Option<pairing::PushState>)>, NodeError> {
+        let manifest = self
+            .state()
+            .manifest(&manifest_hash)
+            .ok_or(NodeError::UnknownManifest(manifest_hash))?;
+        let mut states = Vec::new();
+        for origin in self.paired_origins(&manifest.key().artist_id) {
+            let request = pairing::Request::Status {
+                manifest: manifest_hash,
+            };
+            let state = match self.ask_origin(&origin, request).await {
+                Ok(pairing::Answer::Status(state)) => Some(state),
+                _ => None,
+            };
+            states.push((origin, state));
+        }
+        Ok(states)
+    }
+
+    /// As an origin: does what paired devices have asked for since the
+    /// last call (take in a profile, record a pairing, fetch a release,
+    /// apply a revocation), in the order asked. Returns how many things
+    /// were done. An origin calls this in a loop.
+    pub async fn process_origin_work(&self) -> Result<usize, NodeError> {
+        let mut done = 0;
+        loop {
+            let work = self.state().take_work();
+            let Some(work) = work else {
+                return Ok(done);
+            };
+            match work {
+                // Whatever is wrong with what a device sent is the
+                // device's to find out; it stops nothing else.
+                OriginWork::Artist(record) => {
+                    self.adopt_artist(&record).await.ok();
+                }
+                OriginWork::Paired { artist, device } => {
+                    let text = PeerAddr::new(device, Vec::new(), Vec::new()).to_string();
+                    storage::store_pairing(&self.data_dir, Pairing::Device, &artist, &text)?;
+                }
+                OriginWork::Revocation(revocation) => {
+                    self.apply_revocation(&revocation).await.ok();
+                }
+                OriginWork::Fetch {
+                    manifest,
+                    source,
+                    device,
+                } => {
+                    let state = self.fetch_pushed(manifest, &source, &device).await;
+                    self.state().set_push_state(manifest, state);
+                }
+            }
+            done += 1;
+        }
+    }
+
+    /// Fetches a release a paired device pushed, every rendition, whether
+    /// or not its date has passed. The manifest comes first and alone: a
+    /// device may push only releases of an artist it speaks for.
+    async fn fetch_pushed(
+        &self,
+        manifest_hash: Blake3Hash,
+        source: &PeerAddr,
+        device: &PublicKey,
+    ) -> pairing::PushState {
+        let failed = |why: String| pairing::PushState::Failed(why);
+        let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
+        let known = self.state().manifest(&manifest_hash).is_some();
+        if let Err(error) = self
+            .transport
+            .fetch(source, manifest_hash, limit, &mut |_| {})
+            .await
+        {
+            return failed(format!("the manifest: {error}"));
+        }
+        let manifest = match self.transport.read(manifest_hash).await {
+            Ok(bytes) => SignedManifest::decode(&bytes).ok(),
+            Err(_) => None,
+        };
+        let allowed = manifest
+            .as_ref()
+            .is_some_and(|m| self.state().speaks_for(device, &m.key().artist_id));
+        let Some(manifest) = manifest.filter(|_| allowed) else {
+            if !known {
+                self.discard(&[manifest_hash]).await.ok();
+            }
+            return failed("not a release of an artist that device speaks for".into());
+        };
+        // The bitrates every track has.
+        let tracks = &manifest.manifest().tracks;
+        let mut bitrates: Vec<u32> = tracks
+            .first()
+            .map(|track| track.renditions.iter().map(|r| r.bitrate).collect())
+            .unwrap_or_default();
+        bitrates.retain(|bitrate| {
+            tracks
+                .iter()
+                .all(|track| track.renditions.iter().any(|r| r.bitrate == *bitrate))
+        });
+        for bitrate in bitrates {
+            let fetched = self
+                .fetch_early(manifest_hash, std::slice::from_ref(source), bitrate)
+                .await;
+            if let Err(error) = fetched {
+                return failed(format!("{error}"));
+            }
+        }
+        pairing::PushState::Held
     }
 
     /// The origins an artist's current profile lists, in the order to try

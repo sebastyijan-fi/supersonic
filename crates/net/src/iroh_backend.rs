@@ -27,12 +27,13 @@ use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
 use supersonic_core::holders::{MAX_ANSWER_BYTES, MAX_REQUEST_BYTES};
 use supersonic_core::identity::MAX_CHAIN_MESSAGE_BYTES;
+use supersonic_core::pairing;
 use supersonic_core::revocation::MAX_REVOCATION_BYTES;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 
 use crate::transport::{
-    ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, PeerAddr,
-    RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
+    ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, OriginService,
+    PeerAddr, RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
 };
 
 /// Default limit on the time to establish a connection to a peer.
@@ -68,6 +69,12 @@ const ARTIST_ALPN: &[u8] = b"supersonic/artist/0";
 /// A request that is not answered gets an empty answer.
 const HOLDERS_ALPN: &[u8] = b"supersonic/holders/0";
 
+/// Our own protocol between an artist's device and the artist's origin:
+/// pairing, and then what the device tells the origin to do. One request
+/// per stream, answered on the same stream; both are the messages of
+/// `supersonic_core::pairing`.
+const ORIGIN_ALPN: &[u8] = b"supersonic/origin/0";
+
 /// Most connections kept open for reuse.
 const MAX_CACHED_CONNECTIONS: usize = 32;
 
@@ -102,6 +109,8 @@ pub struct IrohBlobsConfig {
     pub artists: ArtistSource,
     /// Answers the holders protocol. By default nothing is answered.
     pub holders: HolderService,
+    /// Answers the origin protocol. By default nothing is answered.
+    pub origin: OriginService,
     /// Limit on the time to establish a connection.
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
@@ -121,6 +130,7 @@ impl IrohBlobsConfig {
             revocations: Arc::new(|_| RevocationAnswer::CannotSay),
             artists: Arc::new(|_| None),
             holders: Arc::new(|_, _| None),
+            origin: Arc::new(|_, _| None),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
@@ -212,23 +222,24 @@ impl ProtocolHandler for ArtistHandler {
     }
 }
 
-/// Serves [`HOLDERS_ALPN`].
+/// Serves [`HOLDERS_ALPN`] and [`ORIGIN_ALPN`]: a request of at most so
+/// many bytes, handed to a service with the asker's key.
 #[derive(Clone)]
-struct HoldersHandler(HolderService);
+struct ServiceHandler(HolderService, usize);
 
-impl fmt::Debug for HoldersHandler {
+impl fmt::Debug for ServiceHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HoldersHandler")
+        f.write_str("ServiceHandler")
     }
 }
 
-impl ProtocolHandler for HoldersHandler {
+impl ProtocolHandler for ServiceHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         // The key the peer proved it holds when it connected.
         let asker = PublicKey::from_bytes(*connection.remote_id().as_bytes());
         while let Ok((mut send, mut recv)) = connection.accept_bi().await {
             // A request over the limit is not read to its end.
-            let answer = match recv.read_to_end(MAX_REQUEST_BYTES).await {
+            let answer = match recv.read_to_end(self.1).await {
                 Ok(request) => (self.0)(&asker, &request).unwrap_or_default(),
                 Err(_) => Vec::new(),
             };
@@ -359,7 +370,14 @@ impl IrohBlobs {
             .accept(iroh_blobs::ALPN, blobs)
             .accept(STATUS_ALPN, StatusHandler(config.revocations))
             .accept(ARTIST_ALPN, ArtistHandler(config.artists))
-            .accept(HOLDERS_ALPN, HoldersHandler(config.holders))
+            .accept(
+                HOLDERS_ALPN,
+                ServiceHandler(config.holders, MAX_REQUEST_BYTES),
+            )
+            .accept(
+                ORIGIN_ALPN,
+                ServiceHandler(config.origin, pairing::MAX_REQUEST_BYTES),
+            )
             .spawn();
         Ok(Self {
             router,
@@ -460,6 +478,39 @@ impl IrohBlobs {
 }
 
 impl IrohBlobs {
+    /// One request and one answer on one of our own protocols.
+    async fn ask(
+        &self,
+        peer: &PeerAddr,
+        alpn: &'static [u8],
+        request: Vec<u8>,
+        max_answer: usize,
+    ) -> Result<Vec<u8>, FetchError> {
+        let connection = self.connection(peer, alpn).await?;
+        let exchange = async {
+            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
+            send.write_all(&request).await.map_err(|e| e.to_string())?;
+            send.finish().map_err(|e| e.to_string())?;
+            recv.read_to_end(max_answer)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        match self.within_idle(exchange).await {
+            Ok(Ok(answer)) if answer.is_empty() => Err(FetchError::Unavailable(
+                "the peer does not answer that".into(),
+            )),
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(error)) => {
+                self.abandon(&connection);
+                Err(FetchError::Unreachable(error))
+            }
+            Err(stalled) => {
+                self.abandon(&connection);
+                Err(stalled)
+            }
+        }
+    }
+
     /// Fetches what is missing of a blob, or of one range of it, from a
     /// peer. See [`BlobTransport::fetch`] and [`BlobTransport::fetch_range`].
     async fn fetch_part(
@@ -791,29 +842,17 @@ impl BlobTransport for IrohBlobs {
     }
 
     async fn holders(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>, FetchError> {
-        let connection = self.connection(peer, HOLDERS_ALPN).await?;
-        let exchange = async {
-            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
-            send.write_all(&request).await.map_err(|e| e.to_string())?;
-            send.finish().map_err(|e| e.to_string())?;
-            recv.read_to_end(MAX_ANSWER_BYTES)
-                .await
-                .map_err(|e| e.to_string())
-        };
-        match self.within_idle(exchange).await {
-            Ok(Ok(answer)) if answer.is_empty() => Err(FetchError::Unavailable(
-                "the peer does not answer that".into(),
-            )),
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(error)) => {
-                self.abandon(&connection);
-                Err(FetchError::Unreachable(error))
-            }
-            Err(stalled) => {
-                self.abandon(&connection);
-                Err(stalled)
-            }
-        }
+        self.ask(peer, HOLDERS_ALPN, request, MAX_ANSWER_BYTES)
+            .await
+    }
+
+    async fn origin_request(
+        &self,
+        peer: &PeerAddr,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>, FetchError> {
+        self.ask(peer, ORIGIN_ALPN, request, pairing::MAX_ANSWER_BYTES)
+            .await
     }
 
     async fn fetch(

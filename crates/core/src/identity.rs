@@ -1385,7 +1385,7 @@ mod tests {
         signer: &SecretKey,
         edit: impl FnOnce(&mut Profile),
     ) -> SignedProfile {
-        let mut profile = draft(&record, NOW);
+        let mut profile = draft(record, NOW);
         edit(&mut profile);
         let signed = profile.sign(signer).unwrap();
         let mut chain = record.chain().to_vec();
@@ -1537,7 +1537,7 @@ mod tests {
     // ---- profile ----
 
     fn full_profile(record: &ArtistRecord) -> Profile {
-        let mut profile = draft(&record, NOW);
+        let mut profile = draft(record, NOW);
         profile.delegated = vec![
             Delegate {
                 key: secret(20).public(),

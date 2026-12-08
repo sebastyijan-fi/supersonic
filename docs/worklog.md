@@ -450,3 +450,12 @@ session").
   the profile's encoding and to the test vectors, before any real
   profile exists. `supersonic keygen --name` signs the artist's first
   profile; `supersonic rename` changes the name.
+- **A flaky test, not explained.** One CI run of
+  `rotation_reaches_listeners_and_earlier_releases_need_the_endorsement_list`
+  (`crates/node/tests/identity.rs`, from the identity work) failed with
+  `TransportError("encode error: Io(Kind(NotFound)): entity not found")`
+  when a new listener fetched from another listener right after that
+  one's refresh. The same commit passed in the parallel run and on
+  rerun, and it has not failed locally. It looks like a blob being read
+  while the store drops it (the tests collect garbage every 100 ms). Not
+  found; to be looked at.

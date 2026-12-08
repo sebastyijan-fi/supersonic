@@ -275,7 +275,7 @@ impl Node<IrohBlobs> {
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
                 *node_key_seed,
-                Arc::new(move |root| locked(&gate_state).may_serve(root, gate_clock())),
+                Arc::new(move |root, _asker| locked(&gate_state).may_serve(root, gate_clock())),
             )
         })
         .await?;

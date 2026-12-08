@@ -163,9 +163,12 @@ impl SizeLimit {
 }
 
 /// Decides, at the moment a peer asks, whether the blob with this root may
-/// be served. The transport serves nothing the gate does not allow, and
-/// never anything it has not itself verified.
-pub type ServeGate = Arc<dyn Fn(&Blake3Hash) -> bool + Send + Sync>;
+/// be served to that peer. The peer is named by the key its connection
+/// proved, or `None` if the transport could not tell who is asking; a
+/// gate that serves something to particular peers only must refuse then.
+/// The transport serves nothing the gate does not allow, and never
+/// anything it has not itself verified.
+pub type ServeGate = Arc<dyn Fn(&Blake3Hash, Option<&PublicKey>) -> bool + Send + Sync>;
 
 /// What a node tells a peer that asks about a revocation of a release.
 #[derive(Clone, Debug, PartialEq, Eq)]

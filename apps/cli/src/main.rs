@@ -82,7 +82,21 @@ struct PublishArgs {
 enum Command {
     /// Create an artist identity: a signing key, stored in the data
     /// directory, and a recovery key, shown once and stored nowhere.
-    Keygen,
+    Keygen {
+        /// What the artist is called. It can be changed later with
+        /// `rename`; it is a label, and the artist id is the identity.
+        #[arg(long)]
+        name: String,
+    },
+    /// Change what an artist is called.
+    Rename {
+        /// The new name.
+        name: String,
+        /// The artist. Required when the data directory holds the signing
+        /// key of more than one artist.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+    },
     /// Encode one lossless file (WAV, FLAC) to Opus 64k and 128k and report
     /// its loudness. Needs ffmpeg with libopus.
     Ingest {
@@ -159,6 +173,10 @@ enum Command {
         /// Do it.
         #[arg(long)]
         yes: bool,
+        /// The artist's name, if the artist has never had a profile (an
+        /// identity made by an early version of this tool).
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Ask the servers paired for an artist how they are doing.
     Server {
@@ -297,7 +315,7 @@ fn own_artist(node: &Node, wanted: Option<ArtistId>) -> Result<(ArtistId, Secret
 
 /// Creates an artist identity on the node. The signing key is stored in
 /// the data directory. The recovery key is printed and stored nowhere.
-async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
+async fn keygen(node: &Node, data_dir: &Path, name: &str) -> Result<()> {
     let signing_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
     let recovery_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
     let signing = SecretKey::from_seed(*signing_seed);
@@ -313,6 +331,10 @@ async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
     .sign(&signing, &recovery)?;
     node.add_artist_key(*signing_seed)?;
     let artist = node.add_artist(genesis).await?;
+    // The artist's first profile: every profile has a name.
+    node.set_name(artist, name)
+        .await
+        .context("the name was not accepted")?;
     let recovery_hex: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
         recovery_seed
             .iter()
@@ -320,6 +342,7 @@ async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
             .collect(),
     );
     println!("artist        {artist}");
+    println!("name          {name}");
     println!("signing key   {}", signing.public());
     println!(
         "  stored in {}/artist-keys/ (owner-readable only).",
@@ -714,7 +737,13 @@ async fn main() -> Result<()> {
     let result = async {
         match &cli.command {
             Command::Ingest { .. } => unreachable!("handled above"),
-            Command::Keygen => keygen(&node, &cli.data_dir).await?,
+            Command::Keygen { name } => keygen(&node, &cli.data_dir, name).await?,
+            Command::Rename { name, artist } => {
+                let (artist, _) = own_artist(&node, *artist)?;
+                node.set_name(artist, name).await?;
+                println!("artist {artist} is now called \"{name}\"");
+                print_origin_sync(&node, artist).await;
+            }
             Command::Publish(args) => publish(&node, &cli.data_dir, args).await?,
             Command::Revoke { release, artist } => {
                 let (artist, _) = own_artist(&node, *artist)?;
@@ -735,7 +764,7 @@ async fn main() -> Result<()> {
                 let mut endorse = node.endorsed(&artist)?;
                 endorse.extend(node.endorsable(&artist).iter().map(|item| item.hash));
                 let new = node
-                    .change_signing_key(artist, &key, KeyState::Retired, &endorse)
+                    .change_signing_key(artist, &key, KeyState::Retired, &endorse, None)
                     .await?;
                 println!("artist {artist}");
                 println!("  new signing key  {new}");
@@ -753,6 +782,7 @@ async fn main() -> Result<()> {
                 stolen,
                 except,
                 yes,
+                name,
             } => {
                 let artist = match artist {
                     Some(artist) => *artist,
@@ -805,7 +835,7 @@ async fn main() -> Result<()> {
                         KeyState::Retired
                     };
                     let new = node
-                        .change_signing_key(artist, &recovery, state, &endorse)
+                        .change_signing_key(artist, &recovery, state, &endorse, name.as_deref())
                         .await
                         .context("recovery failed (is that the artist's recovery key?)")?;
                     println!("recovered. new signing key  {new}");

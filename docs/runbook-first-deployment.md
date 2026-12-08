@@ -79,7 +79,7 @@ and a checksum from the same place; releases are not signed.
 Skip if the artist has one.
 
 ```sh
-supersonic --data-dir ~/supersonic keygen
+supersonic --data-dir ~/supersonic keygen --name "Your Name"
 ```
 
 - [ ] **Write the recovery key down, on paper, now.** It is shown once.

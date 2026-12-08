@@ -66,6 +66,9 @@ pub fn advance(
     edit: impl FnOnce(&mut supersonic_core::identity::Profile),
 ) -> SignedProfile {
     let mut profile = record.next_profile(Timestamp(now));
+    if profile.name.is_empty() {
+        profile.name = "Test Artist".into();
+    }
     edit(&mut profile);
     let signed = profile.sign(signer).unwrap();
     let mut chain = record.chain().to_vec();

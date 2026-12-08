@@ -98,9 +98,10 @@ fn build() -> Vectors {
         label: "Shop".into(),
         url: "https://shop.example/".into(),
     }];
+    profile.name = "Test Artist".into();
     profile
         .extensions
-        .insert("name", ExtensionValue::Text("Test Artist".into()));
+        .insert("about", ExtensionValue::Text("A fixture.".into()));
     let profile_1 = profile.sign(&signing).unwrap();
     assert_eq!(
         record.offer(std::slice::from_ref(&profile_1)),

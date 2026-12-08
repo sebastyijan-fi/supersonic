@@ -43,7 +43,13 @@ async fn an_artist_rotates_the_signing_key_and_listeners_keep_playing() {
     // A key that is neither the signing nor the recovery key signs nothing.
     let stranger = SecretKey::from_seed([9; 32]);
     let refused = a
-        .change_signing_key(artist, &stranger, KeyState::Retired, &[hash])
+        .change_signing_key(
+            artist,
+            &stranger,
+            KeyState::Retired,
+            &[hash],
+            Some("Test Artist"),
+        )
         .await;
     assert!(
         matches!(refused, Err(NodeError::NotAuthorized)),
@@ -52,7 +58,13 @@ async fn an_artist_rotates_the_signing_key_and_listeners_keep_playing() {
     assert_eq!(a.artist(&artist).unwrap().signing_key(), old.public());
 
     let new = a
-        .change_signing_key(artist, &old, KeyState::Retired, &[hash])
+        .change_signing_key(
+            artist,
+            &old,
+            KeyState::Retired,
+            &[hash],
+            Some("Test Artist"),
+        )
         .await
         .unwrap();
     assert_ne!(new, old.public());
@@ -100,7 +112,7 @@ async fn what_is_not_endorsed_at_a_rotation_stops_counting() {
     let artist = artist_id(ARTIST_SEED);
     let a = origin(&tmp.path().join("a"), &clock, &release).await;
     let old = SecretKey::from_seed(ARTIST_SEED);
-    a.change_signing_key(artist, &old, KeyState::Retired, &[])
+    a.change_signing_key(artist, &old, KeyState::Retired, &[], Some("Test Artist"))
         .await
         .unwrap();
     assert!(a.releases().iter().all(|info| info.manifest_hash != hash));
@@ -134,7 +146,13 @@ async fn an_artist_recovers_with_the_recovery_key_on_a_new_machine() {
     // The recovery key signs a profile with a signing key made here.
     let recovery = recovery_key(ARTIST_SEED);
     let new = fresh
-        .change_signing_key(artist, &recovery, KeyState::Compromised, &[hash])
+        .change_signing_key(
+            artist,
+            &recovery,
+            KeyState::Compromised,
+            &[hash],
+            Some("Test Artist"),
+        )
         .await
         .unwrap();
     let record = fresh.artist(&artist).unwrap();
@@ -166,9 +184,26 @@ async fn an_artist_recovers_with_the_recovery_key_on_a_new_machine() {
     // The endorsement list went along: the release still stands.
     assert_eq!(fresh.endorsed(&artist).unwrap(), vec![hash]);
     assert_eq!(fresh.copy_state(hash, 128_000), Some(CopyState::Playable));
+    // The name came with the recovery, and can be changed.
+    let name = |node: &supersonic_node::Node| {
+        let record = node.artist(&artist).unwrap();
+        record.head().unwrap().profile().name.clone()
+    };
+    assert_eq!(name(&fresh), "Test Artist");
+    fresh.set_name(artist, "Another Name").await.unwrap();
+    assert_eq!(name(&fresh), "Another Name");
+    assert_eq!(fresh.artist(&artist).unwrap().rank().version, 3);
+    b.refresh_revocation_checks(&[fresh.addr()]).await.unwrap();
+    assert_eq!(name(&b), "Another Name");
+    // A name that is no name is refused, and nothing is signed.
+    let bad = fresh.set_name(artist, "two\nlines").await;
+    assert!(matches!(bad, Err(NodeError::Identity(_))), "{bad:?}");
+    assert_eq!(fresh.artist(&artist).unwrap().rank().version, 3);
+    let origins = vec![fresh.addr().to_string()];
+
     // Setting the same list again signs nothing.
     fresh.set_origins(artist, origins).await.unwrap();
-    assert_eq!(fresh.artist(&artist).unwrap().rank().version, 2);
+    assert_eq!(fresh.artist(&artist).unwrap().rank().version, 3);
 
     fresh.shutdown().await;
     b.shutdown().await;

@@ -381,6 +381,7 @@ async fn a_paired_origin_keeps_serving_after_the_artist_rotates_the_key() {
             &old,
             supersonic_core::identity::KeyState::Retired,
             &[hash],
+            Some("Test Artist"),
         )
         .await
         .unwrap();

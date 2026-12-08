@@ -446,3 +446,7 @@ session").
   had public addresses; a machine behind a home router is untested.
 - **ADR 0023 (proposed):** static web origins, design only, with two
   questions for the architect.
+- **Question 1 applied: `name` is a required profile field.** A change to
+  the profile's encoding and to the test vectors, before any real
+  profile exists. `supersonic keygen --name` signs the artist's first
+  profile; `supersonic rename` changes the name.

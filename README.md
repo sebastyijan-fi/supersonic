@@ -83,7 +83,7 @@ it is not part of the app (`scripts/check-no-test-bridge.sh`).
 ```sh
 # Node A: the artist. keygen creates the identity: it stores the signing
 # key and prints the recovery key once. Write the recovery key down.
-supersonic --data-dir ./a keygen
+supersonic --data-dir ./a keygen --name "Aava"
 supersonic --data-dir ./a publish --title "Demo" --artwork cover.png track1.flac track2.wav
 supersonic --data-dir ./a seed          # prints the peer address and manifest hash
 

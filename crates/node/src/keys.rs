@@ -100,6 +100,9 @@ impl<T: BlobTransport> Node<T> {
     /// earlier key counts only if it is named there, and so does a
     /// revocation signed by a key marked compromised.
     ///
+    /// `name` replaces the artist's name; it is needed only when the
+    /// artist has no profile yet, since every profile has a name.
+    ///
     /// The new key is stored before the profile that names it is signed.
     /// The paired origins are told, as far as they can be reached.
     pub async fn change_signing_key(
@@ -108,6 +111,7 @@ impl<T: BlobTransport> Node<T> {
         signer: &SecretKey,
         old_key: KeyState,
         endorse: &[Blake3Hash],
+        name: Option<&str>,
     ) -> Result<PublicKey, NodeError> {
         let record = self
             .artist(&artist)
@@ -122,6 +126,9 @@ impl<T: BlobTransport> Node<T> {
 
         let mut profile: Profile = record.next_profile(self.now());
         profile.signing_key = new;
+        if let Some(name) = name {
+            name.clone_into(&mut profile.name);
+        }
         profile.previous_keys.retain(|previous| previous.key != old);
         profile.previous_keys.push(PreviousKey {
             key: old,
@@ -151,6 +158,26 @@ impl<T: BlobTransport> Node<T> {
         artist: ArtistId,
         origins: Vec<String>,
     ) -> Result<(), NodeError> {
+        self.edit_profile(artist, |profile| profile.origins = origins)
+            .await
+    }
+
+    /// Sets what the artist is called, signing with the artist's signing
+    /// key held here. An artist's first profile is made this way: no
+    /// other profile can be signed before the artist has a name.
+    pub async fn set_name(&self, artist: ArtistId, name: &str) -> Result<(), NodeError> {
+        self.edit_profile(artist, |profile| profile.name = name.to_owned())
+            .await
+    }
+
+    /// Signs the artist's next profile, changed by `edit`, with the
+    /// signing key held here, and takes it in. Nothing is signed if
+    /// `edit` changes nothing.
+    async fn edit_profile(
+        &self,
+        artist: ArtistId,
+        edit: impl FnOnce(&mut Profile),
+    ) -> Result<(), NodeError> {
         let record = self
             .artist(&artist)
             .ok_or(NodeError::UnknownArtist(artist))?;
@@ -161,10 +188,11 @@ impl<T: BlobTransport> Node<T> {
             .find(|key| key.public() == signing_key)
             .ok_or(NodeError::NoArtistKey(artist))?;
         let mut profile = record.next_profile(self.now());
-        if profile.origins == origins {
+        let before = profile.clone();
+        edit(&mut profile);
+        if profile == before {
             return Ok(());
         }
-        profile.origins = origins;
         let signed = profile.sign(&key)?;
         let mut next = record.clone();
         let mut chain = record.chain().to_vec();

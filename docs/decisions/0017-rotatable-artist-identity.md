@@ -234,6 +234,21 @@ clients that want to warn; the rule is the same for both.
 
 ## As implemented
 
+- **The artist's name is a field of the profile** (added 2026-12-08, by
+  the architect's decision on question 1): `name`, required, 1 to 256
+  bytes. It was an extension before, which readers may ignore. `about`
+  stays an extension. The profile's keys from 12 on moved up by one and
+  the test vectors changed.
+- **Rotation and recovery have commands**: `supersonic rotate` and
+  `supersonic recover`, on `Node::change_signing_key`. `recover` builds
+  the endorsement list from what the node holds and shows it before
+  anything is signed; the recovery key is read from standard input and
+  not stored. It builds on the head of the chain the node holds: if that
+  head is a thief's profile, the recovery still outranks it, but takes
+  over what that profile says (origins, links, name) unless changed
+  afterwards. Building on an earlier profile of the artist's own is not
+  offered yet.
+
 Where the text above was silent or said two things, this is what the code
 does. The normative form is `docs/spec/identity.md`.
 

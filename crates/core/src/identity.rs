@@ -60,6 +60,8 @@ pub const MAX_LINK_URL_BYTES: usize = 512;
 /// The furthest a `publish` delegation may reach beyond the date of the
 /// profile that grants it, in seconds: one year (366 days).
 pub const MAX_PUBLISH_DELEGATION_SECS: u64 = 366 * 24 * 60 * 60;
+/// Longest artist name, in bytes.
+pub const MAX_NAME_BYTES: usize = 256;
 /// Most entries in an endorsement list.
 pub const MAX_ENDORSEMENTS: usize = 16_384;
 /// Largest endorsement list, in bytes: 512 KiB.
@@ -86,9 +88,10 @@ mod key {
     pub const ENDORSED: u64 = 9;
     pub const ORIGINS: u64 = 10;
     pub const SUPPORT_LINKS: u64 = 11;
-    pub const EXTENSIONS: u64 = 12;
-    pub const SIGNER: u64 = 13;
-    pub const SIGNATURE: u64 = 14;
+    pub const NAME: u64 = 12;
+    pub const EXTENSIONS: u64 = 13;
+    pub const SIGNER: u64 = 14;
+    pub const SIGNATURE: u64 = 15;
 
     pub const DELEGATE_KEY: u64 = 0;
     pub const DELEGATE_SCOPE: u64 = 1;
@@ -144,6 +147,10 @@ pub enum ProfileError {
     /// [`MAX_PROFILE_VERSION`].
     #[error("version must be between 1 and {MAX_PROFILE_VERSION}")]
     BadVersion,
+    /// The name is empty, longer than [`MAX_NAME_BYTES`], or has control
+    /// characters.
+    #[error("the name must be 1 to {MAX_NAME_BYTES} bytes without control characters")]
+    BadName,
     /// Too many delegates; delegates not sorted by key and scope, or one
     /// listed twice; or a delegate that is the signing or recovery key.
     #[error("delegates are too many, unsorted, repeated or name the artist's own keys")]
@@ -456,6 +463,11 @@ pub struct Profile {
     pub origins: Vec<String>,
     /// Where to support the artist, in display order.
     pub support_links: Vec<SupportLink>,
+    /// What the artist is called: 1 to [`MAX_NAME_BYTES`] bytes, no
+    /// control characters. Every profile has one; the artist may change
+    /// it. A name is a label, not an identity: two artists may have the
+    /// same one, and only the artist id tells them apart.
+    pub name: String,
     /// Extensions, under the rules of ADR 0018.
     pub extensions: Extensions,
 }
@@ -469,6 +481,9 @@ impl Profile {
         }
         if self.signing_key == self.recovery_key {
             return Err(ProfileError::SameKeys.into());
+        }
+        if !is_line(&self.name, MAX_NAME_BYTES) {
+            return Err(ProfileError::BadName.into());
         }
         let own = |key: &PublicKey| *key == self.signing_key || *key == self.recovery_key;
 
@@ -600,6 +615,7 @@ impl Profile {
                 Value::Array(self.origins.iter().cloned().map(Value::Text).collect()),
             ),
             (key::SUPPORT_LINKS, Value::Array(support_links)),
+            (key::NAME, Value::Text(self.name.clone())),
         ]);
         if let Some(endorsed) = &self.endorsed {
             fields.insert(
@@ -657,6 +673,7 @@ impl Profile {
                 .into_iter()
                 .map(link_from_value)
                 .collect::<Result<_, _>>()?,
+            name: fields.text(key::NAME)?,
             extensions: Extensions::from_value(fields.optional(key::EXTENSIONS))?,
         };
         fields.finish()?;
@@ -1062,7 +1079,9 @@ impl ArtistRecord {
     }
 
     /// A draft of the next profile on the branch held: everything as it is
-    /// now, one version on. Change what is to change, then sign.
+    /// now, one version on. Change what is to change, then sign. The
+    /// draft of an artist's first profile has no name yet and does not
+    /// validate until it is given one.
     pub fn next_profile(&self, issued_at: Timestamp) -> Profile {
         let mut profile = match self.head() {
             Some(head) => head.profile.clone(),
@@ -1078,6 +1097,8 @@ impl ArtistRecord {
                 endorsed: None,
                 origins: Vec::new(),
                 support_links: Vec::new(),
+                // The first profile has to be given one.
+                name: String::new(),
                 extensions: Extensions::new(),
             },
         };
@@ -1321,6 +1342,16 @@ impl ArtistRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The next profile, with a name if it is the artist's first.
+    fn draft(record: &ArtistRecord, issued_at: Timestamp) -> Profile {
+        let mut profile = record.next_profile(issued_at);
+        if profile.name.is_empty() {
+            profile.name = "Aava".into();
+        }
+        profile
+    }
+
     use crate::extensions::ExtensionValue;
     use crate::manifest::Manifest;
     use crate::release::ReleaseRecord;
@@ -1354,7 +1385,7 @@ mod tests {
         signer: &SecretKey,
         edit: impl FnOnce(&mut Profile),
     ) -> SignedProfile {
-        let mut profile = record.next_profile(NOW);
+        let mut profile = draft(&record, NOW);
         edit(&mut profile);
         let signed = profile.sign(signer).unwrap();
         let mut chain = record.chain().to_vec();
@@ -1506,7 +1537,7 @@ mod tests {
     // ---- profile ----
 
     fn full_profile(record: &ArtistRecord) -> Profile {
-        let mut profile = record.next_profile(NOW);
+        let mut profile = draft(&record, NOW);
         profile.delegated = vec![
             Delegate {
                 key: secret(20).public(),
@@ -1532,9 +1563,10 @@ mod tests {
             label: "Shop".into(),
             url: "https://shop.example/aava".into(),
         }];
+        profile.name = "Aava Ääni".into();
         profile
             .extensions
-            .insert("name", ExtensionValue::Text("Aava".into()));
+            .insert("about", ExtensionValue::Text("From the north.".into()));
         profile
     }
 
@@ -1586,7 +1618,7 @@ mod tests {
             );
         };
         assert_eq!(full_profile(&record).validate(), Ok(()));
-        assert_eq!(record.next_profile(NOW).validate(), Ok(()));
+        assert_eq!(draft(&record, NOW).validate(), Ok(()));
 
         check(|p| p.version = 0, ProfileError::BadVersion);
         check(
@@ -1594,6 +1626,21 @@ mod tests {
             ProfileError::BadVersion,
         );
         check(|p| p.recovery_key = p.signing_key, ProfileError::SameKeys);
+        // A name: there, of a sensible length, on one line.
+        check(|p| p.name.clear(), ProfileError::BadName);
+        check(
+            |p| p.name = "a".repeat(MAX_NAME_BYTES + 1),
+            ProfileError::BadName,
+        );
+        check(|p| p.name = "two\nlines".into(), ProfileError::BadName);
+        let mut longest = draft(&record, NOW);
+        longest.name = "a".repeat(MAX_NAME_BYTES);
+        assert_eq!(longest.validate(), Ok(()));
+        // The draft of a first profile has none, and says so.
+        assert_eq!(
+            record.next_profile(NOW).validate(),
+            Err(ProfileError::BadName.into())
+        );
         check(|p| p.delegated.reverse(), ProfileError::BadDelegates);
         check(
             |p| p.delegated[1] = p.delegated[0],
@@ -1698,7 +1745,7 @@ mod tests {
         // A publish delegation may reach exactly a year; a status
         // delegation as far as it likes. A profile with no previous keys
         // may still name an endorsement list.
-        let mut profile = record.next_profile(NOW);
+        let mut profile = draft(&record, NOW);
         profile.delegated = vec![Delegate {
             key: secret(20).public(),
             scope: DelegateScope::Publish,
@@ -1707,7 +1754,7 @@ mod tests {
         profile.endorsed = Some(EndorsementList::build([]).unwrap().named());
         assert_eq!(profile.validate(), Ok(()));
 
-        let mut profile = record.next_profile(NOW);
+        let mut profile = draft(&record, NOW);
         profile
             .extensions
             .insert("Bad Key", ExtensionValue::Uint(1));
@@ -1773,7 +1820,7 @@ mod tests {
 
         // The largest well-formed profile fits the size limit with room to
         // spare, so the limit refuses nothing the other limits allow.
-        let mut largest = record.next_profile(NOW);
+        let mut largest = draft(&record, NOW);
         largest.delegated = (0..MAX_DELEGATES as u8)
             .map(|n| Delegate {
                 key: PublicKey::from_bytes([n + 100; 32]),
@@ -1865,7 +1912,7 @@ mod tests {
             }
         );
         // The retired key signs no further profile.
-        let stale = record.next_profile(NOW).sign(&secret(1)).unwrap();
+        let stale = draft(&record, NOW).sign(&secret(1)).unwrap();
         let mut chain = record.chain().to_vec();
         chain.push(stale);
         assert_eq!(record.offer(&chain), Err(ChainError::NotAuthorized(1)));
@@ -1971,7 +2018,7 @@ mod tests {
         let mut node = artist();
         node.offer(&owner).unwrap();
         for stolen_key in [secret(1), secret(66)] {
-            let forged = node.next_profile(NOW).sign(&stolen_key).unwrap();
+            let forged = draft(&node, NOW).sign(&stolen_key).unwrap();
             let mut chain = owner.clone();
             chain.push(forged);
             assert_eq!(node.offer(&chain), Err(ChainError::NotAuthorized(1)));
@@ -1983,7 +2030,7 @@ mod tests {
     fn the_signing_key_cannot_change_the_recovery_key() {
         let mut node = artist();
         let lockout = {
-            let mut profile = node.next_profile(NOW);
+            let mut profile = draft(&node, NOW);
             profile.recovery_key = secret(66).public();
             profile.sign(&secret(1)).unwrap()
         };
@@ -1998,7 +2045,7 @@ mod tests {
             p.recovery_key = secret(5).public()
         });
         assert_eq!(node.recovery_key(), secret(5).public());
-        let by_old = node.next_profile(NOW).sign(&secret(2)).unwrap();
+        let by_old = draft(&node, NOW).sign(&secret(2)).unwrap();
         let mut chain = node.chain().to_vec();
         chain.push(by_old);
         assert_eq!(node.offer(&chain), Err(ChainError::NotAuthorized(1)));
@@ -2015,7 +2062,7 @@ mod tests {
     #[test]
     fn equal_rank_siblings_are_an_anomaly_and_the_first_is_kept() {
         let sibling = |origin: &str| {
-            let mut profile = artist().next_profile(NOW);
+            let mut profile = draft(&artist(), NOW);
             profile.origins.push(origin.into());
             profile.sign(&secret(2)).unwrap()
         };
@@ -2032,7 +2079,7 @@ mod tests {
         assert_eq!(node.head(), Some(&a));
         // The same with the signing key: two successors of one profile.
         let sibling = |origin: &str| {
-            let mut profile = artist().next_profile(NOW);
+            let mut profile = draft(&artist(), NOW);
             profile.origins.push(origin.into());
             profile.sign(&secret(1)).unwrap()
         };
@@ -2082,7 +2129,7 @@ mod tests {
             Err(ChainError::WrongVersion(1))
         );
         // Right version, wrong predecessor.
-        let mut unlinked = record.next_profile(NOW);
+        let mut unlinked = draft(&record, NOW);
         unlinked.version = 2;
         unlinked.previous = Blake3Hash::from_bytes([0; 32]);
         assert_eq!(
@@ -2094,7 +2141,7 @@ mod tests {
         let foreign = advance(&mut other, &secret(1), |_| {});
         assert_eq!(node.offer(&[foreign]), Err(ChainError::WrongArtist(0)));
         // A stranger's signature.
-        let stranger = node.next_profile(NOW).sign(&secret(50)).unwrap();
+        let stranger = draft(&node, NOW).sign(&secret(50)).unwrap();
         assert_eq!(node.offer(&[stranger]), Err(ChainError::NotAuthorized(0)));
         assert_eq!(node, artist());
     }
@@ -2203,7 +2250,7 @@ mod tests {
             record.revocation_standing(&revocation_for(&record, &label)),
             Standing::NotAuthorized
         );
-        let by_delegate = record.next_profile(NOW).sign(&label).unwrap();
+        let by_delegate = draft(&record, NOW).sign(&label).unwrap();
         let mut chain = record.chain().to_vec();
         chain.push(by_delegate);
         assert_eq!(record.offer(&chain), Err(ChainError::NotAuthorized(1)));
@@ -2422,7 +2469,7 @@ mod tests {
             .map(|n| format!("{n}{}", "o".repeat(MAX_ORIGIN_BYTES - 1)))
             .collect();
         let refused = loop {
-            let mut profile = record.next_profile(NOW);
+            let mut profile = draft(&record, NOW);
             profile.origins = padding.clone();
             chain.push(profile.sign(&secret(1)).unwrap());
             match record.offer(&chain) {
@@ -2532,7 +2579,7 @@ mod tests {
             let (chain, signing, recovery) = nodes[step.parent.index(nodes.len())].clone();
             let mut record = artist();
             record.offer(&chain).unwrap();
-            let mut profile = record.next_profile(NOW);
+            let mut profile = draft(&record, NOW);
             profile.origins = vec![format!("mark-{}", step.mark)];
             let (mut new_signing, mut new_recovery) = (signing, recovery);
             if step.new_signing {
@@ -2617,6 +2664,7 @@ mod tests {
                         .into_iter()
                         .map(|(label, url)| SupportLink { label, url })
                         .collect(),
+                    name: format!("Artist \u{e4} {version}"),
                     extensions: Extensions::new(),
                 }
             })

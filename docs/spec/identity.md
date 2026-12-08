@@ -51,9 +51,10 @@ that does not hash to the artist id asked about is not that artist's.
 | 9 | `endorsed` | endorsed | The endorsement list (section 5). Required if there are previous keys; optional otherwise. |
 | 10 | `origins` | array of text | At most 8, each 1 to 512 bytes without control characters, no duplicates, in the order to try them. Always present; may be empty. |
 | 11 | `support_links` | array of link | At most 8. Always present; may be empty. |
-| 12 | `extensions` | extensions | As in [`manifest.md`](manifest.md), section 5. Absent when empty. |
-| 13 | `signer` | bytes(32) | The key that signed. |
-| 14 | `signature` | bytes(64) | By `signer`, over keys 0 to 13, in the profile domain. |
+| 12 | `name` | text | What the artist is called. 1 to 256 bytes, no control characters. Required in every profile; the artist may change it. A label, not an identity: names are not unique, and only the artist id tells two artists apart. |
+| 13 | `extensions` | extensions | As in [`manifest.md`](manifest.md), section 5. Absent when empty. |
+| 14 | `signer` | bytes(32) | The key that signed. |
+| 15 | `signature` | bytes(64) | By `signer`, over keys 0 to 14, in the profile domain. |
 
 Domain tag: `supersonic/profile/v0`. A signed profile MUST NOT exceed
 16 KiB (16 384 bytes).
@@ -140,7 +141,8 @@ in which a node sees the chains.
 
 The profile at the end of the chain held is the artist's **current
 profile**. Before any profile exists, the genesis document stands in for
-it: its two keys, nothing else.
+it: its two keys, nothing else, and so no name. A client that creates an
+identity SHOULD sign a first profile with the artist's name at once.
 
 ## 4. Whose signature counts
 

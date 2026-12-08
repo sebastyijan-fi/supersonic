@@ -3,28 +3,15 @@
 Most important first. Each has the context, the options, a
 recommendation, and what is blocked by it.
 
-## 1. The artist's name is not a field of the profile
+## 1. The artist's name as a profile field: decided and built
 
-**Context.** ADR 0017's profile table has keys, origins, support links
-and extensions, and nothing that says what the artist is called. Every
-client needs a name to show, and the index needs one to search. For now
-it is the extension keys `name` and `about`. Extensions "can never be
-relied on for anything that matters" (ADR 0018), and readers may ignore
-them, so this is a stopgap.
-
-**Options.**
-a. Leave it an extension. No format change. Clients that ignore
-   extensions show an id instead of a name.
-b. Add `name` (text, 1 to 256 bytes, required) as a real profile field
-   before the freeze. `about` stays an extension.
-c. Add `name` and `about` as real fields.
-
-**Recommendation.** b. A name is the one thing every reader needs; a bio
-is not. It costs one field now and a version bump later.
-
-**Blocked.** Nothing today. It must be settled before the v0 freeze,
-and before the desktop app's identity screens are built on real
-profiles. Adding it changes the test vectors once more.
+Decided 2026-12-08 (the recommendation, option b): `name` is a required
+field of every profile, 1 to 256 bytes; `about` stays an extension.
+Built: `docs/spec/identity.md`, section 2 (key 12; `extensions`,
+`signer` and `signature` moved up by one), new test vectors,
+`supersonic keygen --name`, `supersonic rename`. **This changed the
+profile's encoding: profiles signed before it do not decode.** None
+existed outside tests.
 
 ## 2. A revocation signed by a key that was later retired
 
@@ -85,7 +72,7 @@ The architect: "take your recommendations unless they change a Product
 decision". Applied: question 2 (as implemented already), question 3
 (SLIP-39 confirmed; not built, it comes with the app), question 4 (`supersonic rotate` and
 `supersonic recover` built). Question 1 (the name as a profile field):
-see the worklog for whether it is done.
+built, see above.
 
 ## 5. Per-artist device identifiers: decided
 

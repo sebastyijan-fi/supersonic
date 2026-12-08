@@ -1012,3 +1012,16 @@ command line (the desktop app still runs on the mock).
   changed accordingly); the naming rules for the freeze. Question 12
   (`.data` or `.opus`) reached the architect cut off and is still
   open; the store uses `.data`.
+- **ADR 0027 (proposed): playback in the app is native**, in Rust
+  (`ogg`, libopus, `cpal`, later `souvlaki`), not the webview's
+  `<audio>`. Decided by gapless playback and by Ogg Opus not existing
+  in the webview on macOS before 15.4. Checked on crates.io today:
+  `symphonia` has no Opus decoder of its own; the pure-Rust ones are
+  at versions 0.1 and 0.2. **This machine lacks ALSA's development
+  package**, which `cpal` needs to build on Linux; asked the architect
+  to install it. Not tried: anything. This is a design.
+- **What the real node behind the app still lacks, found while
+  reading the contract:** the contract has no way to open a release
+  from a link, and without an index a library starts empty. Needed for
+  the trial albums to appear at all: a contract method and a field in
+  the app to paste a link into. To be designed with the first slice.

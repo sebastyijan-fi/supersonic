@@ -30,7 +30,7 @@ async fn node(dir: &tempfile::TempDir, seed: u8, gate: ServeGate) -> IrohBlobs {
 }
 
 fn allow_all() -> ServeGate {
-    Arc::new(|_| true)
+    Arc::new(|_, _| true)
 }
 
 fn blob(size: usize) -> Vec<u8> {
@@ -87,10 +87,15 @@ async fn gate_decides_what_is_served() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let open = Arc::new(AtomicBool::new(false));
     let gate_open = open.clone();
+    let asked: Arc<Mutex<Option<PublicKey>>> = Arc::default();
+    let gate_asked = asked.clone();
     let a = node(
         &dir_a,
         3,
-        Arc::new(move |_| gate_open.load(Ordering::SeqCst)),
+        Arc::new(move |_, asker| {
+            *gate_asked.lock().unwrap() = asker.copied();
+            gate_open.load(Ordering::SeqCst)
+        }),
     )
     .await;
     let b = node(&dir_b, 4, allow_all()).await;
@@ -108,6 +113,8 @@ async fn gate_decides_what_is_served() {
         "{refused:?}"
     );
     assert!(b.local(root).await.unwrap().verified.is_empty());
+    // The gate was told who asked: the key B's connection proved.
+    assert_eq!(*asked.lock().unwrap(), Some(b.addr().id()));
 
     // Gate open: served.
     open.store(true, Ordering::SeqCst);

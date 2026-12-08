@@ -18,7 +18,7 @@ use iroh_blobs::get::request::get_verified_size;
 use iroh_blobs::get::{fsm::DecodeError, GetError};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use iroh_blobs::provider::events::{
-    AbortReason, EventMask, EventSender, ProviderMessage, RequestMode,
+    AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode,
 };
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::fs::FsStore;
@@ -283,6 +283,8 @@ fn endpoint_addr(peer: &PeerAddr) -> Result<EndpointAddr, FetchError> {
 /// used to reach blobs the gate was not asked about.
 fn gated_events(gate: ServeGate) -> EventSender {
     let mask = EventMask {
+        // So that the gate can be told who is asking.
+        connected: ConnectMode::Intercept,
         get: RequestMode::Intercept,
         get_many: RequestMode::Disabled,
         push: RequestMode::Disabled,
@@ -290,17 +292,32 @@ fn gated_events(gate: ServeGate) -> EventSender {
     };
     let (sender, mut receiver) = EventSender::channel(64, mask);
     n0_future::task::spawn(async move {
+        // Who is on the other end of each open connection.
+        let mut peers: HashMap<u64, PublicKey> = HashMap::new();
         while let Some(message) = receiver.recv().await {
-            if let ProviderMessage::GetRequestReceived(message) = message {
-                let request = &message.request;
-                let allowed = request.ranges.is_blob()
-                    && gate(&Blake3Hash::from_bytes(*request.hash.as_bytes()));
-                let verdict = if allowed {
-                    Ok(())
-                } else {
-                    Err(AbortReason::Permission)
-                };
-                message.tx.send(verdict).await.ok();
+            match message {
+                ProviderMessage::ClientConnected(message) => {
+                    if let Some(id) = message.endpoint_id {
+                        peers.insert(message.connection_id, PublicKey::from_bytes(*id.as_bytes()));
+                    }
+                    message.tx.send(Ok(())).await.ok();
+                }
+                ProviderMessage::ConnectionClosed(message) => {
+                    peers.remove(&message.connection_id);
+                }
+                ProviderMessage::GetRequestReceived(message) => {
+                    let request = &message.request;
+                    let asker = peers.get(&message.connection_id);
+                    let allowed = request.ranges.is_blob()
+                        && gate(&Blake3Hash::from_bytes(*request.hash.as_bytes()), asker);
+                    let verdict = if allowed {
+                        Ok(())
+                    } else {
+                        Err(AbortReason::Permission)
+                    };
+                    message.tx.send(verdict).await.ok();
+                }
+                _ => {}
             }
         }
     });

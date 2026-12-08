@@ -21,6 +21,50 @@ reached the builder when they were made.
 | Durability behind origins | Patron pinning by fans' desktop nodes. |
 | The desktop app is a listener node | It serves its cache within the user's limits, pinned artists, and the user's own releases if published from it. It is not listed as an origin by default; an artist may add it as an extra mirror. |
 
+### Product decisions of 2026-12-08, second batch
+
+From the architect, after the external review, for the builder to have
+in mind when making design choices. **None of it is scheduled work
+unless it says so.**
+
+| Decision | Status | What it means here |
+|---|---|---|
+| No gatekeeping, open curation | Decided | Supersonic never judges taste, genre or how music was made. Removals only for legal reasons. Curation (picks, compilations) is welcome from anyone and clearly labelled; later possibly a signed "picks" list. Nothing in the protocol ranks or filters by kind. |
+| AI-made music is welcome | Decided | The protocol stays tool-neutral. Artists may label their own work (for example "AI-generated"); listeners filter on their own client. A voice clone of a real artist is impersonation and falls under takedowns. A self-label would be a manifest extension; not designed. |
+| Accountability at the edges | Decided, not yet scheduled | Artists answer for their rights, hosts for whom they host. The compliance blocklist gets three levels: (1) a release, by hash, on a verified notice; (2) an artist identity after repeated valid takedowns (strikes); (3) an origin's key when the operator is the problem (ignores notices, re-uploads, an obvious piracy server). The operator is notified first; notices are verified (fake takedowns will happen); counter-notices are possible; every compliance block can be reversed. **Blocking a server does not block its artists:** they pair elsewhere without signing their releases again. |
+| Mirrors are the artist's insurance | Decided, not yet scheduled | The publish flow should encourage a second, independent origin or mirror. (The shared-origin runs: one mirror removed 92% of failed plays.) |
+| Launch stays free; never a "Donate" button | Decided | Finnish fundraising law (rahankeräyslaki). Monetisation may come later and is undecided: the architecture stays independent of pricing. |
+| A licence field in the manifest | Decided, not yet scheduled; **before the freeze** | Signed by the artist, non-commercial, allowing caching and re-sharing among Supersonic listeners. Wording from a lawyer later. |
+| Rights in the publish flow | Decided, not yet scheduled | A rights confirmation, and a note that members of a collecting society (Teosto and others) may need to notify their society, using their right to grant non-commercial licences. |
+| Recovery words: BIP-39 | Decided, not yet scheduled | In place of SLIP-39, which ADR 0017 chose: the Rust SLIP-39 crates are unmaintained. |
+| Takedowns reach every device | Decided | A device that learns of one stops serving and evicts. For an artist's own revocation this is the rule already (`spec/transfer.md`, "Revocation"). For compliance blocks it needs a channel that does not exist yet. |
+| Central index | **Under discussion, not decided** | One option is to launch without one: each origin publishes a signed catalogue, and listeners subscribe to catalogues and picks lists, as with podcast feeds. **No central index is built for now, and designs that work without one are preferred.** This puts the index part of M5 on hold, and with it what the first batch says the service's index does. |
+| Release pages on an origin | Idea, design only | An origin serves a small public web page per release that plays Ogg Opus with a plain `<audio>` element straight from the origin (current browsers, Safari from 18.4), as the artist's link to share. Related: ADR 0023. |
+
+What these mean for what is built now (the builder's reading; correct
+it if wrong):
+
+- **Blocking an origin's key** fits what exists: an origin is named by
+  its key in profiles and pairings, and a server has a role and a key
+  that never rotates. Releases are signed by the artist and name no
+  origin, so moving is a new pairing and a new profile that lists the
+  new origin. Nothing is signed again but that profile.
+- **A blocklist without a central index** has no place to live yet.
+  Whatever carries it (a signed list that nodes fetch, as checkpoints
+  are meant to be) should not assume an index.
+- **A signed catalogue per origin** is close to what a paired origin
+  already knows (the releases of the artists it serves). Not designed.
+- The profile's `support_links` are links to places the artist chooses.
+  Whether a client may show them at all is question 10 in
+  `docs/questions.md`.
+
+Answers given the same day: the address fields of Announce and Push are
+dropped at the freeze, not before; on a shared origin, a storage quota
+per artist set by the operator and fair-share serving, after the first
+real deployment; a release night on a shared server is the next
+simulation; limits per network address, the push cap per device, no bio
+field and listing holders at the address seen are accepted.
+
 ### Order of work after M3 (M3 approved 2026-12-08)
 
 1. Done: M3 pushed; the desktop app's review changes made and the
@@ -220,6 +264,8 @@ implemented" section lists as open is not.
 | Loudness | `Track` gets `true_peak_centi_db`. `Manifest` gets `album_gain_centi_db` and `album_true_peak_centi_db`, computed at publish. Player rule: album gain when playing in album order, track gain otherwise, and the gain reduced so that the peak stays at or below -1.0 dBTP. With track gain only, a quiet interlude is boosted above the climax. |
 | Codec field on renditions | `ogg-opus` now, `flac` reserved. Unknown fields are rejected, so this cannot be added later without a version bump. A lossless tier then becomes an ingest feature. |
 | Seek table | Optional per track: a byte offset every 10 seconds, about 100 bytes a track, so that a seek is one round trip. |
+| **Open: a licence field in the manifest** | Decided 2026-12-08 (second batch), not built: signed by the artist, non-commercial, allowing caching and re-sharing among Supersonic listeners. Wording from a lawyer. A required field cannot be added after the freeze. |
+| **Open: drop the address fields of Announce and Push** | Decided 2026-12-08: at the freeze, not before. They are ignored since the review fixes. (Wire messages, not manifests; listed here so that it is done with the freeze.) |
 | Tool-neutral core | No mandatory field about how music was made. Optional self-labels by artists go through attestations; filtering on them is client policy. Self-labels cannot be enforced: a filter only catches artists who were honest. |
 
 ## M5 (proposed)

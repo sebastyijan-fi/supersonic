@@ -234,6 +234,12 @@ clients that want to warn; the rule is the same for both.
 
 ## As implemented
 
+- **The backup format is BIP-39 words, not SLIP-39** (the architect,
+  2026-12-08): the Rust SLIP-39 crates are unmaintained. This replaces
+  what this ADR says about SLIP-39 wherever it says it. Not built. The
+  protocol is unaffected: it sees one recovery key however it is
+  written down.
+
 - **The artist's name is a field of the profile** (added 2026-12-08, by
   the architect's decision on question 1): `name`, required, 1 to 256
   bytes. It was an extension before, which readers may ignore. `about`

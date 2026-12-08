@@ -780,3 +780,46 @@ anything was changed; the verdicts are in the report at the top.
   for the first installation. Question 9 in `docs/questions.md`.
 - **Simulator:** `artists_per_origin`; figures per server and per
   artist. Runs: `docs/results/m4/shared-origin.md`.
+
+## 2026-12-08, fourth session: answers, and the VPS updated
+
+- **Answers recorded:** questions 7 to 9 decided; BIP-39 in place of
+  SLIP-39 (ADR 0017, question 3a); the departures from the review
+  message's wording accepted. A second batch of product decisions is
+  in `docs/roadmap.md`, with my reading of what they mean for what
+  exists. One new question (10): whether a client may show an artist's
+  support links, given "never a Donate button".
+- **Noted, not acted on:** "no central index for now" puts the index
+  part of M5 on hold, and the blocklist then has no place to live yet.
+  The licence field is on the freeze checklist as open.
+- **The VPS runs `main` (`998e84e`)**, with the architect's go-ahead.
+  Steps, all from this machine:
+  1. `podman build -f deploy/Dockerfile -t supersonic-origin:dev .`
+     (Debian 12, for the server's glibc), then the binary copied out
+     of the image with `podman create` and `podman cp`.
+  2. `scp` of the binary and of `deploy/install.sh`, `update.sh`, the
+     service unit and the update unit and timer to
+     `/root/supersonic-install/` on the server.
+  3. On the server, as root: `./install.sh --binary ./supersonic`
+     (replaces the binary and units, keeps the data directory and the
+     settings in `/etc/supersonic/origin.env`, restarts the service).
+  4. Read back: `systemctl is-active` and `is-enabled`, the checksum
+     of the installed binary, the `role` file, the checksum of
+     `node.key` before and after, the unit's `ExecStart`, the UDP
+     listener, the service's log, `ufw status`.
+  5. From this machine: the same request for a release that does not
+     exist, to the server's port and to an unused port beside it.
+- **State afterwards:** service active and enabled; role `origin`
+  (the file is new with this build); `node.key` unchanged, so the same
+  key and address as before; started with `--public-address` and
+  `--key-rotation-days 0` on UDP 47800; update timer active (there is
+  still no release for it to find); ufw still off, as it was. The
+  server answered the request in 0.13 s (it refused, having nothing);
+  the unused port took the 13 s of a timeout. **Not paired, nothing
+  published, no artist key on it:** the data directory holds `blobs`,
+  `node.key`, `node.key.since` and `role`, and no pairing. The service
+  printed a pairing code at start, as it does; it was not used and
+  runs out after 15 minutes.
+- **Not checked:** that a pairing made before the update survives it
+  (there was none); the update path from a published release.
+- Root over SSH for now; a deploy user later, as the architect says.

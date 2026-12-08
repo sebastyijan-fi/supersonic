@@ -68,7 +68,11 @@ release entry = [ release id, manifest hash, version, release_at,
 ```
 
 - Lists only releases that the origin holds whole, that are not
-  revoked, whose date has passed, and whose artist it is paired with.
+  revoked, and whose artist it is paired with. **Releases whose date
+  has not come are listed too** (decided by the architect, 2026-12-08),
+  with their date, cover and metadata, for the app's "Out soon" area;
+  their audio stays locked until `release_at`, as everywhere. An artist
+  who wants a surprise publishes on the day.
 - **Opt-in per artist.** A paired device says whether its artist is
   listed (a new request on the origin protocol). Default: listed. An
   artist who shares links by hand and wants no listing can have that.
@@ -155,8 +159,8 @@ over iroh only.
    large, very standard dependency, in the desktop app only, not in
    the node. Named as an example in the decision; I take that as a yes
    unless told otherwise.
-4. **Upcoming releases.** Listed with their date before `release_at`,
-   or invisible until then? I propose invisible for now.
+4. **Upcoming releases.** *Decided 2026-12-08: listed, audio locked
+   (section 2).*
 
 ## Alternatives
 

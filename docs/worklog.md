@@ -1005,3 +1005,10 @@ command line (the desktop app still runs on the mock).
 - Asked and not yet answered: whether to pause the transfer layer
   after step 1 and connect the desktop app to the real node first, and
   whether ADR 0025 is accepted.
+- **Answers from the architect, the same session:** the reorder (the
+  app on the real node for listening now; the transfer layer resumes
+  at step 2 afterwards); ADR 0025 accepted; no conversion of old
+  stores; upcoming releases are listed with audio locked (ADR 0024
+  changed accordingly); the naming rules for the freeze. Question 12
+  (`.data` or `.opus`) reached the architect cut off and is still
+  open; the store uses `.data`.

@@ -113,16 +113,10 @@ own label ("Bandcamp ↗", "Merch ↗"). Supersonic never asks for money
 for itself; what an artist links to is the artist's responsibility.
 Clicks are counted in aggregate only (roadmap, C15).
 
-## 11. Is there anything in an existing store that must be kept?
+## 11. Old stores: decided 2026-12-08
 
-ADR 0025 replaces the blob store. I propose no conversion of old
-stores, because every release so far is a test and the VPS is empty:
-the new build would refuse an old data directory and say so.
-
-An artist's encoded audio exists only in the store, and encoding the
-same source again need not give the same bytes. **If you have
-published anything you mean to keep, say so before the switch** (step
-5 of ADR 0025's plan); a conversion tool is then part of the work.
+No conversion. Everything so far is a test; the architect keeps his
+masters and encodes again.
 
 ## 12. Tracks as `<hash>.data` or `<hash>.opus` on disk?
 
@@ -132,16 +126,17 @@ know which is which; a web server names the content type. `.opus` for
 tracks is possible at the cost of telling the store the kind at
 import. I will build `.data` unless you say otherwise.
 
-## 13. The four questions at the end of ADR 0024
+## 13. The questions at the end of ADR 0024
 
-The starter feeds and who chooses them; whether an origin's signature
-on its catalogue is enough; SQLite in the desktop app; whether
-upcoming releases are listed. None blocks the transfer layer.
+Decided 2026-12-08: upcoming releases are listed, audio locked until
+the date. Still open: the starter feeds and who chooses them; whether
+an origin's signature on its catalogue is enough; SQLite in the
+desktop app. None blocks current work.
 
-## 14. The exact form of the `supersonic.zone` names
+## 14. Do ALPNs take the `supersonic.zone` form too?
 
-Decided: `supersonic.zone` is the namespace (2026-12-08). Proposed
-form, to confirm: `supersonic.zone/<name>/<version>` for signing tags
-and ALPNs (for example `supersonic.zone/manifest/v0`), and
-`zone.supersonic.desktop` as the app's identifier. Applied with the
-freeze, since it changes every signature and test vector.
+Decided 2026-12-08: signed tags are `supersonic.zone/<name>/<version>`
+and app identifiers `zone.supersonic.*`, applied with the freeze. Not
+said: the ALPNs (`supersonic/holders/0` and the others), which are
+names on the wire and not signed. I propose the same form, so that
+there is one rule.

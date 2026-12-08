@@ -125,12 +125,24 @@ load is to be measured and documented.
 
 1. The flaky test: find and fix the cause. *(Done: two causes, both
    real faults; worklog, fifth and eighth sessions.)*
-2. Proposed ADRs for A1, A2 and A5 *(written: 0024, 0025, 0026)*; then
-   A2 (the transfer layer), since A5, B13 and C14 build on it.
-   - **2a. Connect the desktop app to the real node**
-     (`SUPERSONIC_NODE=real`), right after the transfer layer: the
-     first real listing is to be playable in the app, not only from
-     the command line. *(Added 2026-12-08, after the first trial.)*
+2. Proposed ADRs for A1, A2 and A5 *(written: 0024, 0025, 0026; 0025
+   accepted)*; then A2 (the transfer layer), since A5, B13 and C14
+   build on it. **Reordered by the architect on 2026-12-08:**
+   - **2a.** The transfer layer's step 1 (the store). *(Done, merged.)*
+   - **2b. Now: the desktop app on the real node, for listening**
+     (`SUPERSONIC_NODE=real`): library, release pages, playback,
+     pinning, sharing settings and usage, origin status, with the
+     trial albums on the server as the test case. Publishing stays on
+     the command line until after the transfer layer.
+     Playback while fetching: the builder's design, in an ADR, with
+     one constraint: **no loopback TCP or HTTP server on the desktop**
+     (web pages can reach those by DNS rebinding). Either the
+     webview's `<audio>` fed by a Tauri custom URI scheme that serves
+     byte ranges from the node, or native playback in Rust with the
+     OS's media keys. To be chosen on gapless playback, seeking, media
+     keys, and Ogg Opus in WebKitGTK on Linux.
+   - **2c.** Then the transfer layer from step 2, with the real app as
+     the acceptance test.
 3. A3 and A4 (relay support, the limits fix).
 4. A1 (catalogues, picks lists, local search).
 5. A5, A6, B8, B9.
@@ -371,7 +383,7 @@ implemented" section lists as open is not.
 | Codec field on renditions | `ogg-opus` now, `flac` reserved. Unknown fields are rejected, so this cannot be added later without a version bump. A lossless tier then becomes an ingest feature. |
 | Seek table | Optional per track: a byte offset every 10 seconds, about 100 bytes a track, so that a seek is one round trip. |
 | **Open: a licence field in the manifest** | Decided 2026-12-08 (second batch), not built: signed by the artist, non-commercial, allowing caching and re-sharing among Supersonic listeners. Wording from a lawyer. A required field cannot be added after the freeze. |
-| **Open: the `supersonic.zone` namespace** | Decided by the architect 2026-12-08: protocol names and app identifiers use `supersonic.zone`. **Not applied yet; to be done before the freeze and before any real release.** What it touches today: five signing tags (`supersonic/genesis/v0`, `/profile/v0`, `/manifest/v0`, `/revocation/v0`, `/pairing/v0`, and `supersonic/artist/v0`), four ALPNs (`supersonic/artist/0`, `/holders/0`, `/origin/0`, `/revocation-status/0`), the ones proposed in ADR 0024 and 0025 (`supersonic/feed/0`, `supersonic/blob/0`), and the desktop app's identifier (`fi.supersonic.desktop`). The builder's proposal for the form, to be confirmed: `supersonic.zone/<name>/<version>` for tags and ALPNs, and `zone.supersonic.desktop` for the app. Changing a signing tag changes every signature and test vector, so it is done once, with the freeze. |
+| **Open: the `supersonic.zone` namespace** | Decided by the architect 2026-12-08: the project keeps the name Supersonic and owns the domain `supersonic.zone`. Domain-separation tags and other signed protocol names use the domain, as in `supersonic.zone/manifest/v0` (every tag, and any other signed namespace such as liner notes). App and package identifiers are reverse-domain, `zone.supersonic.*`, replacing `fi.supersonic.desktop` (a domain the project does not own). Display names may say "Supersonic"; "Supersonic Zone" where it must be told apart from the existing open-source player of that name, for example on Flathub. **Done with the freeze work, not now.** What it touches today: five signing tags (`supersonic/genesis/v0`, `/profile/v0`, `/manifest/v0`, `/revocation/v0`, `/pairing/v0`, and `supersonic/artist/v0`), four ALPNs (`supersonic/artist/0`, `/holders/0`, `/origin/0`, `/revocation-status/0`), the ones proposed in ADR 0024 and 0025 (`supersonic/feed/0`, `supersonic/blob/0`), and the desktop app's identifier (`fi.supersonic.desktop`). Open: whether ALPNs take the same form (they are names on the wire, not signed); the builder proposes yes, for one rule (question 14). Changing a signing tag changes every signature and test vector, so it is done once, with the freeze. |
 | **Open: drop the address fields of Announce and Push** | Decided 2026-12-08: at the freeze, not before. They are ignored since the review fixes. (Wire messages, not manifests; listed here so that it is done with the freeze.) |
 | Tool-neutral core | No mandatory field about how music was made. Optional self-labels by artists go through attestations; filtering on them is client policy. Self-labels cannot be enforced: a filter only catches artists who were honest. |
 

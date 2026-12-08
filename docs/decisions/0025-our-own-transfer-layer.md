@@ -1,8 +1,11 @@
 # 0025 — Our own transfer layer in place of iroh-blobs
 
-- **Status:** proposed. The direction (replace iroh-blobs before any
-  public launch) is the architect's decision of 2026-12-08 (roadmap,
-  A2); the design below is the builder's proposal for how.
+- **Status:** accepted by the architect, 2026-12-08. Step 1 of the
+  plan (the store) is built and merged; **the rest is paused** until
+  the desktop app runs on the real node, which then serves as the
+  acceptance test for the switch. No conversion of old stores
+  (question 11, agreed: everything so far is a test, the architect
+  keeps his masters and encodes again).
 - **Date:** 2026-12-08
 - **Milestone:** M4
 - **Changes:** ADR 0010 (which chose iroh-blobs "as a replaceable

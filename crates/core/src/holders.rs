@@ -14,7 +14,7 @@
 //! message, the holders kept per blob, the blobs per holder, the entries
 //! in all. No I/O; the clock and the randomness are passed in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cbor::Value;
 use crate::types::{Blake3Hash, PublicKey, Timestamp};
@@ -283,7 +283,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct HolderTable {
     by_blob: BTreeMap<Blake3Hash, Vec<Entry>>,
-    blobs_of: BTreeMap<PublicKey, usize>,
+    blobs_of: BTreeMap<PublicKey, BTreeSet<Blake3Hash>>,
     entries: usize,
     max_entries: usize,
 }
@@ -328,9 +328,9 @@ impl HolderTable {
         for entry in list.drain(..) {
             if gone(&entry) {
                 self.entries -= 1;
-                if let Some(count) = self.blobs_of.get_mut(&entry.holder) {
-                    *count -= 1;
-                    if *count == 0 {
+                if let Some(blobs) = self.blobs_of.get_mut(&entry.holder) {
+                    blobs.remove(root);
+                    if blobs.is_empty() {
                         self.blobs_of.remove(&entry.holder);
                     }
                 }
@@ -359,8 +359,11 @@ impl HolderTable {
     ///
     /// A holder already listed is renewed. A blob keeps its
     /// [`MAX_HOLDERS_PER_BLOB`] most recent announcements. A holder at
-    /// its limit of blobs, or a table that is full of announcements that
-    /// still count, takes no more.
+    /// its limit of blobs takes no more. A table that is full of
+    /// announcements that still count makes room by dropping one of the
+    /// holder that is listed for the most blobs, so that no few holders
+    /// can fill it and shut the others out; only that holder itself is
+    /// then refused.
     pub fn announce(
         &mut self,
         holder: PublicKey,
@@ -380,7 +383,7 @@ impl HolderTable {
             entry.address = address.to_owned();
             return true;
         }
-        if self.blobs_of.get(&holder).copied().unwrap_or(0) >= MAX_BLOBS_PER_HOLDER {
+        if self.blobs_of.get(&holder).map_or(0, BTreeSet::len) >= MAX_BLOBS_PER_HOLDER {
             return false;
         }
         self.remove_where(&root, |entry| !live(entry, now));
@@ -395,6 +398,27 @@ impl HolderTable {
             self.expire(now);
         }
         if self.entries >= self.max_entries {
+            let heaviest = self
+                .blobs_of
+                .iter()
+                .max_by_key(|(_, blobs)| blobs.len())
+                .map(|(heaviest, blobs)| (*heaviest, blobs.len()));
+            let Some((heaviest, listed)) = heaviest else {
+                return false;
+            };
+            // With one more the newcomer would be as heavy as the
+            // heaviest (or is the heaviest): the table is full of
+            // holders like it, and it is refused.
+            let own = self.blobs_of.get(&holder).map_or(0, BTreeSet::len);
+            if own + 1 >= listed {
+                return false;
+            }
+            let dropped = self.blobs_of[&heaviest].iter().next().copied();
+            if let Some(dropped) = dropped {
+                self.remove_where(&dropped, |entry| entry.holder == heaviest);
+            }
+        }
+        if self.entries >= self.max_entries {
             return false;
         }
         self.by_blob.entry(root).or_default().push(Entry {
@@ -402,7 +426,7 @@ impl HolderTable {
             address: address.to_owned(),
             at: now,
         });
-        *self.blobs_of.entry(holder).or_default() += 1;
+        self.blobs_of.entry(holder).or_default().insert(root);
         self.entries += 1;
         true
     }
@@ -480,9 +504,17 @@ impl HolderTable {
 /// a device, not an attacker; what bounds an attacker is that every
 /// announcement is checked before it is listed, and the size of the
 /// queue of checks.
-#[derive(Clone, Debug, Default)]
-pub struct Budget {
-    used: BTreeMap<PublicKey, Used>,
+#[derive(Clone, Debug)]
+pub struct Budget<K = PublicKey> {
+    used: BTreeMap<K, Used>,
+}
+
+impl<K> Default for Budget<K> {
+    fn default() -> Self {
+        Self {
+            used: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -493,12 +525,13 @@ struct Used {
 }
 
 /// Most devices a [`Budget`] counts at once. When it is full, counts
-/// whose period has run out are dropped; if none has, the device is
-/// refused.
+/// whose period has run out are dropped; if none has, the count that
+/// was begun first is dropped. A new device is never refused for the
+/// number of others.
 pub const MAX_BUDGET_DEVICES: usize = 1 << 16;
 
-impl Budget {
-    fn entry(&mut self, device: PublicKey, now: Timestamp) -> Option<&mut Used> {
+impl<K: Ord + Copy> Budget<K> {
+    fn entry(&mut self, device: K, now: Timestamp) -> Option<&mut Used> {
         let fresh = Used {
             since: now,
             announced: 0,
@@ -508,7 +541,14 @@ impl Budget {
         if !self.used.contains_key(&device) && self.used.len() >= MAX_BUDGET_DEVICES {
             self.used.retain(|_, used| current(used));
             if self.used.len() >= MAX_BUDGET_DEVICES {
-                return None;
+                let oldest = self
+                    .used
+                    .iter()
+                    .min_by_key(|(_, used)| used.since)
+                    .map(|(device, _)| *device);
+                if let Some(oldest) = oldest {
+                    self.used.remove(&oldest);
+                }
             }
         }
         let used = self.used.entry(device).or_insert(fresh);
@@ -520,7 +560,7 @@ impl Budget {
 
     /// Whether `device` may announce one more blob now; if so, it is
     /// counted.
-    pub fn take_announcement(&mut self, device: PublicKey, now: Timestamp) -> bool {
+    pub fn take_announcement(&mut self, device: K, now: Timestamp) -> bool {
         match self.entry(device, now) {
             Some(used) if used.announced < MAX_ANNOUNCED_PER_PERIOD => {
                 used.announced += 1;
@@ -532,7 +572,7 @@ impl Budget {
 
     /// Whether `device` may make one more report now; if so, it is
     /// counted.
-    pub fn take_report(&mut self, device: PublicKey, now: Timestamp) -> bool {
+    pub fn take_report(&mut self, device: K, now: Timestamp) -> bool {
         match self.entry(device, now) {
             Some(used) if used.reports < MAX_REPORTS_PER_PERIOD => {
                 used.reports += 1;
@@ -772,7 +812,9 @@ mod tests {
         table.withdraw(key(1), root(0));
         assert!(table.announce(key(1), "one", root(u16::MAX), T0));
 
-        // A full table takes nothing new until something expires.
+        // A full table of holders that each list one blob takes nothing
+        // new until something expires: nobody is heavier than the
+        // newcomer.
         let mut table = HolderTable::new(3);
         for n in 0..3 {
             assert!(table.announce(key(n), "x", root(n), T0));
@@ -784,6 +826,51 @@ mod tests {
         );
         assert!(table.announce(key(7), "x", root(7), later(ANNOUNCEMENT_TTL_SECS + 5)));
         assert_eq!(table.len(), 2);
+    }
+
+    /// A few keys that fill the table do not shut out everyone else: a
+    /// newcomer takes a place from whoever is listed for the most.
+    #[test]
+    fn a_full_table_makes_room_at_the_cost_of_the_heaviest() {
+        let mut table = HolderTable::new(100);
+        // Two keys take everything.
+        for n in 0..50 {
+            assert!(table.announce(key(1), "one", root(n), T0));
+            assert!(table.announce(key(2), "two", root(100 + n), T0));
+        }
+        assert_eq!(table.len(), 100);
+        // Forty others still get in, one blob each, and the table stays
+        // within its size.
+        for n in 0..40 {
+            assert!(table.announce(key(10 + n), "new", root(200 + n), later(1)));
+            assert_eq!(table.len(), 100);
+            assert_eq!(
+                table.lookup(root(200 + n), key(9999), 8, later(1), 0),
+                vec!["new".to_owned()]
+            );
+        }
+        // What was dropped was the two heavy keys', evenly.
+        let listed = |holder: u16, from: u16| {
+            (0..50)
+                .filter(|n| table.address_of(key(holder), root(from + n)).is_some())
+                .count()
+        };
+        assert_eq!(listed(1, 0) + listed(2, 100), 60);
+        assert!(listed(1, 0).abs_diff(listed(2, 100)) <= 1);
+        // The heaviest itself gets nothing more while the table is full.
+        let heavy = if listed(1, 0) >= listed(2, 100) { 1 } else { 2 };
+        assert!(!table.announce(key(heavy), "x", root(999), later(1)));
+    }
+
+    #[test]
+    fn a_full_budget_forgets_the_oldest_count_and_refuses_nobody() {
+        let mut budget: Budget<u32> = Budget::default();
+        for device in 0..MAX_BUDGET_DEVICES as u32 {
+            assert!(budget.take_report(device, later(u64::from(device) / 1024)));
+        }
+        assert_eq!(budget.len(), MAX_BUDGET_DEVICES);
+        assert!(budget.take_report(u32::MAX, later(100)));
+        assert_eq!(budget.len(), MAX_BUDGET_DEVICES);
     }
 
     #[test]
@@ -918,7 +1005,7 @@ mod tests {
                 prop_assert!(table.len() <= max_entries);
                 let counted: usize = table.by_blob.values().map(Vec::len).sum();
                 prop_assert_eq!(counted, table.len());
-                prop_assert_eq!(table.blobs_of.values().sum::<usize>(), table.len());
+                prop_assert_eq!(table.blobs_of.values().map(BTreeSet::len).sum::<usize>(), table.len());
                 for blob in 0..4 {
                     let answer = table.lookup(root(blob), key(holder), 8, now, wait);
                     let mut seen = std::collections::BTreeSet::new();

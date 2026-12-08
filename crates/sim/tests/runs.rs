@@ -335,3 +335,47 @@ fn the_other_switches_keep_the_books() {
         }
     }
 }
+
+/// Artists that share an origin server: the books still balance, the
+/// failed plays per artist add up to the total, the servers' figures are
+/// those of their artists together, and all origin bytes come from the
+/// servers there are.
+#[test]
+fn artists_can_share_origin_servers() {
+    use supersonic_sim::engine::shared_origin;
+    let scenario = Scenario {
+        artists_per_origin: 4,
+        holder_lookup: Lookup::Origin,
+        hybrid_start: true,
+        ..small()
+    };
+    // Ten artists, four to a server: three servers, dealt in turn.
+    let servers: Vec<usize> = (0..10).map(|a| shared_origin(&scenario, 10, a)).collect();
+    assert_eq!(servers, vec![0, 1, 2, 0, 1, 2, 0, 1, 2, 0]);
+    let alone = Scenario {
+        artists_per_origin: 1,
+        ..scenario.clone()
+    };
+    assert_eq!(shared_origin(&alone, 10, 7), 7);
+
+    let (metrics, text) = outputs(&scenario);
+    check_books(&scenario, &metrics);
+    assert_eq!(
+        metrics.artist_failed.iter().sum::<u64>(),
+        metrics.failed_plays
+    );
+    let summary = report::summarize(&scenario, &metrics);
+    let value = |name: &str| {
+        let found = summary.iter().find(|(key, _)| *key == name);
+        found.map(|(_, value)| value.clone()).unwrap()
+    };
+    assert_eq!(value("origin_servers"), "3");
+    assert!(text.contains("server_peak_hour_mbit_max"));
+    // The same run again is the same run.
+    assert_eq!(outputs(&scenario).1, text);
+    // With an origin each, there are as many servers as artists.
+    let (metrics, _) = outputs(&alone);
+    let summary = report::summarize(&alone, &metrics);
+    let servers = summary.iter().find(|(key, _)| *key == "origin_servers");
+    assert_eq!(servers.unwrap().1, "10");
+}

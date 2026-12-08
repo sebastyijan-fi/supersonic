@@ -135,6 +135,56 @@ pub fn summarize(scenario: &Scenario, m: &Metrics) -> Summary {
         .max()
         .unwrap_or(0);
     put("origin_peak_hour_mbit", mbit(peak));
+    // Origin servers. With one artist each these say what the figures
+    // per artist say; with shared origins they are the servers' load.
+    let artists = m.artist_plays.len();
+    let server_of = |artist: usize| crate::engine::shared_origin(scenario, artists, artist);
+    let servers = (0..artists).map(server_of).max().map_or(0, |last| last + 1);
+    let hours = m.origin_hours.first().map_or(0, Vec::len);
+    let mut server_hours = vec![vec![0u64; hours]; servers];
+    let mut server_bytes = vec![0u64; servers];
+    for artist in 0..artists {
+        let server = server_of(artist);
+        server_bytes[server] += m.artist_bytes[artist][ORIGIN];
+        for (hour, bytes) in m.origin_hours[artist].iter().enumerate() {
+            server_hours[server][hour] += bytes;
+        }
+    }
+    let mut peaks: Vec<u64> = server_hours
+        .iter()
+        .map(|hours| hours.iter().copied().max().unwrap_or(0))
+        .collect();
+    peaks.sort_unstable();
+    server_bytes.sort_unstable();
+    let middle = |sorted: &[u64]| sorted.get(sorted.len() / 2).copied().unwrap_or(0);
+    let largest = |sorted: &[u64]| sorted.last().copied().unwrap_or(0);
+    // An hour at more than half the uplink: listeners start to wait.
+    let half = scenario.origin_up_kbit * 1000 / 8 * 3600 / 2;
+    let busy_hours: usize = server_hours
+        .iter()
+        .map(|hours| hours.iter().filter(|bytes| **bytes > half).count())
+        .sum();
+    put("origin_servers", servers.to_string());
+    put("server_peak_hour_mbit_median", mbit(middle(&peaks)));
+    put("server_peak_hour_mbit_max", mbit(largest(&peaks)));
+    put("server_gb_median", gigabytes(middle(&server_bytes)));
+    put("server_gb_max", gigabytes(largest(&server_bytes)));
+    put("server_hours_over_half_uplink", busy_hours.to_string());
+    // Availability per artist: the share of an artist's plays that
+    // failed, over artists that were played at all.
+    let mut failed: Vec<(u64, u64)> = (0..artists)
+        .filter(|artist| m.artist_plays[*artist] > 0)
+        .map(|artist| (m.artist_failed[artist], m.artist_plays[artist]))
+        .collect();
+    failed.sort_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)));
+    let worst = failed.last().copied().unwrap_or((0, 0));
+    let tenth = failed.get(failed.len() * 9 / 10).copied().unwrap_or((0, 0));
+    put(
+        "artists_with_failed_plays",
+        failed.iter().filter(|(f, _)| *f > 0).count().to_string(),
+    );
+    put("artist_failed_percent_p90", share(tenth.0, tenth.1));
+    put("artist_failed_percent_worst", share(worst.0, worst.1));
     // Artists by actual plays: the top and the bottom tenth.
     let mut ranked: Vec<usize> = (0..m.artist_plays.len()).collect();
     ranked.sort_by_key(|&artist| (std::cmp::Reverse(m.artist_plays[artist]), artist));

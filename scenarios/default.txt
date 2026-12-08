@@ -43,6 +43,7 @@ relay_delay_ms = 40
 presence_lag_secs = 30
 dead_source_timeout_ms = 10000
 ask_timeout_ms = 1000
+artists_per_origin = 1
 origin_outages_per_30_days = 1
 origin_outage_minutes_min = 30
 origin_outage_minutes_max = 360

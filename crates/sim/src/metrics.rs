@@ -73,6 +73,8 @@ pub struct Metrics {
     pub artist_bytes: Vec<[u64; 3]>,
     /// Bytes each artist's origin sent in each hour of the run.
     pub origin_hours: Vec<Vec<u64>>,
+    /// Plays that failed, per artist.
+    pub artist_failed: Vec<u64>,
     /// Bytes each listener device uploaded (wasted ones included).
     pub uploaded: Vec<u64>,
     /// Bytes uploaded by phones, laptops and supporters.
@@ -179,6 +181,7 @@ impl Metrics {
             days: keep.days,
             artist_plays: vec![0; keep.artist_plays.len()],
             artist_bytes: vec![[0; 3]; keep.artist_bytes.len()],
+            artist_failed: vec![0; keep.artist_failed.len()],
             origin_hours: keep
                 .origin_hours
                 .into_iter()

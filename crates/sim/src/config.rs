@@ -286,6 +286,13 @@ scenario! {
     /// How long a peer waits for neighbours to say whether they hold a
     /// track when one of them does not answer, ms.
     ask_timeout_ms: u64 = 1_000,
+    /// How many artists share one origin server (a label's, a
+    /// collective's, a friend's). 1: every artist has an origin of their
+    /// own. With more, the artists are dealt out to
+    /// `artists / artists_per_origin` servers (rounded up) in turn by
+    /// rank, so that every server has popular and obscure artists; a
+    /// server's outages and its uplink are then those artists' together.
+    artists_per_origin: u64 = 1,
     /// An artist origin fails this many times per 30 days on average.
     origin_outages_per_30_days: u64 = 1,
     /// An outage lasts at least this many minutes.
@@ -515,6 +522,10 @@ impl Scenario {
             "artists must be 1 to 10000",
         )?;
         need((1..=64).contains(&self.genres), "genres must be 1 to 64")?;
+        need(
+            (1..=10_000).contains(&self.artists_per_origin),
+            "artists_per_origin must be 1 to 10000",
+        )?;
         need(
             self.laptop_percent + self.supporter_percent <= 100,
             "laptop_percent + supporter_percent must be at most 100",

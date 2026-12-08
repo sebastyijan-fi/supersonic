@@ -306,6 +306,7 @@ impl Sim {
                 days: vec![Day::default(); scenario.days as usize],
                 artist_plays: vec![0; artists],
                 artist_bytes: vec![[0; 3]; artists],
+                artist_failed: vec![0; artists],
                 origin_hours: vec![vec![0; hours]; artists],
                 uploaded: vec![0; listeners],
                 earned_user_centric: vec![0; artists],
@@ -436,7 +437,7 @@ impl Sim {
     }
 
     fn origin_of(&self, artist: usize) -> usize {
-        self.listeners() + artist
+        self.listeners() + shared_origin(&self.scenario, self.world.artists.len(), artist)
     }
 
     /// The `n`th party besides the origin that answers lookups for
@@ -2199,6 +2200,7 @@ impl Sim {
                 }
                 None => {
                     self.metrics.failed_plays += 1;
+                    self.metrics.artist_failed[artist] += 1;
                     self.metrics.days[day].failed += 1;
                     None
                 }
@@ -2423,4 +2425,15 @@ impl Sim {
             self.metrics.earned_pro_rata[artist] += cents;
         }
     }
+}
+
+/// Which origin server an artist is on, as an index among the origins:
+/// the artist's own, or with shared origins the one it was dealt to.
+/// The origin's node is the listeners plus this.
+pub fn shared_origin(scenario: &Scenario, artists: usize, artist: usize) -> usize {
+    let per_origin = scenario.artists_per_origin.max(1) as usize;
+    if per_origin == 1 {
+        return artist;
+    }
+    artist % artists.div_ceil(per_origin).max(1)
 }

@@ -1,13 +1,13 @@
 name: CI
 
+# Every push to any branch and every pull request, whatever its base, so
+# that a pull request stacked on another branch is tested too.
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

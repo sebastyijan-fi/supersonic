@@ -428,3 +428,60 @@ fn pause_volume_seek_and_running_dry() {
     listen(&player, |player, _| player.status().state == State::Stopped);
     assert_eq!(player.status().token, None);
 }
+
+/// A real track, if one is named: `SUPERSONIC_SAMPLE_OPUS=<file>`
+/// compares the player with ffmpeg on it, from the start and after a
+/// seek. For checking against music from the real ingest.
+#[test]
+#[ignore = "needs SUPERSONIC_SAMPLE_OPUS"]
+fn a_real_track_decodes_to_what_ffmpeg_decodes() {
+    let path = std::env::var("SUPERSONIC_SAMPLE_OPUS").expect("SUPERSONIC_SAMPLE_OPUS");
+    let tmp = tempfile::tempdir().unwrap();
+    let pcm = tmp.path().join("reference.f32");
+    ffmpeg(&[
+        "-c:a",
+        "libopus",
+        "-i",
+        &path,
+        "-f",
+        "f32le",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        pcm.to_str().unwrap(),
+    ]);
+    let reference = std::fs::read(pcm).unwrap();
+    let reference: Vec<f32> = reference
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect();
+    let file = std::fs::read(&path).unwrap();
+    let mut track = Track::new(Arriving::all(file.clone()), 1.0);
+    let (samples, _) = decode(&mut track);
+    println!(
+        "{} samples ({} s), reference {}",
+        samples.len() / 2,
+        samples.len() / 2 / 48_000,
+        reference.len() / 2
+    );
+    assert_eq!(samples.len(), reference.len());
+    println!("largest difference: {}", worst(&samples, &reference));
+    assert!(worst(&samples, &reference) < 1e-4);
+    // And from two thirds in.
+    let at_ms = (samples.len() as u64 / 2 / 48) * 2 / 3;
+    let mut track = Track::new(Arriving::all(file), 1.0);
+    track.seek(at_ms);
+    let (after, first) = decode(&mut track);
+    assert_eq!(first, at_ms * 48);
+    assert_eq!(after.len(), reference.len() - first as usize * 2);
+    let settled = 9_600;
+    assert!(
+        worst(
+            &after[settled..],
+            &reference[first as usize * 2 + settled..]
+        ) < 1e-4
+    );
+}

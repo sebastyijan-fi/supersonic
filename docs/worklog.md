@@ -429,3 +429,20 @@ session").
     device sends the list with the profile. Regression test.
   - Flagged: two more messages on the origin protocol (`Health`,
     `Endorsements`).
+- **Deployment** (`deploy/`): `install.sh` (binary, system user,
+  hardened systemd unit, ufw rule, daily update timer, `--rollback`,
+  `--uninstall`), `update.sh`, a Dockerfile, a release workflow that
+  builds on Debian 12 when a `v*` tag is pushed (no tag has been
+  pushed: there is no release yet, so the updater finds nothing to do).
+  The origin stops cleanly on SIGTERM; SIGUSR1 gives a new pairing code
+  (`supersonic-pairing-code` on the server).
+- **Run on the architect's VPS, with his go-ahead**, and tested over the
+  internet with a throwaway identity; the list of what was and was not
+  tried is at the end of `docs/runbook-first-deployment.md`. The test
+  data was deleted afterwards: the server is running, unpaired, with a
+  new identity.
+- **Flagged:** `push` makes the server fetch from the artist's machine,
+  so that machine must be reachable by the server. Both test machines
+  had public addresses; a machine behind a home router is untested.
+- **ADR 0023 (proposed):** static web origins, design only, with two
+  questions for the architect.

@@ -79,6 +79,14 @@ work.
 **Blocked.** Nothing in the protocol. The first real artist should not
 publish before this exists.
 
+## 4a. Decided 2026-12-08: the recommendations above stand
+
+The architect: "take your recommendations unless they change a Product
+decision". Applied: question 2 (as implemented already), question 3
+(SLIP-39 confirmed; not built, it comes with the app), question 4 (`supersonic rotate` and
+`supersonic recover` built). Question 1 (the name as a profile field):
+see the worklog for whether it is done.
+
 ## 5. Per-artist device identifiers: decided
 
 Decided 2026-12-08: one device key, replaced weekly; no per-artist

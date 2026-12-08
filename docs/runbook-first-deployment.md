@@ -128,7 +128,13 @@ supersonic --data-dir ~/supersonic publish --title "Title" --artwork cover.png t
 supersonic --data-dir ~/supersonic push <manifest hash printed by publish>
 ```
 
-`push` waits until the server holds every file. Add
+`push` tells the server to fetch the release **from the desk**, and
+waits until the server holds every file. The desk therefore has to be
+reachable by the server while it runs. From a machine with a public
+address it is. From behind a home router it should be, over the
+connection the desk has just opened to the server, but that has not been
+tried (see the end of this page); if `push` ends with `failed: the
+manifest: ...`, that is what happened. Add
 `--release-at <unix seconds>` to `publish` for a release in the future;
 the server takes it now and serves it from that moment.
 
@@ -174,6 +180,24 @@ listener, nothing of ours in between.
 | Start over on this server | `./install.sh --uninstall`, then `rm -rf /var/lib/supersonic` and `userdel supersonic`. The server gets a new identity when installed again, so its old address in the artist's profile is dead: pair again and it is replaced. |
 | The server is lost or compromised | It held no key. Install a new one and pair; push the releases again from the desk. The audio it held before a release date must be considered out. |
 | The desk is lost | Any machine, the recovery key, and `supersonic recover` (it shows what it would endorse first). Then pair that machine with the server. |
+
+## What has been tried
+
+On 2026-12-08, with the server on a 1-CPU, 458 MB Ubuntu 24.04 VPS and a
+throwaway identity on a machine on another network, over the internet:
+install; pair (code from `supersonic-pairing-code`); push of a released
+and a future-dated release; `server` status; a listener fetching the
+released one with the desk's node not running (508 KiB, verified, in
+0.6 s) and getting only the manifest of the future one; a restart of the
+service keeping identity, pairing and releases; a revocation reaching the
+server and a new listener being refused; the updater with no release
+published; installing again; `--rollback`. The test data was then
+deleted.
+
+Not tried: a desk or a listener behind a home router (both machines had
+public addresses); two listeners finding each other through the server;
+the Docker image on a server (it was run locally); an actual update from
+a published release; IPv6.
 
 ## What this deployment does not have
 

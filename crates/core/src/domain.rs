@@ -28,6 +28,9 @@ pub const PAIRING_TAG: &str = "supersonic/pairing/v0";
 /// document. Not a signing domain: nothing is signed under it.
 pub const ARTIST_ID_TAG: &str = "supersonic/artist/v0";
 
+/// Signed by a feed's key over the feed's head (ADR 0024).
+pub const FEED_TAG: &str = "supersonic/feed/v0";
+
 /// The kind of message a signature is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
@@ -41,16 +44,19 @@ pub enum Domain {
     Profile,
     /// A pairing statement.
     Pairing,
+    /// The head of a signed feed.
+    Feed,
 }
 
 impl Domain {
     /// Every domain. Used to check that the tags stay distinct.
-    pub const ALL: [Domain; 5] = [
+    pub const ALL: [Domain; 6] = [
         Domain::Manifest,
         Domain::Revocation,
         Domain::Genesis,
         Domain::Profile,
         Domain::Pairing,
+        Domain::Feed,
     ];
 
     /// The domain tag. Never contains a zero byte.
@@ -61,6 +67,7 @@ impl Domain {
             Domain::Genesis => GENESIS_TAG,
             Domain::Profile => PROFILE_TAG,
             Domain::Pairing => PAIRING_TAG,
+            Domain::Feed => FEED_TAG,
         }
     }
 

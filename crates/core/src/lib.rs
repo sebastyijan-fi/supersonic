@@ -15,6 +15,7 @@ pub mod chunk;
 pub mod copy;
 pub mod domain;
 pub mod extensions;
+pub mod feed;
 pub mod fetch;
 pub mod fixed;
 pub mod holders;

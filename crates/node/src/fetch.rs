@@ -563,6 +563,32 @@ impl<T: BlobTransport> Node<T> {
         bitrate: u32,
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<FetchReport, NodeError> {
+        self.fetch_release(manifest_hash, sources, bitrate, false, on_event)
+            .await
+    }
+
+    /// [`Node::fetch`] for an origin fetching from the artist's device it
+    /// is paired with: the audio is fetched whether or not the release
+    /// date has passed. Nobody else serves audio early, so against any
+    /// other source this only fails sooner.
+    pub(crate) async fn fetch_early(
+        &self,
+        manifest_hash: Blake3Hash,
+        sources: &[PeerAddr],
+        bitrate: u32,
+    ) -> Result<FetchReport, NodeError> {
+        self.fetch_release(manifest_hash, sources, bitrate, true, &mut |_| {})
+            .await
+    }
+
+    async fn fetch_release(
+        &self,
+        manifest_hash: Blake3Hash,
+        sources: &[PeerAddr],
+        bitrate: u32,
+        early: bool,
+        on_event: &mut (dyn FnMut(FetchEvent) + Send),
+    ) -> Result<FetchReport, NodeError> {
         let mut session = self.session(sources, on_event);
         let Begun {
             manifest,
@@ -582,7 +608,7 @@ impl<T: BlobTransport> Node<T> {
             session
                 .blob(artwork.blake3_root, limit, "the artwork", false)
                 .await?;
-            if self.now() < manifest.release_at() {
+            if !early && self.now() < manifest.release_at() {
                 (session.on_event)(FetchEvent::NotYetReleased);
                 return Ok(());
             }

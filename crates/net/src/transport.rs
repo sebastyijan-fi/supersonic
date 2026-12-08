@@ -201,6 +201,12 @@ pub type ArtistSource = Arc<dyn Fn(&ArtistId) -> Option<Vec<u8>> + Send + Sync>;
 /// is not one this node answers.
 pub type HolderService = Arc<dyn Fn(&PublicKey, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
 
+/// Answers a request on the origin protocol (pairing, and what a paired
+/// device tells its origin; `supersonic_core::pairing`) from the peer
+/// with the given key, which the transport has authenticated. `None`: no
+/// answer.
+pub type OriginService = HolderService;
+
 /// What the local store holds of one blob.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalBlob {
@@ -356,6 +362,14 @@ pub trait BlobTransport: Send + Sync {
     /// answer, undecoded and unverified: at most the largest answer core
     /// allows. The peer learns this node's key from the connection.
     fn holders(
+        &self,
+        peer: &PeerAddr,
+        request: Vec<u8>,
+    ) -> impl Future<Output = Result<Vec<u8>, FetchError>> + Send;
+
+    /// Sends a peer one request on the origin protocol and returns its
+    /// answer, undecoded: at most the largest answer core allows.
+    fn origin_request(
         &self,
         peer: &PeerAddr,
         request: Vec<u8>,

@@ -1,7 +1,7 @@
 //! The node's in-memory view: release records and local copies, and the
 //! serve gate that is derived from them.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
 use supersonic_core::holders::{self, HolderTable, Request};
@@ -9,6 +9,7 @@ use supersonic_core::identity::{
     ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
 };
 use supersonic_core::manifest::SignedManifest;
+use supersonic_core::pairing::{self, Answer, PairingOffer, PushState, Refusal};
 use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseError, ReleaseRecord};
 use supersonic_core::revocation::SignedRevocation;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
@@ -90,6 +91,29 @@ pub(crate) struct Rechecked {
     pub(crate) orphans: Vec<Blake3Hash>,
 }
 
+/// Something a paired device told this origin to do, waiting to be done.
+pub(crate) enum OriginWork {
+    /// Take in what is known of an artist.
+    Artist(ArtistRecord),
+    /// Record that a device speaks for an artist.
+    Paired { artist: ArtistId, device: PublicKey },
+    /// Fetch a release from the device.
+    Fetch {
+        manifest: Blake3Hash,
+        source: PeerAddr,
+        device: PublicKey,
+    },
+    /// Apply a revocation.
+    Revocation(SignedRevocation),
+}
+
+/// Most artists one origin serves.
+const MAX_PAIRED_ARTISTS: usize = 64;
+/// Most things waiting to be done for paired devices.
+const MAX_ORIGIN_WORK: usize = 256;
+/// Most pushed releases whose outcome is remembered.
+const MAX_PUSHES: usize = 1024;
+
 pub(crate) struct State {
     records: HashMap<ReleaseKey, ReleaseRecord>,
     /// Local copies by (manifest hash, bitrate).
@@ -116,6 +140,16 @@ pub(crate) struct State {
     /// Holders that lookups named to this node, by blob, as addresses.
     /// Tried when no origin answers. In memory only.
     remembered: HashMap<Blake3Hash, Vec<String>>,
+    /// As an origin: the code on offer to pair with, if any.
+    offer: Option<PairingOffer>,
+    /// As an origin: per artist, the device that speaks for the artist.
+    paired_devices: HashMap<ArtistId, PublicKey>,
+    /// As an artist's device: per artist, the origins paired with.
+    paired_origins: HashMap<ArtistId, Vec<PeerAddr>>,
+    /// As an origin: what paired devices have asked for, in order.
+    work: VecDeque<OriginWork>,
+    /// As an origin: how far each pushed release is.
+    pushes: HashMap<Blake3Hash, PushState>,
     revocation_grace_secs: u64,
 }
 
@@ -132,12 +166,241 @@ impl State {
             holders: HolderTable::default(),
             lookups: 0,
             remembered: HashMap::new(),
+            offer: None,
+            paired_devices: HashMap::new(),
+            paired_origins: HashMap::new(),
+            work: VecDeque::new(),
+            pushes: HashMap::new(),
             revocation_grace_secs,
         }
     }
 
     pub(crate) fn set_identity(&mut self, me: PublicKey) {
         self.me = Some(me);
+    }
+
+    /// Whether this node is an origin for the artist: where the artist's
+    /// releases are made (it holds the signing key), or a server the
+    /// artist's device has paired with. An origin has nobody to ask about
+    /// the artist's revocations: it is told.
+    pub(crate) fn is_origin_for(&self, artist: &ArtistId) -> bool {
+        self.is_authority(artist) || self.paired_devices.contains_key(artist)
+    }
+
+    /// Opens a new offer to pair, replacing any earlier one, and returns
+    /// its code.
+    pub(crate) fn offer_pairing(&mut self, random: &[u8; 32], now: Timestamp) -> String {
+        let offer = PairingOffer::new(random, now);
+        let code = pairing::display_code(offer.code());
+        self.offer = Some(offer);
+        code
+    }
+
+    pub(crate) fn set_paired_device(&mut self, artist: ArtistId, device: PublicKey) {
+        self.paired_devices.insert(artist, device);
+    }
+
+    pub(crate) fn paired_artists(&self) -> Vec<ArtistId> {
+        let mut artists: Vec<ArtistId> = self.paired_devices.keys().copied().collect();
+        artists.sort_by_key(|artist| *artist.as_bytes());
+        artists
+    }
+
+    pub(crate) fn speaks_for(&self, device: &PublicKey, artist: &ArtistId) -> bool {
+        self.paired_devices.get(artist) == Some(device)
+    }
+
+    /// Records an origin this device has paired with for an artist.
+    pub(crate) fn add_paired_origin(&mut self, artist: ArtistId, origin: PeerAddr) {
+        let origins = self.paired_origins.entry(artist).or_default();
+        origins.retain(|known| known.id() != origin.id());
+        origins.push(origin);
+    }
+
+    pub(crate) fn paired_origins(&self, artist: &ArtistId) -> Vec<PeerAddr> {
+        self.paired_origins.get(artist).cloned().unwrap_or_default()
+    }
+
+    /// The revocations held of an artist's releases.
+    pub(crate) fn revocations_of(&self, artist: &ArtistId) -> Vec<SignedRevocation> {
+        self.records
+            .values()
+            .filter(|record| record.key().artist_id == *artist)
+            .filter_map(|record| record.revocation().cloned())
+            .collect()
+    }
+
+    pub(crate) fn take_work(&mut self) -> Option<OriginWork> {
+        self.work.pop_front()
+    }
+
+    pub(crate) fn set_push_state(&mut self, manifest: Blake3Hash, state: PushState) {
+        self.pushes.insert(manifest, state);
+    }
+
+    /// Answers one request on the origin protocol from the device whose
+    /// key the transport authenticated. Nothing here touches the disk or
+    /// the network: what a request asks for is checked, queued, and done
+    /// by the node (`Node::process_origin_work`).
+    pub(crate) fn answer_origin(
+        &mut self,
+        asker: &PublicKey,
+        request: &[u8],
+        now: Timestamp,
+    ) -> Option<Vec<u8>> {
+        let me = self.me?;
+        let request = pairing::Request::decode(request).ok()?;
+        let refuse = |why| Some(Answer::Refused(why).encode());
+        let full = self.work.len() >= MAX_ORIGIN_WORK;
+        match request {
+            pairing::Request::Pair {
+                code,
+                chain,
+                signature,
+            } => {
+                // The code first: without it nothing else is looked at,
+                // and every try is counted.
+                let Some(offer) = self.offer.as_mut() else {
+                    return refuse(Refusal::BadCode);
+                };
+                if !offer.check(&code, now) {
+                    return refuse(Refusal::BadCode);
+                }
+                let Ok(offered) = ArtistRecord::from_message(&chain) else {
+                    return refuse(Refusal::Invalid);
+                };
+                let artist = offered.artist_id();
+                // The key that must have signed is the artist's current
+                // one as far as this node can tell: what it already
+                // holds counts, so that an old chain does not bring an
+                // old key back.
+                let mut known = self
+                    .artists
+                    .get(&artist)
+                    .cloned()
+                    .unwrap_or(offered.clone());
+                if known.offer(offered.chain()).is_err() {
+                    return refuse(Refusal::Invalid);
+                }
+                let signer = known.signing_key();
+                if !pairing::pairing_is_signed(&signer, &me, asker, &artist, &signature) {
+                    return refuse(Refusal::Invalid);
+                }
+                let new = !self.paired_devices.contains_key(&artist);
+                if full || (new && self.paired_devices.len() >= MAX_PAIRED_ARTISTS) {
+                    return refuse(Refusal::Busy);
+                }
+                if let Some(offer) = self.offer.as_mut() {
+                    offer.close();
+                }
+                self.paired_devices.insert(artist, *asker);
+                self.work.push_back(OriginWork::Artist(offered));
+                self.work.push_back(OriginWork::Paired {
+                    artist,
+                    device: *asker,
+                });
+                Some(Answer::Ok.encode())
+            }
+            pairing::Request::Push { manifest, address } => {
+                if !self.paired_devices.values().any(|device| device == asker) {
+                    return refuse(Refusal::NotPaired);
+                }
+                let Ok(source) = address.parse::<PeerAddr>() else {
+                    return refuse(Refusal::Invalid);
+                };
+                if source.id() != *asker {
+                    return refuse(Refusal::Invalid);
+                }
+                let known = self.pushes.contains_key(&manifest);
+                if full || (!known && self.pushes.len() >= MAX_PUSHES) {
+                    return refuse(Refusal::Busy);
+                }
+                if self.pushes.get(&manifest) != Some(&PushState::Fetching) {
+                    self.pushes.insert(manifest, PushState::Fetching);
+                    self.work.push_back(OriginWork::Fetch {
+                        manifest,
+                        source,
+                        device: *asker,
+                    });
+                }
+                Some(Answer::Ok.encode())
+            }
+            pairing::Request::Status { manifest } => {
+                if !self.paired_devices.values().any(|device| device == asker) {
+                    return refuse(Refusal::NotPaired);
+                }
+                let state = self.pushes.get(&manifest).cloned();
+                Some(Answer::Status(state.unwrap_or(PushState::Unknown)).encode())
+            }
+            pairing::Request::Revocation { signed } => {
+                let Ok(revocation) = SignedRevocation::decode(&signed) else {
+                    return refuse(Refusal::Invalid);
+                };
+                if !self.speaks_for(asker, &revocation.key().artist_id) {
+                    return refuse(Refusal::NotPaired);
+                }
+                if full {
+                    return refuse(Refusal::Busy);
+                }
+                self.work.push_back(OriginWork::Revocation(revocation));
+                Some(Answer::Ok.encode())
+            }
+            pairing::Request::Profile { chain } => {
+                let Ok(offered) = ArtistRecord::from_message(&chain) else {
+                    return refuse(Refusal::Invalid);
+                };
+                if !self.speaks_for(asker, &offered.artist_id()) {
+                    return refuse(Refusal::NotPaired);
+                }
+                if full {
+                    return refuse(Refusal::Busy);
+                }
+                self.work.push_back(OriginWork::Artist(offered));
+                Some(Answer::Ok.encode())
+            }
+        }
+    }
+
+    /// The one case in which audio leaves a node before its release date:
+    /// the artist's own device sending a release to an origin it has
+    /// paired with for that artist, so that the origin has it when the
+    /// date comes. The origin does not serve it before then either.
+    ///
+    /// Only for a release this node holds the signing key for, that is
+    /// not revoked and counts for the artist, from a copy held here, to a
+    /// peer whose key the transport has proved.
+    pub(crate) fn may_send_early(
+        &self,
+        root: &Blake3Hash,
+        asker: Option<&PublicKey>,
+        now: Timestamp,
+    ) -> bool {
+        let Some(asker) = asker else {
+            return false;
+        };
+        self.records.values().any(|record| {
+            let artist = record.key().artist_id;
+            self.is_authority(&artist)
+                && !record.is_revoked()
+                && self.in_good_standing(record, now)
+                && self
+                    .paired_origins(&artist)
+                    .iter()
+                    .any(|origin| origin.id() == *asker)
+                && record.manifests().iter().any(|manifest| {
+                    manifest
+                        .manifest()
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.renditions)
+                        .any(|rendition| {
+                            rendition.blake3_root == *root
+                                && self
+                                    .copies
+                                    .contains_key(&(manifest.hash(), rendition.bitrate))
+                        })
+                })
+        })
     }
 
     /// The origins an artist's current profile lists, in its order, as
@@ -161,7 +424,7 @@ impl State {
     /// where the artist's releases are made, or the artist's current
     /// profile lists it among the origins.
     fn tracks_artist(&self, artist: &ArtistId) -> bool {
-        self.is_authority(artist)
+        self.is_origin_for(artist)
             || self.me.is_some_and(|me| {
                 self.origins_of(artist)
                     .iter()
@@ -710,7 +973,7 @@ impl State {
     /// is always fresh. Any other node has only what a remote peer last
     /// answered for this very release.
     fn context<'a>(&self, record: &'a ReleaseRecord, now: Timestamp) -> CopyContext<'a> {
-        let authoritative = self.is_authority(&record.key().artist_id);
+        let authoritative = self.is_origin_for(&record.key().artist_id);
         CopyContext {
             record,
             now,
@@ -832,7 +1095,7 @@ impl State {
         // artists this node is the origin for, and everyone else.
         let (mut own, mut others) = ((false, false), (false, false));
         for record in self.records.values() {
-            let side = if self.is_authority(&record.key().artist_id) {
+            let side = if self.is_origin_for(&record.key().artist_id) {
                 &mut own
             } else {
                 &mut others

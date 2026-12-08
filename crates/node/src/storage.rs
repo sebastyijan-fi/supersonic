@@ -24,7 +24,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use supersonic_core::keys::SecretKey;
-use supersonic_core::types::{Blake3Hash, PublicKey};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey};
 use zeroize::Zeroizing;
 
 /// Whether key files are protected by file permissions on this platform.
@@ -231,6 +231,56 @@ pub(crate) fn store_artist_key(data_dir: &Path, seed: &[u8; 32]) -> io::Result<P
     let public = SecretKey::from_seed(*seed).public();
     create_private(&artist_key_path(data_dir, &public), &seed_to_hex(seed)[..])?;
     Ok(public)
+}
+
+/// Which pairing a file records.
+#[derive(Clone, Copy)]
+pub(crate) enum Pairing {
+    /// On an origin: the device that speaks for an artist.
+    Device,
+    /// On an artist's device: the origins it has paired with.
+    Origins,
+}
+
+impl Pairing {
+    fn dir(self) -> &'static str {
+        match self {
+            Pairing::Device => "paired-devices",
+            Pairing::Origins => "paired-origins",
+        }
+    }
+}
+
+/// Largest pairing file read back.
+const MAX_PAIRING_FILE: u64 = 64 * 1024;
+
+/// Records a pairing for an artist, replacing what was recorded.
+pub(crate) fn store_pairing(
+    data_dir: &Path,
+    kind: Pairing,
+    artist: &ArtistId,
+    text: &str,
+) -> io::Result<()> {
+    let dir = data_dir.join(kind.dir());
+    fs::create_dir_all(&dir)?;
+    write_atomic(&dir.join(format!("{artist}.txt")), text.as_bytes())
+}
+
+/// Every pairing of a kind, as (file name without extension, contents).
+/// Files that are too large or not text are skipped: a pairing that
+/// cannot be read is no pairing.
+pub(crate) fn load_pairings(data_dir: &Path, kind: Pairing) -> io::Result<Vec<(String, String)>> {
+    let mut pairings = Vec::new();
+    for path in files_in(&data_dir.join(kind.dir()), "txt")? {
+        if fs::metadata(&path)?.len() > MAX_PAIRING_FILE {
+            continue;
+        }
+        let (Some(stem), Ok(text)) = (path.file_stem(), fs::read_to_string(&path)) else {
+            continue;
+        };
+        pairings.push((stem.to_string_lossy().into_owned(), text));
+    }
+    Ok(pairings)
 }
 
 fn files_in(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {

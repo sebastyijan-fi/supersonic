@@ -103,7 +103,9 @@ blob's BLAKE3 root as in [`transfer.md`](transfer.md). The music proves
 itself, so the check costs about a chunk and its proof. If the holder
 does not have that place (it holds a part; section 4, "After fetching"),
 the tracker asks for the blob's last chunk instead, which every holder
-of any part has. The holder passes if either chunk arrives and verifies.
+of any part has. The holder passes if either chunk arrives and verifies. A tracker
+SHOULD try a second time before it fails a holder that did not answer;
+a holder that sent a chunk which does not verify gets no second try.
 
 - A tracker can check only blobs it holds some of itself, since it needs
   the blob's size. It lists nobody for a blob it has none of.

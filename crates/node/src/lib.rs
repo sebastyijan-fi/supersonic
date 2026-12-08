@@ -1256,21 +1256,33 @@ impl<T: BlobTransport> Node<T> {
         if peer.id() != check.holder {
             return false;
         }
-        let random = storage::random_seed();
-        let mut pick = [0u8; 8];
-        pick.copy_from_slice(&random[..8]);
-        let offset = u64::from_le_bytes(pick) % size;
-        match self.transport.probe(&peer, check.root, offset).await {
-            Ok(()) => true,
-            // Not having that place is no fault in a device that holds a
-            // part. The end of the blob is what every such device has.
-            Err(supersonic_net::FetchError::Unavailable(_)) => self
-                .transport
-                .probe(&peer, check.root, size - 1)
-                .await
-                .is_ok(),
-            Err(_) => false,
+        // Twice at most: a holder that was slow once is not dropped for
+        // it. One that sends a wrong chunk gets no second try.
+        for _ in 0..2 {
+            let random = storage::random_seed();
+            let mut pick = [0u8; 8];
+            pick.copy_from_slice(&random[..8]);
+            let offset = u64::from_le_bytes(pick) % size;
+            match self.transport.probe(&peer, check.root, offset).await {
+                Ok(()) => return true,
+                // Not having that place is no fault in a device that holds
+                // a part. The end of the blob is what every such device
+                // has.
+                Err(supersonic_net::FetchError::Unavailable(_)) => {
+                    if self
+                        .transport
+                        .probe(&peer, check.root, size - 1)
+                        .await
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+                Err(supersonic_net::FetchError::Tampered(_)) => return false,
+                Err(_) => {}
+            }
         }
+        false
     }
 
     /// How many announcements of holders this node keeps, as an origin.

@@ -168,6 +168,8 @@ pub(crate) struct State {
     /// Holders that lookups named to this node, by blob, as addresses.
     /// Tried when no origin answers. In memory only.
     remembered: HashMap<Blake3Hash, Vec<String>>,
+    /// When this node started, for those it tells how it is doing.
+    started_at: Option<Timestamp>,
     /// As an origin: the code on offer to pair with, if any.
     offer: Option<PairingOffer>,
     /// As an origin: per artist, the device that speaks for the artist.
@@ -198,6 +200,7 @@ impl State {
             failed_checks: HashMap::new(),
             lookups: 0,
             remembered: HashMap::new(),
+            started_at: None,
             offer: None,
             paired_devices: HashMap::new(),
             paired_origins: HashMap::new(),
@@ -209,6 +212,10 @@ impl State {
 
     pub(crate) fn set_identity(&mut self, me: PublicKey) {
         self.me = Some(me);
+    }
+
+    pub(crate) fn set_started(&mut self, at: Timestamp) {
+        self.started_at = Some(at);
     }
 
     /// Whether this node is an origin for the artist: where the artist's
@@ -251,6 +258,26 @@ impl State {
 
     pub(crate) fn paired_origins(&self, artist: &ArtistId) -> Vec<PeerAddr> {
         self.paired_origins.get(artist).cloned().unwrap_or_default()
+    }
+
+    /// Everything held that is signed in an artist's name.
+    pub(crate) fn signed_of(
+        &self,
+        artist: &ArtistId,
+    ) -> (Vec<SignedManifest>, Vec<SignedRevocation>) {
+        let records = || {
+            self.records
+                .values()
+                .filter(|record| record.key().artist_id == *artist)
+        };
+        (
+            records()
+                .flat_map(|record| record.manifests().to_vec())
+                .collect(),
+            records()
+                .filter_map(|record| record.revocation().cloned())
+                .collect(),
+        )
     }
 
     /// The revocations held of an artist's releases.
@@ -376,6 +403,53 @@ impl State {
                 }
                 self.work.push_back(OriginWork::Revocation(revocation));
                 Some(Answer::Ok.encode())
+            }
+            pairing::Request::Health => {
+                let spoken_for: Vec<ArtistId> = self
+                    .paired_devices
+                    .iter()
+                    .filter(|(_, device)| *device == asker)
+                    .map(|(artist, _)| *artist)
+                    .collect();
+                if spoken_for.is_empty() {
+                    return refuse(Refusal::NotPaired);
+                }
+                let mut releases = 0;
+                let mut complete = 0;
+                for record in self.records.values() {
+                    if !spoken_for.contains(&record.key().artist_id) || record.is_revoked() {
+                        continue;
+                    }
+                    let Some(manifest) = record.manifests().last() else {
+                        continue;
+                    };
+                    releases += 1;
+                    let mut bitrates: Vec<u32> = manifest
+                        .manifest()
+                        .tracks
+                        .iter()
+                        .flat_map(|track| track.renditions.iter().map(|r| r.bitrate))
+                        .collect();
+                    bitrates.sort_unstable();
+                    bitrates.dedup();
+                    let whole = !bitrates.is_empty()
+                        && bitrates.iter().all(|bitrate| {
+                            self.copies
+                                .get(&(manifest.hash(), *bitrate))
+                                .is_some_and(LocalCopy::is_complete)
+                        });
+                    complete += u64::from(whole);
+                }
+                let health = pairing::Health {
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    now,
+                    started_at: self.started_at.unwrap_or(now),
+                    releases,
+                    complete,
+                    holders: self.holders.len() as u64,
+                    checks_waiting: self.checks.len() as u64,
+                };
+                Some(Answer::Health(health).encode())
             }
             pairing::Request::Profile { chain } => {
                 let Ok(offered) = ArtistRecord::from_message(&chain) else {

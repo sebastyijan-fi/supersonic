@@ -6,11 +6,12 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{presets, Connection};
+use iroh::endpoint::{presets, BindOpts, Connection};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use iroh_blobs::api::remote::GetProgressItem;
@@ -99,6 +100,14 @@ pub struct IrohBlobsConfig {
     pub node_key_seed: [u8; 32],
     /// How the node makes itself reachable.
     pub reachability: Reachability,
+    /// The UDP port to listen on, on every interface. `None`: any free
+    /// port. A server sets one, so that its firewall can let it through
+    /// and its address stays the same.
+    pub port: Option<u16>,
+    /// The socket addresses to give out as this node's own, in place of
+    /// those it finds on its interfaces: for a server with a public
+    /// address, which should not hand out its private ones.
+    pub advertise: Vec<SocketAddr>,
     /// Decides which blobs may be served.
     pub gate: ServeGate,
     /// Answers peers that ask about a revocation. By default this node
@@ -126,6 +135,8 @@ impl IrohBlobsConfig {
             store_dir: store_dir.into(),
             node_key_seed,
             reachability: Reachability::Direct,
+            port: None,
+            advertise: Vec::new(),
             gate,
             revocations: Arc::new(|_| RevocationAnswer::CannotSay),
             artists: Arc::new(|_| None),
@@ -147,6 +158,7 @@ pub struct IrohBlobs {
     connections: Mutex<Connections>,
     connect_timeout: Duration,
     idle_timeout: Duration,
+    advertise: Vec<SocketAddr>,
 }
 
 /// Open connections, by peer and protocol.
@@ -353,6 +365,24 @@ impl IrohBlobs {
             }
             Reachability::PublicRelays => Endpoint::builder(presets::N0),
         };
+        let builder = match config.port {
+            None => Ok(builder),
+            // IPv4 has to be had; IPv6 is taken if the machine has it.
+            Some(port) => builder
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+                .and_then(|builder| {
+                    let optional = BindOpts::default().set_is_required(false);
+                    builder.bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), optional)
+                }),
+        };
+        let builder = match builder {
+            Ok(builder) => builder,
+            Err(error) => {
+                store.shutdown().await.ok();
+                return Err(err(error));
+            }
+        };
         let endpoint = match builder.secret_key(secret).bind().await {
             Ok(endpoint) => endpoint,
             Err(error) => {
@@ -385,6 +415,7 @@ impl IrohBlobs {
             connections: Mutex::new(HashMap::new()),
             connect_timeout: config.connect_timeout,
             idle_timeout: config.idle_timeout,
+            advertise: config.advertise,
         })
     }
 
@@ -699,7 +730,11 @@ fn classify(error: GetError) -> FetchError {
 
 impl BlobTransport for IrohBlobs {
     fn addr(&self) -> PeerAddr {
-        peer_addr(&self.router.endpoint().addr())
+        let found = peer_addr(&self.router.endpoint().addr());
+        if self.advertise.is_empty() {
+            return found;
+        }
+        PeerAddr::new(found.id(), self.advertise.clone(), found.relays().to_vec())
     }
 
     async fn add_bytes(&self, data: Vec<u8>) -> Result<Blake3Hash, TransportError> {

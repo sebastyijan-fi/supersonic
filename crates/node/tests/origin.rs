@@ -61,6 +61,15 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
     assert_eq!(server.artist(&artist), device.artist(&artist));
     assert!(server.artist_keys().unwrap().is_empty());
 
+    // The device can ask its server how it is doing.
+    let health = device.origin_health(&artist).await;
+    let (_, Some(health)) = &health[0] else {
+        panic!("no answer: {health:?}");
+    };
+    assert_eq!((health.releases, health.complete), (0, 0));
+    assert_eq!(health.now.0, RELEASE_AT - 1000);
+    assert!(!health.version.is_empty());
+
     // The release goes to the server a quarter of an hour before its date.
     let pushed = device.push(hash).await.unwrap();
     assert_eq!(pushed, vec![(server.addr(), Ok(()))]);
@@ -73,6 +82,12 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
     for bitrate in [64_000, 128_000] {
         assert_eq!(server.copy_state(hash, bitrate), Some(CopyState::Verified));
     }
+    let health = device.origin_health(&artist).await;
+    let health = health[0].1.clone().unwrap();
+    assert_eq!((health.releases, health.complete), (1, 1));
+    // A stranger is told nothing.
+    let answer = ask(&listener, &server, Request::Health).await;
+    assert_eq!(answer, Answer::Refused(Refusal::NotPaired));
 
     // Nobody else gets a byte of audio before the date: not from the
     // device, which sends early to its own origin only, and not from the

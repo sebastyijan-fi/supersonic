@@ -42,6 +42,8 @@ pub const MAX_ANSWER_BYTES: usize = 1024;
 pub const MAX_ADDRESS_BYTES: usize = 2048;
 /// Longest explanation in an answer, in bytes.
 pub const MAX_DETAIL_BYTES: usize = 256;
+/// Longest version text in a health answer, in bytes.
+pub const MAX_VERSION_BYTES: usize = 64;
 
 /// Crockford's base 32: no I, L, O or U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -219,6 +221,8 @@ pub enum Request {
         /// A chain message.
         chain: Vec<u8>,
     },
+    /// "How are you doing?"
+    Health,
 }
 
 /// How far an origin is with a release it was told to fetch.
@@ -243,6 +247,29 @@ pub enum Answer {
     Refused(Refusal),
     /// The answer to [`Request::Status`].
     Status(PushState),
+    /// The answer to [`Request::Health`].
+    Health(Health),
+}
+
+/// How an origin is doing, as it tells a device paired with it: what an
+/// app shows the artist under "your server".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    /// The version of the software the origin runs: 1 to 64 bytes.
+    pub version: String,
+    /// The origin's clock. A clock that is far off serves a release at
+    /// the wrong time.
+    pub now: Timestamp,
+    /// When the origin last started.
+    pub started_at: Timestamp,
+    /// How many releases it holds of the artists the device speaks for.
+    pub releases: u64,
+    /// How many of those it holds every rendition of, complete.
+    pub complete: u64,
+    /// How many holders it lists, over all blobs.
+    pub holders: u64,
+    /// How many announcements wait to be checked.
+    pub checks_waiting: u64,
 }
 
 /// Why an origin refused.
@@ -310,6 +337,7 @@ impl Request {
             Request::Profile { chain } => {
                 Value::Array(vec![Value::Uint(4), Value::Bytes(chain.clone())])
             }
+            Request::Health => Value::Array(vec![Value::Uint(5)]),
         };
         let bytes = value.encode();
         (Request::decode(&bytes).as_ref() == Ok(self)).then_some(bytes)
@@ -358,6 +386,7 @@ impl Request {
             [Value::Uint(4), Value::Bytes(chain)] if chain_ok(chain) => Ok(Request::Profile {
                 chain: chain.clone(),
             }),
+            [Value::Uint(5)] => Ok(Request::Health),
             _ => Err(PairingError::Malformed),
         }
     }
@@ -394,6 +423,29 @@ impl Answer {
                 };
                 vec![Value::Uint(2), Value::Uint(code), Value::Text(detail)]
             }
+            Answer::Health(health) => {
+                let mut version: String = health
+                    .version
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect();
+                while version.len() > MAX_VERSION_BYTES {
+                    version.pop();
+                }
+                if version.is_empty() {
+                    version.push('?');
+                }
+                vec![
+                    Value::Uint(3),
+                    Value::Text(version),
+                    Value::Uint(health.now.0),
+                    Value::Uint(health.started_at.0),
+                    Value::Uint(health.releases),
+                    Value::Uint(health.complete),
+                    Value::Uint(health.holders),
+                    Value::Uint(health.checks_waiting),
+                ]
+            }
         };
         Value::Array(items).encode()
     }
@@ -424,6 +476,19 @@ impl Answer {
                     (2, true) => PushState::Held,
                     (3, _) if plain => PushState::Failed(detail.clone()),
                     _ => return Err(PairingError::Malformed),
+                }))
+            }
+            [Value::Uint(3), Value::Text(version), Value::Uint(now), Value::Uint(started_at), Value::Uint(releases), Value::Uint(complete), Value::Uint(holders), Value::Uint(checks_waiting)]
+                if text_ok(version, MAX_VERSION_BYTES) =>
+            {
+                Ok(Answer::Health(Health {
+                    version: version.clone(),
+                    now: Timestamp(*now),
+                    started_at: Timestamp(*started_at),
+                    releases: *releases,
+                    complete: *complete,
+                    holders: *holders,
+                    checks_waiting: *checks_waiting,
                 }))
             }
             _ => Err(PairingError::Malformed),
@@ -622,7 +687,20 @@ mod tests {
             Answer::Status(PushState::Held),
             Answer::Status(PushState::Failed("no source".into())),
             Answer::Status(PushState::Failed(String::new())),
+            Answer::Health(Health {
+                version: "0.1.0".into(),
+                now: Timestamp(u64::MAX),
+                started_at: Timestamp(0),
+                releases: 3,
+                complete: 2,
+                holders: 40,
+                checks_waiting: 1,
+            }),
         ];
+        assert_eq!(
+            Request::decode(&Request::Health.encode().unwrap()),
+            Ok(Request::Health)
+        );
         for answer in answers {
             let bytes = answer.encode();
             assert!(bytes.len() <= MAX_ANSWER_BYTES);

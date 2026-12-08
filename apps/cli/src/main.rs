@@ -31,6 +31,15 @@ struct Cli {
     /// is reachable on the local machine or network only.
     #[arg(long, global = true)]
     public_relays: bool,
+    /// The UDP port to listen on. Default: any free port. A server sets
+    /// one and opens it in its firewall.
+    #[arg(long, global = true)]
+    port: Option<u16>,
+    /// An address (IP:port) to give out as this node's own, in place of
+    /// the addresses found on its interfaces. May be repeated. For a
+    /// server with a public address.
+    #[arg(long = "public-address", global = true)]
+    public_address: Vec<std::net::SocketAddr>,
     /// Days after which this node replaces its network identity with a
     /// new one, when it next starts. 0: never. A node that holds an
     /// artist's key keeps its identity whatever this says.
@@ -176,6 +185,8 @@ fn millis(duration: Duration) -> String {
 async fn open(cli: &Cli) -> Result<Node> {
     let mut config = NodeConfig::new(&cli.data_dir);
     config.key_rotation_secs = cli.key_rotation_days.saturating_mul(24 * 60 * 60);
+    config.port = cli.port;
+    config.public_addresses.clone_from(&cli.public_address);
     if cli.public_relays {
         config.reachability = Reachability::PublicRelays;
     }

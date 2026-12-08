@@ -599,3 +599,40 @@ async fn a_probe_tells_who_holds_a_part_of_a_blob_and_keeps_nothing() {
         node.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_listens_on_the_port_it_is_given_and_gives_out_the_address_it_is_told() {
+    let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    // A port that is free now: bind one, note it, let it go.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let public: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut config = IrohBlobsConfig::new(dirs[0].path(), [50; 32], allow_all());
+    config.port = Some(port);
+    config.advertise = vec![public];
+    let server = IrohBlobs::start(config).await.unwrap();
+    // Its address is the one it was told, and nothing else.
+    assert_eq!(server.addr().direct(), &[public]);
+
+    // And it is reachable there.
+    let client = node(&dirs[1], 51, allow_all()).await;
+    let data = blob(50_000);
+    let root = server.add_bytes(data.clone()).await.unwrap();
+    client
+        .fetch(&server.addr(), root, ANY, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(client.read(root).await.unwrap(), data);
+
+    // A second server cannot have the same port.
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = IrohBlobsConfig::new(dir.path(), [52; 32], allow_all());
+    config.port = Some(port);
+    assert!(IrohBlobs::start(config).await.is_err());
+
+    server.shutdown().await;
+    client.shutdown().await;
+}

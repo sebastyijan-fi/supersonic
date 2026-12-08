@@ -15,6 +15,7 @@
 //! supply their own clock.
 
 mod fetch;
+mod keys;
 mod state;
 mod storage;
 
@@ -45,6 +46,7 @@ pub use fetch::{
     FetchEvent, FetchReport, Lookup, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
     DEFAULT_REFRESH_INTERVAL_SECS,
 };
+pub use keys::{Endorsable, EndorsableKind};
 use state::{OriginWork, Rechecked, Refused, State};
 pub use storage::{random_seed, KEY_FILES_ARE_PRIVATE};
 use storage::{Pairing, Signed};
@@ -68,6 +70,11 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
     /// How the node makes itself reachable.
     pub reachability: Reachability,
+    /// The UDP port to listen on. `None`: any free port.
+    pub port: Option<u16>,
+    /// The socket addresses to give out as this node's own, in place of
+    /// those found on its interfaces. For a server with a public address.
+    pub public_addresses: Vec<std::net::SocketAddr>,
     /// How long after the last revocation check chunks may still be served.
     pub revocation_grace_secs: u64,
     /// Source of the current time.
@@ -93,6 +100,8 @@ impl NodeConfig {
         Self {
             data_dir: data_dir.into(),
             reachability: Reachability::Direct,
+            port: None,
+            public_addresses: Vec::new(),
             revocation_grace_secs: DEFAULT_REVOCATION_GRACE_SECS,
             clock: system_clock(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -155,6 +164,9 @@ pub enum NodeError {
     /// Profiles offered for an artist are not a valid chain.
     #[error("artist profile rejected: {0}")]
     Chain(#[from] ChainError),
+    /// A profile could not be made: it breaks a limit of the format.
+    #[error("the profile cannot be made: {0}")]
+    Identity(#[from] supersonic_core::identity::IdentityError),
     /// An endorsement list is not the one the artist's profile names.
     #[error("endorsement list rejected: {0}")]
     Endorsements(#[from] EndorsementError),
@@ -290,6 +302,8 @@ impl Node<IrohBlobs> {
             connect_timeout: config.connect_timeout,
             idle_timeout: config.idle_timeout,
             gc_interval: config.gc_interval,
+            port: config.port,
+            advertise: config.public_addresses.clone(),
             revocations: Arc::new(move |release| {
                 locked(&revocation_state).revocation_answer(release, status_clock())
             }),
@@ -317,6 +331,7 @@ impl Node<IrohBlobs> {
         .await?;
 
         locked(&state).set_identity(transport.addr().id());
+        locked(&state).set_started((config.clock)());
         let mut node = Self {
             transport,
             state,
@@ -1052,6 +1067,24 @@ impl<T: BlobTransport> Node<T> {
             states.push((origin, state));
         }
         Ok(states)
+    }
+
+    /// As an artist's device: asks each origin paired for the artist how
+    /// it is doing. `None`: the origin did not answer, or does not know
+    /// this device any more.
+    pub async fn origin_health(
+        &self,
+        artist: &ArtistId,
+    ) -> Vec<(PeerAddr, Option<pairing::Health>)> {
+        let mut all = Vec::new();
+        for origin in self.paired_origins(artist) {
+            let health = match self.ask_origin(&origin, pairing::Request::Health).await {
+                Ok(pairing::Answer::Health(health)) => Some(health),
+                _ => None,
+            };
+            all.push((origin, health));
+        }
+        all
     }
 
     /// As an origin: does what paired devices have asked for since the

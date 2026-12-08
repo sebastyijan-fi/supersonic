@@ -22,3 +22,5 @@ accepted; a later ADR supersedes an earlier one.
 | [0014](0014-signed-revocation-status.md) | Signed revocation status statements from several signers | proposed |
 | [0015](0015-keys-on-disk-and-in-memory.md) | Keys on disk and in memory | accepted |
 | [0016](0016-simulator-model.md) | The simulator: what it runs, what it assumes | accepted |
+| [0017](0017-rotatable-artist-identity.md) | Artist identity that survives a lost or stolen key | proposed |
+| [0018](0018-manifest-additions-before-freeze.md) | Manifest additions before the v0 freeze | proposed |

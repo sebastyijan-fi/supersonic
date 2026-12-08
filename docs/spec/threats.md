@@ -61,4 +61,13 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
 - Peers that waste resources within the limits (many small valid releases,
   many connections) are not yet rate-limited.
 - A peer that misbehaves is rejected for one fetch only; reputation arrives
-  with the mesh.
+  with the mesh. Keys are free, so rejecting a key does not keep an
+  attacker away; the defence has to be in which peers are chosen.
+- **Eclipse of the gossip overlay.** Peer keys are free. An attacker can
+  try to fill a victim's view of random neighbours with its own nodes and
+  then withhold revocations from it. The freshness rule bounds the harm
+  (a node that hears nothing from an authority stops serving after the
+  grace period), but the victim would keep playing and holding what it
+  should have dropped. To evaluate in M4: a limit on view slots per
+  network prefix, a preference for long-lived neighbours, and the signed
+  server checkpoints as a channel the overlay cannot block.

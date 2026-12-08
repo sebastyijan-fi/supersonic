@@ -92,7 +92,7 @@ pub struct TrackInfo {
     /// Its title.
     pub title: String,
     /// Its length.
-    pub duration_ms: u32,
+    pub duration_ms: u64,
     /// Whether all of it is on this device.
     pub held: bool,
 }
@@ -228,7 +228,7 @@ pub struct NowPlaying {
     /// The release's title.
     pub release_title: String,
     /// Its length.
-    pub duration_ms: u32,
+    pub duration_ms: u64,
     /// The release's artwork.
     pub artwork: Option<String>,
 }
@@ -243,7 +243,7 @@ pub struct PlaybackState {
     /// What is loaded.
     pub track: Option<NowPlaying>,
     /// How far into it.
-    pub position_ms: u32,
+    pub position_ms: u64,
     /// From 0 to 100.
     pub volume: u8,
     /// Where its audio comes from.
@@ -576,7 +576,7 @@ pub trait Node: Send {
     /// Carries on after a pause.
     fn resume(&mut self) -> PlaybackState;
     /// Moves within the track.
-    fn seek(&mut self, position_ms: u32) -> PlaybackState;
+    fn seek(&mut self, position_ms: u64) -> PlaybackState;
     /// The next track of the release.
     fn next(&mut self) -> PlaybackState;
     /// The track before, or the start of this one.

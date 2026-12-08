@@ -44,7 +44,7 @@ pub enum Start {
 
 struct Track {
     title: String,
-    duration_ms: u32,
+    duration_ms: u64,
     held: bool,
 }
 
@@ -91,7 +91,7 @@ pub struct Mock {
     releases: Vec<Release>,
     playing: Option<(usize, usize)>,
     status: PlaybackStatus,
-    position_ms: u32,
+    position_ms: u64,
     since_report_ms: u64,
     loading_ms: u64,
     volume: u8,
@@ -158,7 +158,7 @@ impl Mock {
             bio: "",
             links: &[],
         };
-        let tracks = |held: bool, list: &[(&str, u32)]| {
+        let tracks = |held: bool, list: &[(&str, u64)]| {
             list.iter()
                 .map(|&(title, seconds)| Track {
                     title: title.into(),
@@ -422,7 +422,7 @@ impl Mock {
             held_bytes: of_artist
                 .flat_map(|release| &release.tracks)
                 .filter(|track| track.held)
-                .map(|track| u64::from(track.duration_ms) * BYTES_PER_MS)
+                .map(|track| track.duration_ms * BYTES_PER_MS)
                 .sum(),
         }
     }
@@ -513,7 +513,7 @@ impl Mock {
             return;
         };
         let release = &mut self.releases[fetch.release];
-        let total = u64::from(release.tracks[fetch.track].duration_ms) * BYTES_PER_MS;
+        let total = release.tracks[fetch.track].duration_ms * BYTES_PER_MS;
         // About 4 Mbit/s from peers, 8 from a server.
         let rate = if release.source == Source::Origin {
             1000
@@ -552,7 +552,7 @@ impl Mock {
             }
             PlaybackStatus::Playing => {
                 let duration = self.releases[release].tracks[track].duration_ms;
-                self.position_ms = self.position_ms.saturating_add(ms as u32);
+                self.position_ms = self.position_ms.saturating_add(ms);
                 self.since_report_ms += ms;
                 if self.position_ms >= duration {
                     if track + 1 < self.releases[release].tracks.len() {
@@ -856,7 +856,7 @@ impl Node for Mock {
             size_bytes: release
                 .tracks
                 .iter()
-                .map(|track| u64::from(track.duration_ms) * BYTES_PER_MS)
+                .map(|track| track.duration_ms * BYTES_PER_MS)
                 .sum(),
             artist_pinned: self.artists[release.artist].pinned,
             description: (!release.description.is_empty()).then(|| release.description.into()),
@@ -898,7 +898,7 @@ impl Node for Mock {
         self.playback()
     }
 
-    fn seek(&mut self, position_ms: u32) -> PlaybackState {
+    fn seek(&mut self, position_ms: u64) -> PlaybackState {
         if let Some((release, track)) = self.playing {
             self.position_ms = position_ms.min(self.releases[release].tracks[track].duration_ms);
             self.report_playback();

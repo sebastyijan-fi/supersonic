@@ -86,7 +86,7 @@ pub fn resume(app: AppHandle, shared: State<'_, Shared>) -> PlaybackState {
 /// Moves within the track.
 #[tauri::command]
 #[specta::specta]
-pub fn seek(app: AppHandle, shared: State<'_, Shared>, position_ms: u32) -> PlaybackState {
+pub fn seek(app: AppHandle, shared: State<'_, Shared>, position_ms: u64) -> PlaybackState {
     with(&app, &shared, |node| node.seek(position_ms))
 }
 

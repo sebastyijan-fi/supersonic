@@ -216,7 +216,7 @@ fn playing_fetches_what_is_missing_and_says_from_where() {
     run(&mut node, 2000);
     assert_eq!(node.playback().position_ms, 2000);
     assert_eq!(node.resume().status, PlaybackStatus::Playing);
-    assert_eq!(node.seek(u32::MAX).position_ms, 214_000);
+    assert_eq!(node.seek(u64::MAX).position_ms, 214_000);
     // The end of a track is the start of the next.
     run(&mut node, 250);
     assert_eq!(node.playback().track.unwrap().track_index, 1);

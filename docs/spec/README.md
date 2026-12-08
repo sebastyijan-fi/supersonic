@@ -42,6 +42,7 @@ played nor served.
 | Content states (release, local copy), chunk verification | [`states.md`](states.md) | M1, implemented |
 | Transfer and verified streaming | [`transfer.md`](transfer.md) | M2, implemented |
 | Finding holders: announcements and lookups at an artist's origin | [`holders.md`](holders.md) | implemented (ADR 0020); per-artist identifiers open (ADR 0021) |
+| Origins that hold no key, and pairing | [`origin.md`](origin.md) | implemented; **proposed**, not accepted (ADR 0022) |
 | Taste-topology mesh and fetch order | `mesh.md` | M3–M4 |
 | Gossip: new versions and revocations | `gossip.md` | M4 |
 | Plays and settlement | `settlement.md` | later: specified, not built at launch |

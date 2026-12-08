@@ -107,6 +107,16 @@ rotated weekly: ADR 0021)
   and renewing on the refresh schedule without a play (`Node::announce`
   exists; nothing calls it on a timer yet).
 
+- **Changed 2026-12-08, after review.** (1) An origin lists a holder at
+  the address it saw the holder at, never at one the holder stated.
+  (2) Sources and trackers are not waited for in turn: connections are
+  raced, 300 ms apart, in order of preference. (3) Announcing and
+  reporting are not part of `Node::play`; a player calls
+  `Node::tell_trackers` beside it. (4) Limits on a tracker are counted
+  per network address, and a full table or queue makes room instead of
+  refusing. (5) Serving and tracking decisions use an index from blob
+  to releases instead of reading every release.
+
 ## What is not decided here
 
 - What a holder's announcement and a lookup look like on the wire, how

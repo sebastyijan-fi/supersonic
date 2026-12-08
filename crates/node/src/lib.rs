@@ -44,7 +44,7 @@ use supersonic_net::{
 
 pub use fetch::{
     FetchEvent, FetchReport, Lookup, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
-    DEFAULT_REFRESH_INTERVAL_SECS,
+    Told, DEFAULT_REFRESH_INTERVAL_SECS, SOURCE_STAGGER,
 };
 pub use keys::{Endorsable, EndorsableKind};
 use state::{OriginWork, Rechecked, Refused, State};
@@ -89,8 +89,47 @@ pub struct NodeConfig {
     /// a new one, when it next starts (ADR 0021). 0: never. A node that
     /// holds an artist's key, or is paired (ADR 0022), keeps its identity
     /// whatever this says: it is an origin, or speaks to one, and its
-    /// key is what the artist's profile or the pairing names.
+    /// key is what the artist's profile or the pairing names. So does
+    /// every node that is not a [`Role::Listener`].
     pub key_rotation_secs: u64,
+    /// What the node is. `None`: what its data directory says it was
+    /// made, and a listener if it says nothing. A role given here is
+    /// written to the data directory and holds from then on.
+    pub role: Option<Role>,
+}
+
+/// What a node is for. It decides one thing so far: whether the node's
+/// key on the network is replaced from time to time (ADR 0021). An
+/// artist's profile names origins and mirrors by key, so theirs must
+/// stay, from the first start on: also before anyone has paired with
+/// them or listed them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Someone's own device. Its key is rotated.
+    Listener,
+    /// A server artists pair with and push to.
+    Origin,
+    /// A server that keeps copies and is listed in artists' profiles
+    /// without being paired with: run by a friend, a label, a community.
+    Mirror,
+}
+
+impl Role {
+    /// The word the role is stored and shown as.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Listener => "listener",
+            Role::Origin => "origin",
+            Role::Mirror => "mirror",
+        }
+    }
+
+    /// The role a word names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Role::Listener, Role::Origin, Role::Mirror]
+            .into_iter()
+            .find(|role| role.name() == name)
+    }
 }
 
 impl NodeConfig {
@@ -108,6 +147,7 @@ impl NodeConfig {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
             key_rotation_secs: DEFAULT_KEY_ROTATION_SECS,
+            role: None,
         }
     }
 }
@@ -253,7 +293,11 @@ pub struct Node<T: BlobTransport = IrohBlobs> {
     clock: Clock,
     /// Files moved to `quarantine/` while starting.
     quarantined: Vec<PathBuf>,
+    role: Role,
 }
+
+/// How many pushed releases an origin fetches at once.
+const FETCH_LANES: usize = 4;
 
 /// The node's state behind its lock. Every update is applied in one call
 /// that either completes or returns before changing anything, so a lock
@@ -273,7 +317,15 @@ impl Node<IrohBlobs> {
         // A listener's identity is replaced when it is old (ADR 0021). An
         // origin's is what its artist's profile names, and stays.
         // So does a paired node's: the pairing was made with this key.
-        let rotates = !storage::holds_artist_keys(&config.data_dir)?
+        let role = match config.role {
+            Some(role) => {
+                storage::store_role(&config.data_dir, role)?;
+                role
+            }
+            None => storage::load_role(&config.data_dir)?.unwrap_or(Role::Listener),
+        };
+        let rotates = role == Role::Listener
+            && !storage::holds_artist_keys(&config.data_dir)?
             && !storage::holds_pairings(&config.data_dir)?;
         let period = if rotates { config.key_rotation_secs } else { 0 };
         if storage::rotate_seed_if_due(&key_path, period, (config.clock)().0)? {
@@ -291,6 +343,7 @@ impl Node<IrohBlobs> {
         // And what a paired device tells this node, as an origin, to do.
         let origin_state = state.clone();
         let origin_clock = config.clock.clone();
+        let origin_dir = config.data_dir.clone();
         let early_clock = config.clock.clone();
         // And every announcement of, and lookup for, who holds what.
         let holder_state = state.clone();
@@ -316,7 +369,25 @@ impl Node<IrohBlobs> {
                 locked(&holder_state).answer_holders(asker, request, holder_clock())
             }),
             origin: Arc::new(move |asker, request| {
-                locked(&origin_state).answer_origin(asker, request, origin_clock())
+                let mut state = locked(&origin_state);
+                let answer = state.answer_origin(asker, request, origin_clock());
+                // A pairing is on disk before the device is told it was
+                // made: the device then relies on it.
+                if let Some(pairing) = state.take_new_pairing() {
+                    let device = PeerAddr::new(pairing.device, Vec::new(), Vec::new());
+                    let stored = storage::store_pairing(
+                        &origin_dir,
+                        Pairing::Device,
+                        &pairing.artist,
+                        &device.to_string(),
+                    );
+                    if stored.is_err() {
+                        state.undo_pairing(&pairing);
+                        let busy = pairing::Answer::Refused(pairing::Refusal::Busy);
+                        return Some(busy.encode());
+                    }
+                }
+                answer
             }),
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
@@ -338,6 +409,7 @@ impl Node<IrohBlobs> {
             data_dir: config.data_dir,
             clock: config.clock,
             quarantined,
+            role,
         };
         // The endpoint is bound and the store is open. If loading fails,
         // release both rather than leave them behind a failed start.
@@ -523,6 +595,11 @@ impl<T: BlobTransport> Node<T> {
     /// The current time, from the node's clock.
     pub fn now(&self) -> Timestamp {
         (self.clock)()
+    }
+
+    /// What this node is: see [`Role`].
+    pub fn role(&self) -> Role {
+        self.role
     }
 
     /// This node's address, to hand to other peers.
@@ -1100,41 +1177,80 @@ impl<T: BlobTransport> Node<T> {
     /// apply a revocation), in the order asked. Returns how many things
     /// were done. An origin calls this in a loop.
     pub async fn process_origin_work(&self) -> Result<usize, NodeError> {
-        let mut done = 0;
-        loop {
-            let work = self.state().take_work();
-            let Some(work) = work else {
-                return Ok(done);
-            };
-            match work {
-                // Whatever is wrong with what a device sent is the
-                // device's to find out; it stops nothing else.
-                OriginWork::Artist(record) => {
-                    self.adopt_artist(&record).await.ok();
+        // What is quick (a profile, a revocation, an endorsement list) is
+        // done in the order it came, one at a time. Pushed releases are
+        // fetched several at once, so that one artist's long upload does
+        // not hold up another's, and never before the quick work that
+        // came with them.
+        let in_order = tokio::sync::Mutex::new(());
+        let fetching = std::sync::atomic::AtomicUsize::new(FETCH_LANES);
+        let quick = || async {
+            let _one_at_a_time = in_order.lock().await;
+            let mut done = 0;
+            loop {
+                let work = self.state().take_work();
+                let Some(work) = work else {
+                    return done;
+                };
+                match work {
+                    // Whatever is wrong with what a device sent is the
+                    // device's to find out; it stops nothing else.
+                    OriginWork::Artist(record) => {
+                        self.adopt_artist(&record).await.ok();
+                    }
+                    OriginWork::Revocation(revocation) => {
+                        self.apply_revocation(&revocation).await.ok();
+                    }
+                    // A list that is not the one the profile names is
+                    // refused by core, and changes nothing.
+                    OriginWork::Endorsements(artist, list) => {
+                        self.set_endorsements(artist, list).await.ok();
+                    }
+                    OriginWork::Fetch { .. } => {}
                 }
-                OriginWork::Paired { artist, device } => {
-                    let text = PeerAddr::new(device, Vec::new(), Vec::new()).to_string();
-                    storage::store_pairing(&self.data_dir, Pairing::Device, &artist, &text)?;
-                }
-                OriginWork::Revocation(revocation) => {
-                    self.apply_revocation(&revocation).await.ok();
-                }
-                // A list that is not the one the profile names is refused
-                // by core, and changes nothing.
-                OriginWork::Endorsements(artist, list) => {
-                    self.set_endorsements(artist, list).await.ok();
-                }
-                OriginWork::Fetch {
+                done += 1;
+            }
+        };
+        let fetch_lane = || async {
+            let mut done = 0;
+            loop {
+                done += quick().await;
+                let next = self.state().take_fetch();
+                let Some(OriginWork::Fetch {
                     manifest,
                     source,
                     device,
-                } => {
-                    let state = self.fetch_pushed(manifest, &source, &device).await;
-                    self.state().set_push_state(manifest, state);
-                }
+                }) = next
+                else {
+                    fetching.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    return done;
+                };
+                let state = self.fetch_pushed(manifest, &source, &device).await;
+                self.state()
+                    .finish_fetch(device, manifest, state, self.now());
+                done += 1;
             }
-            done += 1;
-        }
+        };
+        // While releases are fetched, quick work is still done as it
+        // comes: a revocation does not wait for someone's album.
+        let quick_lane = || async {
+            let mut done = 0;
+            loop {
+                done += quick().await;
+                if fetching.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return done;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let done = tokio::join!(
+            quick_lane(),
+            fetch_lane(),
+            fetch_lane(),
+            fetch_lane(),
+            fetch_lane()
+        );
+        Ok(done.0 + done.1 + done.2 + done.3 + done.4)
     }
 
     /// Fetches a release a paired device pushed, every rendition, whether
@@ -1180,15 +1296,18 @@ impl<T: BlobTransport> Node<T> {
                 .iter()
                 .all(|track| track.renditions.iter().any(|r| r.bitrate == *bitrate))
         });
-        for bitrate in bitrates {
-            let fetched = self
-                .fetch_early(manifest_hash, std::slice::from_ref(source), bitrate)
-                .await;
-            if let Err(error) = fetched {
-                return failed(format!("{error}"));
-            }
+        // A release with no bitrate that every track has cannot be held
+        // whole in any: saying it is held would be saying nothing.
+        if bitrates.is_empty() {
+            return failed("the release has no bitrate that every track has".into());
         }
-        pairing::PushState::Held
+        let fetched = self
+            .fetch_early(manifest_hash, std::slice::from_ref(source), &bitrates)
+            .await;
+        match fetched {
+            Ok(_) => pairing::PushState::Held,
+            Err(error) => failed(format!("{error}")),
+        }
     }
 
     /// The origins an artist's current profile lists, in the order to try

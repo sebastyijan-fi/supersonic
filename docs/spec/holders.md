@@ -53,12 +53,21 @@ is recorded under the key of the connection the request came on.
   in the text form `<key in hex>[@<address>[,<address>]…]`.
 - `max`: uint, 1 to 8. A lookup's answer has at most `max` addresses.
 
-**Announce.** "I hold some or all of each of these blobs, and can be
-reached at this address." The address MUST name the key of the connection;
-if it does not, the request is not answered and nothing is recorded. Roots
-the tracker keeps no list for are skipped without error; the count says
-how many were taken. A tracker lists nobody on an announcement alone
-(section 3a). Announcing again renews, and replaces the address.
+**Announce.** "I hold some or all of each of these blobs." The address
+MUST name the key of the connection; if it does not, the request is not
+answered and nothing is recorded. **Nothing else in the address counts.**
+A tracker MUST NOT check, list or hand out a socket address or relay that
+an announcer states: listeners would be sent there, and it could be
+anyone's. What the tracker records is where the announcement came from,
+as its transport saw it: the remote ends of the connection's validated
+paths (socket addresses, and the relay if the connection runs through
+one), with the announcer's key. Roots the tracker keeps no list for are
+skipped without error; the count says how many were taken. A tracker
+lists nobody on an announcement alone (section 3a). Announcing again
+renews, and replaces the address with the one seen then.
+
+(The address field is therefore redundant on the wire. It stays in
+version 0 of the protocol; removing it is a candidate for the freeze.)
 
 **Withdraw.** Removes the announcer from the lists of these blobs. A node
 SHOULD withdraw when it deletes a blob it announced. (Not built yet; the
@@ -87,7 +96,11 @@ spreads.
 - Per blob: the 64 most recently announced holders.
 - Per holder: at most 4096 blobs.
 - In all: a limit the tracker sets (default 262 144 entries). A full
-  tracker drops what has run out and, if still full, takes nothing new.
+  tracker drops what has run out. If it is still full it makes room by
+  dropping one entry of the holder that is listed for the most blobs;
+  only a newcomer that would then be listed for as many as that holder
+  is refused. A few keys can therefore not fill a tracker and shut
+  everyone else out: they lose places as others arrive.
 - The list is kept in memory. After a restart it is empty and fills as
   holders renew.
 
@@ -96,7 +109,7 @@ spreads.
 A tracker MUST NOT name a holder for a blob that it has not itself seen
 serve a verified piece of that blob.
 
-**The check.** The tracker connects to the address announced and asks
+**The check.** The tracker connects to where it saw the announcer (section 2) and asks
 for one 1 KiB chunk of the blob, at an offset it picks uniformly at
 random and does not reveal beforehand, and verifies the chunk against the
 blob's BLAKE3 root as in [`transfer.md`](transfer.md). The music proves
@@ -115,14 +128,24 @@ a holder that sent a chunk which does not verify gets no second try.
   hours is checked on every second renewal.
 - A holder that fails is removed from that blob's list, and the tracker
   takes no announcement from that key for 10 minutes.
-- Checks are made after the announcement is answered, several at a time.
-  The reference node keeps at most 8192 waiting, at most 1024 for one
-  key; an announcement that finds no room is dropped, and the device's
-  next renewal tries again.
+- Checks are made after the announcement is answered, several at a time
+  (the reference node: 8), and at most 2 at a time for one source, so
+  that a source which answers slowly, under however many keys, keeps
+  only that many busy.
+- The reference node keeps at most 8192 checks waiting, at most 1024
+  for one source. When the queue is full, a check of the source with
+  the most waiting gives way to one of a source with fewer.
 
-**Limits per key.** In any period of 6 hours a tracker takes at most
-8192 announced roots and 256 reports from one key; what is over is
-skipped without error.
+**Limits per source.** Keys cost nothing, so a limit per key bounds an
+honest device and nobody else. A tracker counts against the network
+address it saw: a whole IPv4 address, or the /64 of an IPv6 address. A
+peer seen only through a relay is counted by its key. In any period of
+6 hours a tracker takes at most 8192 announced roots and 256 reports
+from one source; what is over is skipped without error. A tracker
+counts at most 65 536 sources at once and forgets the oldest count when
+there are more; it never refuses a source because of how many others
+there are. (The pause after a failed check is per key, not per source:
+people behind one address do not answer for each other.)
 
 What the check does not show: that the holder has more than the two
 places asked, or that it will serve a listener. A node that keeps the
@@ -141,8 +164,12 @@ An answer is a list of claims by strangers, passed on by the tracker.
   lacks the range, is away, or lies costs time and nothing else.
 - Holders are tried first, in the order given; the trackers after them.
 
-A node asks the trackers in order (the addresses it was given, then the
-profile's `origins` in the profile's order) until one answers.
+A node asks the trackers (the addresses it was given, then the
+profile's `origins` in the profile's order) until one answers. It
+prefers them in that order but does not wait for any: the next is asked
+300 ms after the one before it, or as soon as that one fails, and the
+first answer counts. A tracker that is away costs a lookup a fraction
+of a second.
 
 ### Hybrid start
 
@@ -162,7 +189,9 @@ the trackers themselves as sources.
 ### After fetching
 
 The node announces, to every tracker, the blobs of the copy it holds any
-verified chunk of. A node that fetched the first window of a track is a
+verified chunk of. Announcing and reporting MUST NOT delay playback: a
+player does both beside it, and a tracker that is away is then nothing
+a listener notices (the reference node: `Node::tell_trackers`). A node that fetched the first window of a track is a
 holder of that track: it can serve what it has
 ([`transfer.md`](transfer.md), "Fetching a track as it plays"). A lookup
 does not say which ranges a holder has.
@@ -179,6 +208,12 @@ does not say which ranges a holder has.
   every 7 days (ADR 0021), so that no tracker follows it for longer by
   the key; its address and what it holds can still give it away
   ([`threats.md`](threats.md)).
+- A tracker lists a holder at the address it saw the holder at. For a
+  device behind a home router that is the router's address and the port
+  it gave the connection, which other listeners may or may not get
+  through to; they report it if not, and it passes the tracker's next
+  check all the same. Relayed connections are what will make such
+  holders useful; until then they cost a listener a short wait.
 - A tracker connects to every device that announces to it, to check it
   (section 3a). A device that announces is one that serves, so this
   shows the tracker nothing an asker could not find out.

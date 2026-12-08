@@ -41,6 +41,8 @@ use crate::transport::{
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default limit on how long a peer may send nothing during a transfer.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Default limit on waiting for a relay when starting.
+pub const DEFAULT_ONLINE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Default interval at which deleted blobs are reclaimed from disk.
 pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -124,6 +126,13 @@ pub struct IrohBlobsConfig {
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
     pub idle_timeout: Duration,
+    /// With public relays: how long starting waits to be connected to
+    /// one. The node starts whether or not it is.
+    pub online_timeout: Duration,
+    /// With public relays: the relay servers to use in place of the
+    /// public ones, as URLs. If any is given, no other third-party
+    /// service is contacted either. Empty: the public ones.
+    pub relays: Vec<String>,
     /// How often deleted blobs are reclaimed from disk.
     pub gc_interval: Duration,
 }
@@ -144,6 +153,8 @@ impl IrohBlobsConfig {
             origin: Arc::new(|_, _| None),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            online_timeout: DEFAULT_ONLINE_TIMEOUT,
+            relays: Vec::new(),
             gc_interval: DEFAULT_GC_INTERVAL,
         }
     }
@@ -248,11 +259,16 @@ impl fmt::Debug for ServiceHandler {
 impl ProtocolHandler for ServiceHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         // The key the peer proved it holds when it connected.
-        let asker = PublicKey::from_bytes(*connection.remote_id().as_bytes());
+        let key = PublicKey::from_bytes(*connection.remote_id().as_bytes());
         while let Ok((mut send, mut recv)) = connection.accept_bi().await {
             // A request over the limit is not read to its end.
             let answer = match recv.read_to_end(self.1).await {
-                Ok(request) => (self.0)(&asker, &request).unwrap_or_default(),
+                Ok(request) => {
+                    // The paths as they are now: a connection that began
+                    // through a relay may have a direct one by this time.
+                    let asker = observed(key, &connection);
+                    (self.0)(&asker, &request).unwrap_or_default()
+                }
                 Err(_) => Vec::new(),
             };
             send.write_all(&answer).await.ok();
@@ -260,6 +276,33 @@ impl ProtocolHandler for ServiceHandler {
         }
         Ok(())
     }
+}
+
+/// A peer as this node sees it on an open connection: its key, and the
+/// remote ends of the connection's open paths. QUIC has validated each
+/// of them, so none is a claim.
+fn observed(key: PublicKey, connection: &Connection) -> PeerAddr {
+    let mut direct = Vec::new();
+    let mut relays = Vec::new();
+    for path in connection.paths().iter() {
+        match path.remote_addr() {
+            TransportAddr::Ip(addr) => {
+                // An IPv4 peer on a dual-stack socket.
+                let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+                if !direct.contains(&addr) {
+                    direct.push(addr);
+                }
+            }
+            TransportAddr::Relay(url) => {
+                let url = url.to_string();
+                if !relays.contains(&url) {
+                    relays.push(url);
+                }
+            }
+            _ => {}
+        }
+    }
+    PeerAddr::new(key, direct, relays)
 }
 
 fn hash(root: Blake3Hash) -> Hash {
@@ -363,6 +406,13 @@ impl IrohBlobs {
             Reachability::Direct => {
                 Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
             }
+            Reachability::PublicRelays if !config.relays.is_empty() => {
+                let urls: Result<Vec<RelayUrl>, _> =
+                    config.relays.iter().map(|url| url.parse()).collect();
+                let urls = urls.map_err(|_| TransportError("bad relay URL".into()))?;
+                Endpoint::builder(presets::Minimal)
+                    .relay_mode(RelayMode::Custom(urls.into_iter().collect()))
+            }
             Reachability::PublicRelays => Endpoint::builder(presets::N0),
         };
         let builder = match config.port {
@@ -393,7 +443,12 @@ impl IrohBlobs {
             }
         };
         if config.reachability == Reachability::PublicRelays {
-            endpoint.online().await;
+            // Not for ever: a node with no network still starts, and
+            // plays what it holds. The relay connection is made when
+            // there is a network again.
+            tokio::time::timeout(config.online_timeout, endpoint.online())
+                .await
+                .ok();
         }
         let blobs = BlobsProtocol::new(&store, Some(gated_events(config.gate)));
         let router = Router::builder(endpoint)
@@ -926,6 +981,10 @@ impl BlobTransport for IrohBlobs {
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<FetchStats, FetchError> {
         self.fetch_part(peer, root, limit, None, on_progress).await
+    }
+
+    async fn reach(&self, peer: &PeerAddr) -> Result<(), FetchError> {
+        self.connection(peer, iroh_blobs::ALPN).await.map(|_| ())
     }
 
     async fn probe(

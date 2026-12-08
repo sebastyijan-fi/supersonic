@@ -68,20 +68,63 @@ the chain message is a valid chain; that the statement is signed by the
 artist's current signing key, taking into account any higher-ranking
 chain the origin already holds for the artist. Then the device's key is
 recorded for the artist, replacing any earlier device, and the code is
-void.
+void. The origin MUST have the pairing in durable storage before it
+answers that it was made; if it cannot store it, it answers *busy* and
+the pairing is not made.
 
 **Every other request** is refused as *not paired* unless the key of the
 connection is the device recorded for the artist concerned (for Push and
-Status: for any artist).
+Status, which name a release the origin may not know yet: for any
+artist; what follows keeps artists apart all the same).
 
 **Push.** "Fetch this release from me." The address MUST name the key of
-the connection. The origin answers at once and works in the background:
+the connection, and counts for nothing else: the origin fetches from
+where the request came from, as its transport saw it, so that no device
+can point it at anyone else. The origin answers at once and works in
+the background:
 
 1. It fetches the manifest alone, verifies it, and checks that its artist
-   is one the device speaks for. If not, it keeps nothing.
+   is one the device speaks for. If not, it keeps nothing and the push
+   has failed.
 2. It fetches every rendition that every track has, and the artwork, by
    the rules of [`transfer.md`](transfer.md), whether or not `release_at`
-   has passed.
+   has passed. A release with no bitrate that every track has is a
+   failed push, not a held one.
+
+**Status.** How far a release *this device* pushed is. Of a release it
+did not push, a device is told *held* only if the release is of an
+artist it speaks for and the origin holds it whole, and *unknown*
+otherwise.
+
+### One origin, many artists
+
+An origin run by a label, a collective or a friend serves many artists,
+each paired from their own device. Nothing one artist's device does may
+be seen, changed or held up by another's:
+
+- What a device pushed, and how far it is, is recorded per device. One
+  device's push of a release neither shows another device's push of it
+  nor changes it. Only the manifest's own artist's device can get a
+  release onto the origin (step 1 above).
+- A device has at most 16 pushes under way; a further one is refused as
+  *busy*, to that device only. Asking again for one that is under way is
+  not one more.
+- The outcome of a push is remembered for 7 days, or until the origin
+  needs the room (the reference node remembers 4096 in all and forgets
+  the oldest outcome first). A push under way is never forgotten, and
+  an origin never refuses a push because of what it remembers.
+- Pushed releases are fetched several at a time (the reference node: 4),
+  next for the device that has the fewest being fetched. A release is
+  not fetched for two devices at once. Profiles, revocations and
+  endorsement lists are applied in the order they came and do not wait
+  for a release to be fetched.
+- Revocation, Profile and Endorsements name their artist and are refused
+  from any device but that artist's.
+- Health counts only releases of the artists the device speaks for. (Its
+  two tracker figures, holders listed and checks waiting, are the
+  server's as a whole.)
+
+The reference node pairs at most 64 artists with one origin.
 
 **Revocation, Profile.** Checked like one received from any peer, then
 applied.

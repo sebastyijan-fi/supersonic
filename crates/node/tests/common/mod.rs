@@ -85,6 +85,13 @@ impl TestClock {
         Self(Arc::new(AtomicU64::new(seconds)))
     }
 
+    /// The clock as a node's configuration takes it.
+    #[allow(dead_code)]
+    pub fn as_clock(&self) -> supersonic_node::Clock {
+        let clock = self.0.clone();
+        Arc::new(move || Timestamp(clock.load(Ordering::SeqCst)))
+    }
+
     pub fn set(&self, seconds: u64) {
         self.0.store(seconds, Ordering::SeqCst);
     }
@@ -92,6 +99,20 @@ impl TestClock {
 
 pub async fn open(dir: &Path, clock: &TestClock) -> Node {
     open_rotating(dir, clock, supersonic_node::DEFAULT_KEY_ROTATION_SECS).await
+}
+
+/// A node with the connection timeout a real one has: for tests that
+/// show something does not wait for it.
+#[allow(dead_code)]
+pub async fn open_patient(dir: &Path, clock: &TestClock) -> Node {
+    let clock = clock.0.clone();
+    Node::open(NodeConfig {
+        clock: Arc::new(move || Timestamp(clock.load(Ordering::SeqCst))),
+        gc_interval: Duration::from_millis(100),
+        ..NodeConfig::new(dir)
+    })
+    .await
+    .unwrap()
 }
 
 #[allow(dead_code)]

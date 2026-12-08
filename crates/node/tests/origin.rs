@@ -11,7 +11,7 @@ use common::*;
 use supersonic_core::copy::CopyState;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::pairing::{self, Answer, PushState, Refusal, Request};
-use supersonic_core::types::Signature;
+use supersonic_core::types::{Blake3Hash, Signature, Timestamp};
 use supersonic_net::BlobTransport;
 use supersonic_node::{Lookup, Node, NodeError, Part};
 
@@ -57,7 +57,13 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
     device.pair(&server.addr(), &code, artist).await.unwrap();
     assert_eq!(device.paired_origins(&artist), vec![server.addr()]);
     assert_eq!(server.paired_artists(), vec![artist]);
-    assert_eq!(server.process_origin_work().await.unwrap(), 2);
+    // The pairing is on the server's disk before the device hears that it
+    // was made, whatever the server gets round to afterwards.
+    let stored = std::fs::read_dir(tmp.path().join("server").join("paired-devices"))
+        .map(|dir| dir.count())
+        .unwrap_or(0);
+    assert_eq!(stored, 1);
+    assert_eq!(server.process_origin_work().await.unwrap(), 1);
     assert_eq!(server.artist(&artist), device.artist(&artist));
     assert!(server.artist_keys().unwrap().is_empty());
 
@@ -115,7 +121,7 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
         .await
         .unwrap();
     assert_eq!(report.lookup, Lookup::Answered(0));
-    assert_eq!(report.announced, 1);
+    assert_eq!(listener.tell_trackers().await.announced, 1);
     server.check_announcers().await;
     assert_eq!(server.holders_listed(), 1);
     let whole = listener
@@ -405,4 +411,140 @@ async fn a_paired_origin_keeps_serving_after_the_artist_rotates_the_key() {
     assert_eq!(stranger, Answer::Refused(Refusal::NotPaired));
     server.shutdown().await;
     listener.shutdown().await;
+}
+
+const OTHER_SEED: [u8; 32] = [43; 32];
+
+async fn status(device: &Node, server: &Node, manifest: Blake3Hash) -> Answer {
+    ask(device, server, Request::Status { manifest }).await
+}
+
+/// One server, two artists (a label's, a collective's, a friend's): what
+/// one artist's device pushes is nothing the other's can read, change or
+/// crowd out.
+#[tokio::test(flavor = "multi_thread")]
+async fn artists_on_one_server_cannot_see_or_disturb_each_others_pushes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT + 10);
+    let one = make_release(&tmp.path().join("src1"), RELEASE_AT);
+    let two = make_release_salted(&tmp.path().join("src2"), OTHER_SEED, 1, |manifest| {
+        manifest.release_at = Timestamp(RELEASE_AT)
+    });
+    let (hash_one, hash_two) = (one.manifest.hash(), two.manifest.hash());
+    let first = origin(&tmp.path().join("first"), &clock, &one).await;
+    let second = open(&tmp.path().join("second"), &clock).await;
+    add_artist(&second, OTHER_SEED).await;
+    second
+        .publish(&two.manifest, &two.files, &two.artwork)
+        .await
+        .unwrap();
+    let server = open(&tmp.path().join("server"), &clock).await;
+    for (device, seed) in [(&first, ARTIST_SEED), (&second, OTHER_SEED)] {
+        let code = server.offer_pairing();
+        device
+            .pair(&server.addr(), &code, artist_id(seed))
+            .await
+            .unwrap();
+    }
+    server.process_origin_work().await.unwrap();
+    assert_eq!(server.paired_artists().len(), 2);
+
+    first.push(hash_one).await.unwrap();
+    server.process_origin_work().await.unwrap();
+    let held = Answer::Status(PushState::Held);
+    assert_eq!(status(&first, &server, hash_one).await, held);
+
+    // The other artist's device is paired with the server, and that is
+    // all: of the first artist's release it is told nothing.
+    let unknown = Answer::Status(PushState::Unknown);
+    assert_eq!(status(&second, &server, hash_one).await, unknown);
+    // It pushes the first artist's release. The first artist's device
+    // sees no change, while that push waits and after it has failed.
+    let push = |manifest| Request::Push {
+        manifest,
+        address: second.addr().to_string(),
+    };
+    assert_eq!(ask(&second, &server, push(hash_one)).await, Answer::Ok);
+    assert_eq!(status(&first, &server, hash_one).await, held);
+    server.process_origin_work().await.unwrap();
+    assert_eq!(status(&first, &server, hash_one).await, held);
+    let failed = status(&second, &server, hash_one).await;
+    assert!(
+        matches!(failed, Answer::Status(PushState::Failed(_))),
+        "{failed:?}"
+    );
+    for bitrate in [64_000, 128_000] {
+        assert_eq!(
+            server.copy_state(hash_one, bitrate),
+            Some(CopyState::Playable)
+        );
+    }
+    // Nor can it say it is someone else: the address must be its own.
+    let posing = Request::Push {
+        manifest: hash_two,
+        address: first.addr().to_string(),
+    };
+    assert_eq!(
+        ask(&second, &server, posing).await,
+        Answer::Refused(Refusal::Invalid)
+    );
+
+    // It pushes as much as one device may have under way (16), none of
+    // it anything. The next is refused, to this device only.
+    let junk = |n: u8| Blake3Hash::of(&[n]);
+    for n in 0..16 {
+        assert_eq!(ask(&second, &server, push(junk(n))).await, Answer::Ok);
+    }
+    assert_eq!(
+        ask(&second, &server, push(junk(16))).await,
+        Answer::Refused(Refusal::Busy)
+    );
+    // Asking again for what is under way is not one more.
+    assert_eq!(ask(&second, &server, push(junk(3))).await, Answer::Ok);
+    // The first artist's device is not held to the other's count: its
+    // push is taken meanwhile.
+    assert_eq!(first.push(hash_one).await.unwrap()[0].1, Ok(()));
+    server.process_origin_work().await.unwrap();
+    assert_eq!(status(&first, &server, hash_one).await, held);
+    // What failed is over: the second device can push again, and its own
+    // release arrives.
+    second.push(hash_two).await.unwrap();
+    server.process_origin_work().await.unwrap();
+    assert_eq!(status(&second, &server, hash_two).await, held);
+    assert_eq!(status(&first, &server, hash_two).await, unknown);
+
+    for node in [first, second, server] {
+        node.shutdown().await;
+    }
+}
+
+/// A release in which no bitrate is had by every track cannot be held
+/// whole in any. The push fails and says so; it is not reported as held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_with_no_bitrate_common_to_all_tracks_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT + 10);
+    let release = make_release_with(&tmp.path().join("src"), ARTIST_SEED, |manifest| {
+        manifest.release_at = Timestamp(RELEASE_AT);
+        manifest.tracks[0].renditions.truncate(1);
+        manifest.tracks[1].renditions.remove(0);
+    });
+    let hash = release.manifest.hash();
+    let device = origin(&tmp.path().join("device"), &clock, &release).await;
+    let server = open(&tmp.path().join("server"), &clock).await;
+    let code = server.offer_pairing();
+    device
+        .pair(&server.addr(), &code, artist_id(ARTIST_SEED))
+        .await
+        .unwrap();
+    device.push(hash).await.unwrap();
+    server.process_origin_work().await.unwrap();
+    let answer = status(&device, &server, hash).await;
+    let Answer::Status(PushState::Failed(why)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(why.contains("no bitrate"), "{why}");
+    for node in [device, server] {
+        node.shutdown().await;
+    }
 }

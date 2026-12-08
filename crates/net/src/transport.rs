@@ -196,15 +196,18 @@ pub type ArtistSource = Arc<dyn Fn(&ArtistId) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Answers a request on the holders protocol (an announcement, a
 /// withdrawal or a lookup, as `supersonic_core::holders` encodes them)
-/// from the peer with the given key, which the transport has
-/// authenticated. `None`: no answer; the request was not understood or
+/// from a peer. `None`: no answer; the request was not understood or
 /// is not one this node answers.
-pub type HolderService = Arc<dyn Fn(&PublicKey, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
+///
+/// The peer is given as the transport saw it: the key it proved it holds
+/// when it connected, and the network paths the connection is open on
+/// (socket addresses the peer answered from, relays it is reached
+/// through). Nothing in it is the peer's own word.
+pub type HolderService = Arc<dyn Fn(&PeerAddr, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Answers a request on the origin protocol (pairing, and what a paired
-/// device tells its origin; `supersonic_core::pairing`) from the peer
-/// with the given key, which the transport has authenticated. `None`: no
-/// answer.
+/// device tells its origin; `supersonic_core::pairing`) from a peer,
+/// given as for [`HolderService`]. `None`: no answer.
 pub type OriginService = HolderService;
 
 /// What the local store holds of one blob.
@@ -374,6 +377,12 @@ pub trait BlobTransport: Send + Sync {
         peer: &PeerAddr,
         request: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>, FetchError>> + Send;
+
+    /// Opens a connection to `peer`, or finds one open, and keeps it for
+    /// the requests that follow. For a caller with several sources that
+    /// wants to know which answers first before it asks any of them for
+    /// data.
+    fn reach(&self, peer: &PeerAddr) -> impl Future<Output = Result<(), FetchError>> + Send;
 
     /// Asks `peer` for the 1 KiB chunk of `root` that holds byte `offset`,
     /// verifies it against the root, and keeps nothing: a check that the

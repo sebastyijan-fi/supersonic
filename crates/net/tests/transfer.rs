@@ -511,11 +511,14 @@ async fn a_range_is_fetched_read_and_passed_on_before_the_rest_is_here() {
 async fn the_holders_protocol_carries_requests_and_names_who_asks() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     type Asked = Vec<(PublicKey, Vec<u8>)>;
+    let from: Arc<Mutex<Vec<PeerAddr>>> = Arc::default();
+    let from_log = from.clone();
     let seen: Arc<Mutex<Asked>> = Arc::default();
     let log = seen.clone();
     let a = IrohBlobs::start(IrohBlobsConfig {
         holders: Arc::new(move |asker, request| {
-            log.lock().unwrap().push((*asker, request.to_vec()));
+            log.lock().unwrap().push((asker.id(), request.to_vec()));
+            from_log.lock().unwrap().push(asker.clone());
             // Echo, except for one request that is not answered.
             (request != b"nothing").then(|| [b"re: ", request].concat())
         }),
@@ -534,6 +537,12 @@ async fn the_holders_protocol_carries_requests_and_names_who_asks() {
         *seen.lock().unwrap(),
         vec![(b.addr().id(), b"hello".to_vec())]
     );
+    // And where from, as the transport saw it: the socket the asker
+    // answered from, which is nothing the asker said.
+    let seen_from = from.lock().unwrap()[0].clone();
+    assert_eq!(seen_from.direct().len(), 1);
+    assert!(b.addr().direct().contains(&seen_from.direct()[0]));
+    assert!(seen_from.relays().is_empty());
     // No answer is an error, not an empty answer.
     assert!(matches!(
         b.holders(&a.addr(), b"nothing".to_vec()).await,
@@ -635,4 +644,26 @@ async fn a_server_listens_on_the_port_it_is_given_and_gives_out_the_address_it_i
 
     server.shutdown().await;
     client.shutdown().await;
+}
+
+/// With relays switched on and no network, a node still starts: it does
+/// not wait for a relay for ever. The relay here is an address nothing
+/// listens on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_starts_without_its_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let node = IrohBlobs::start(IrohBlobsConfig {
+        reachability: supersonic_net::Reachability::PublicRelays,
+        relays: vec!["http://127.0.0.1:9".into()],
+        online_timeout: Duration::from_millis(300),
+        ..IrohBlobsConfig::new(dir.path().join("blobs"), [60; 32], allow_all())
+    })
+    .await
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // And does what needs no network.
+    let root = node.add_bytes(b"held".to_vec()).await.unwrap();
+    assert_eq!(node.read(root).await.unwrap(), b"held");
+    node.shutdown().await;
 }

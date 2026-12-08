@@ -108,11 +108,29 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
     announcements. The list then stays short, which is the old fallback
     on the origin and no worse. Each fake key costs the tracker one
     connection attempt. (3) A report costs the tracker one check; 256 a
-    period per key, and keys are free. (4) A tracker's checks make it
-    connect to addresses of an announcer's choosing: an announcer can
-    make an origin send a connection attempt to any address and port
-    (one QUIC handshake, to an address that must answer with the
-    announcer's key for anything further to happen).
+    period per source. (4) Closed 2026-12-08, was: a tracker checked,
+    and handed to listeners, the address an announcer stated, so an
+    announcer could aim an origin's checks and every listener's
+    connection attempts at a third party. A tracker now uses only the
+    address it saw the announcer at.
+  - *Freezing a tracker.* Closed 2026-12-08, was: 64 keys listed for
+    4096 blobs each filled the table, and a full table or a full budget
+    refused everyone. Now a full table takes from the holder listed for
+    the most; limits are counted per network address where one was
+    seen, not per key; and one address has at most two checks running.
+    What is left is an attacker with many addresses (a botnet, a large
+    IPv6 allocation: one /64 counts as one). It can still crowd the
+    64 places of a blob with nodes that pass the check, as in (1).
+- **Artists sharing an origin.** Most artists will not run a server; a
+  label, a collective or a friend runs one for many
+  ([`origin.md`](origin.md), "One origin, many artists"). A device
+  paired for one artist is a stranger to every other artist there: it
+  cannot read or change their pushes, revoke or re-profile them, or
+  crowd out their uploads. What they share is the operator, the disk
+  and the uplink: the operator sees every artist's unreleased audio
+  and can drop any of them; one artist's popular release takes
+  bandwidth from the rest (no per-artist cap on serving yet); and the
+  server's address ties its artists together for anyone who looks.
 - **One key per device, replaced weekly** (ADR 0021). A device announces
   to every artist's origin under the same key. What remains linkable:
   - Origins that compare lists can tell that one device holds music by
@@ -124,7 +142,8 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
     directly sees, and by *what it holds*: a device that announces the
     same unusual set of tracks under a new key is probably the same
     device.
-  - An origin, and any node that holds an artist's key, never rotates.
+  - An origin or a mirror (a node made one, by its role), and any node
+    that holds an artist's key or a pairing, never rotates.
   Not linkable: a device's key in one week to its key in another, by the
   key alone. Hiding the address needs relayed connections; a mode that
   relays everything, and a key per artist, are later options.

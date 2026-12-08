@@ -49,6 +49,16 @@ stated `size` for artwork and renditions.
 3. If `now >= release_at`: the audio blobs of the chosen bitrate, in track
    order. Before `release_at` a peer SHOULD NOT request audio.
 
+**Several sources.** A peer prefers its sources in the order it has them
+but SHOULD NOT wait for one that does not answer: it asks the first to
+connect, the next 300 ms later or as soon as the one before it fails,
+and fetches from whichever answers first. A source that could not be
+reached is not tried again in that fetch, and one that was slower than
+another is asked last. So an origin that is away costs a listener a
+fraction of a second before a mirror is used, once, not a connection
+timeout for each thing it would have been asked. Only connections are
+raced: no byte is fetched twice.
+
 A peer SHOULD keep verified data when a source fails and continue from
 another source. A peer MUST stop using a source whose data failed
 verification for at least the rest of that fetch.

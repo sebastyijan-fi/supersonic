@@ -21,7 +21,7 @@ mod transport;
 
 pub use iroh_backend::{
     IrohBlobs, IrohBlobsConfig, Reachability, DEFAULT_CONNECT_TIMEOUT, DEFAULT_GC_INTERVAL,
-    DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_ONLINE_TIMEOUT,
 };
 pub use transport::{
     ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, OriginService,

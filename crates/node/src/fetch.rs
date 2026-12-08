@@ -13,7 +13,11 @@
 //! manifest, which core has already capped. The transport establishes a
 //! blob's real size before requesting its content and refuses a mismatch.
 
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::ops::Range;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use supersonic_core::copy::{CopyState, LocalCopy};
@@ -23,9 +27,10 @@ use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
 use supersonic_core::playback::{Timeline, PREFETCH_BYTES};
 use supersonic_core::release::Anomaly;
 use supersonic_core::revocation::SignedRevocation;
-use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 use supersonic_net::{BlobTransport, FetchError, PeerAddr, RevocationAnswer, SizeLimit};
 
+use crate::state::Tell;
 use crate::{Node, NodeError};
 
 /// What happened with one source during a fetch.
@@ -114,12 +119,53 @@ pub struct PlayReport {
     pub state: CopyState,
     /// What asking for holders came to.
     pub lookup: Lookup,
-    /// How many origins took this node's announcement that it holds the
-    /// track. An origin lists the node once it has checked it.
-    pub announced: usize,
-    /// How many holders a lookup named that then gave nothing, and were
-    /// reported to the origins for it.
+    /// How many holders a lookup named that then gave nothing. The
+    /// origins are told, by [`Node::tell_trackers`].
     pub reported: usize,
+}
+
+/// What [`Node::tell_trackers`] got done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    /// How many times an origin took this node's announcement that it
+    /// holds some of a track. An origin lists the node once it has
+    /// checked it.
+    pub announced: usize,
+    /// How many reports of a holder that gave nothing were sent.
+    pub reported: usize,
+}
+
+/// How long a source is given to answer before the next one is tried as
+/// well. An origin that is away then costs a listener this long, not a
+/// connection timeout.
+pub const SOURCE_STAGGER: Duration = Duration::from_millis(300);
+
+/// What a fetch has found out about reaching a source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// It answered.
+    Reached,
+    /// Another source answered while this one had not yet.
+    Slow,
+    /// It could not be reached; it is not tried again in this fetch.
+    Unreachable,
+}
+
+type Asking<'a, A> = Pin<Box<dyn Future<Output = (usize, Result<A, FetchError>)> + Send + 'a>>;
+type Reaching<'a> = Asking<'a, ()>;
+
+/// Waits for the first of `pending` to finish, and takes it out.
+async fn first_done<A>(pending: &mut Vec<Asking<'_, A>>) -> (usize, Result<A, FetchError>) {
+    std::future::poll_fn(|context| {
+        for index in 0..pending.len() {
+            if let Poll::Ready(done) = pending[index].as_mut().poll(context) {
+                drop(pending.swap_remove(index));
+                return Poll::Ready(done);
+            }
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 /// What asking an artist's origins for holders of a track came to.
@@ -188,6 +234,8 @@ pub enum FetchEvent {
 struct Session<'a, T: BlobTransport> {
     transport: &'a T,
     sources: Vec<SourceReport>,
+    /// What is known about reaching each source, by its key.
+    standing: HashMap<PublicKey, Standing>,
     hash_failures: u32,
     started: Instant,
     first_audio: Option<Duration>,
@@ -237,11 +285,10 @@ impl<T: BlobTransport> Session<'_, T> {
         } else if here {
             // The part wanted is here already: nobody is asked.
         } else {
-            for index in 0..self.sources.len() {
-                if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
-                    continue;
-                }
+            let mut tried = HashSet::new();
+            while let Some(index) = self.pick(&tried).await {
                 let peer = self.sources[index].peer.clone();
+                tried.insert(peer.id());
                 let mut received = 0;
                 let mut first_bytes_at = None;
                 let started = self.started;
@@ -273,9 +320,12 @@ impl<T: BlobTransport> Session<'_, T> {
                 }
                 match result {
                     Ok(_) => {
-                        if source.outcome == SourceOutcome::Unused {
+                        // Also one that was slow to answer before, or
+                        // lacked an earlier part.
+                        if !matches!(source.outcome, SourceOutcome::Rejected(_)) {
                             source.outcome = SourceOutcome::Ok;
                         }
+                        self.standing.insert(peer.id(), Standing::Reached);
                         supplied = true;
                         break;
                     }
@@ -291,7 +341,12 @@ impl<T: BlobTransport> Session<'_, T> {
                     // other source can do better. The peer did nothing
                     // wrong by having it.
                     Err(FetchError::WrongSize { actual }) => return Err(wrong_size(actual)),
-                    Err(error) => source.outcome = SourceOutcome::Failed(error.to_string()),
+                    Err(error) => {
+                        if matches!(error, FetchError::Unreachable(_)) {
+                            self.standing.insert(peer.id(), Standing::Unreachable);
+                        }
+                        source.outcome = SourceOutcome::Failed(error.to_string());
+                    }
                 }
             }
             if !supplied {
@@ -306,15 +361,113 @@ impl<T: BlobTransport> Session<'_, T> {
         Ok(supplied)
     }
 
+    /// The sources worth asking, as indices: not rejected, not found
+    /// unreachable; first those that have answered, last those that
+    /// were slow, each group in the order given.
+    fn worth_asking(&self) -> Vec<usize> {
+        let standing = |index: &usize| self.standing.get(&self.sources[*index].peer.id());
+        let fit: Vec<usize> = (0..self.sources.len())
+            .filter(|index| !matches!(self.sources[*index].outcome, SourceOutcome::Rejected(_)))
+            .filter(|index| standing(index) != Some(&Standing::Unreachable))
+            .collect();
+        let rank = |index: &usize| match standing(index) {
+            Some(Standing::Reached) => 0,
+            Some(Standing::Slow) => 2,
+            _ => 1,
+        };
+        let mut order = fit;
+        order.sort_by_key(rank);
+        order
+    }
+
+    /// The next source to ask for data, leaving out those in `tried`.
+    ///
+    /// Sources are preferred in the order given, but none is waited for:
+    /// the first is asked to connect, the next [`SOURCE_STAGGER`] later
+    /// or as soon as the one before it fails, and so on, and whichever
+    /// answers first is the one. So an origin that is away costs a
+    /// fraction of a second before a mirror is used, not a connection
+    /// timeout. Only connections are raced, never transfers: nothing is
+    /// fetched twice.
+    async fn pick(&mut self, tried: &HashSet<PublicKey>) -> Option<usize> {
+        let standing = |session: &Self, index: usize| {
+            session
+                .standing
+                .get(&session.sources[index].peer.id())
+                .copied()
+        };
+        // In the order given, the slow ones last.
+        let mut order: Vec<usize> = (0..self.sources.len())
+            .filter(|index| !matches!(self.sources[*index].outcome, SourceOutcome::Rejected(_)))
+            .filter(|index| !tried.contains(&self.sources[*index].peer.id()))
+            .filter(|index| standing(self, *index) != Some(Standing::Unreachable))
+            .collect();
+        order.sort_by_key(|index| standing(self, *index) == Some(Standing::Slow));
+        let first = *order.first()?;
+        if order.len() == 1 || standing(self, first) == Some(Standing::Reached) {
+            return Some(first);
+        }
+        let transport = self.transport;
+        let mut pending: Vec<Reaching<'_>> = Vec::new();
+        let mut started = 0;
+        let mut next_at = tokio::time::Instant::now();
+        let winner = loop {
+            // Every turn starts one more: the one before it has failed,
+            // or has had its time.
+            if started < order.len() {
+                let index = order[started];
+                let peer = self.sources[index].peer.clone();
+                pending.push(Box::pin(
+                    async move { (index, transport.reach(&peer).await) },
+                ));
+                started += 1;
+                next_at = tokio::time::Instant::now() + SOURCE_STAGGER;
+            }
+            if pending.is_empty() {
+                break None;
+            }
+            tokio::select! {
+                (index, reached) = first_done(&mut pending) => match reached {
+                    Ok(()) => break Some(index),
+                    Err(error) => {
+                        let source = &mut self.sources[index];
+                        self.standing.insert(source.peer.id(), Standing::Unreachable);
+                        if source.outcome == SourceOutcome::Unused {
+                            source.outcome = SourceOutcome::Failed(error.to_string());
+                        }
+                    }
+                },
+                () = tokio::time::sleep_until(next_at), if started < order.len() => {}
+            }
+        };
+        // Those asked that have not answered yet are not waited for, now
+        // or for the rest of this fetch.
+        let answered = winner?;
+        for index in &order[..started] {
+            let id = self.sources[*index].peer.id();
+            if *index != answered && !self.standing.contains_key(&id) {
+                self.standing.insert(id, Standing::Slow);
+                // If it supplies nothing later either, this is what
+                // came of it.
+                let source = &mut self.sources[*index];
+                if source.outcome == SourceOutcome::Unused {
+                    source.outcome = SourceOutcome::Failed(format!(
+                        "no answer within {SOURCE_STAGGER:?}; another source was used"
+                    ));
+                }
+            }
+        }
+        let id = self.sources[answered].peer.id();
+        self.standing.insert(id, Standing::Reached);
+        Some(answered)
+    }
+
     /// Asks the sources, in order, what they hold of an artist's identity,
     /// until one hands over a chain that checks out, link by link from the
     /// genesis document whose hash is the artist's id. A source that
     /// answers with anything else is not asked again.
     async fn artist(&mut self, artist: ArtistId) -> Option<ArtistRecord> {
-        for index in 0..self.sources.len() {
-            if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
-                continue;
-            }
+        for index in self.worth_asking() {
             let peer = self.sources[index].peer.clone();
             let source = &mut self.sources[index];
             match self.transport.artist(&peer, artist).await {
@@ -336,6 +489,8 @@ impl<T: BlobTransport> Session<'_, T> {
                     }
                 },
                 Ok(None) => {}
+                // Not being able to ask this says nothing about fetching
+                // from the peer: it may not answer the question at all.
                 Err(error) => {
                     if source.outcome == SourceOutcome::Unused {
                         source.outcome = SourceOutcome::Failed(error.to_string());
@@ -362,10 +517,7 @@ impl<T: BlobTransport> Session<'_, T> {
         release: ReleaseKey,
         counts: impl Fn(&SignedRevocation) -> bool,
     ) -> Result<Result<Timestamp, SignedRevocation>, ()> {
-        for index in 0..self.sources.len() {
-            if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
-                continue;
-            }
+        for index in self.worth_asking() {
             let peer = self.sources[index].peer.clone();
             let source = &mut self.sources[index];
             match self.transport.revocation(&peer, release).await {
@@ -400,6 +552,8 @@ impl<T: BlobTransport> Session<'_, T> {
                         });
                     }
                 },
+                // Not being able to ask this says nothing about fetching
+                // from the peer: it may not answer the question at all.
                 Err(error) => {
                     if source.outcome == SourceOutcome::Unused {
                         source.outcome = SourceOutcome::Failed(error.to_string());
@@ -438,6 +592,7 @@ impl<T: BlobTransport> Node<T> {
                     outcome: SourceOutcome::Unused,
                 })
                 .collect(),
+            standing: HashMap::new(),
             hash_failures: 0,
             started: Instant::now(),
             first_audio: None,
@@ -566,21 +721,22 @@ impl<T: BlobTransport> Node<T> {
         bitrate: u32,
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<FetchReport, NodeError> {
-        self.fetch_release(manifest_hash, sources, bitrate, false, on_event)
+        self.fetch_release(manifest_hash, sources, &[bitrate], false, on_event)
             .await
     }
 
     /// [`Node::fetch`] for an origin fetching from the artist's device it
     /// is paired with: the audio is fetched whether or not the release
-    /// date has passed. Nobody else serves audio early, so against any
-    /// other source this only fails sooner.
+    /// date has passed, in every bitrate given (at least one). Nobody
+    /// else serves audio early, so against any other source this only
+    /// fails sooner.
     pub(crate) async fn fetch_early(
         &self,
         manifest_hash: Blake3Hash,
         sources: &[PeerAddr],
-        bitrate: u32,
+        bitrates: &[u32],
     ) -> Result<FetchReport, NodeError> {
-        self.fetch_release(manifest_hash, sources, bitrate, true, &mut |_| {})
+        self.fetch_release(manifest_hash, sources, bitrates, true, &mut |_| {})
             .await
     }
 
@@ -588,18 +744,25 @@ impl<T: BlobTransport> Node<T> {
         &self,
         manifest_hash: Blake3Hash,
         sources: &[PeerAddr],
-        bitrate: u32,
+        bitrates: &[u32],
         early: bool,
         on_event: &mut (dyn FnMut(FetchEvent) + Send),
     ) -> Result<FetchReport, NodeError> {
         let mut session = self.session(sources, on_event);
+        let bitrate = *bitrates.first().ok_or(NodeError::NoSuchBitrate(0))?;
         let Begun {
             manifest,
             anomalies,
-            mut copy,
+            copy,
             revocation_checked,
             time_to_manifest,
         } = self.begin(&mut session, manifest_hash, bitrate).await?;
+        // The manifest, its artist and its revocation are settled once,
+        // whatever the number of bitrates.
+        let mut copies = vec![copy];
+        for other in &bitrates[1..] {
+            copies.push(self.copy_for(&manifest, *other).await?);
+        }
 
         // 4. Artwork, at exactly the size the manifest states. It may travel
         //    before the release date. Then audio, only once the release
@@ -615,13 +778,15 @@ impl<T: BlobTransport> Node<T> {
                 (session.on_event)(FetchEvent::NotYetReleased);
                 return Ok(());
             }
-            let blobs: Vec<(Blake3Hash, u64)> = copy.blobs().collect();
-            for (index, (root, size)) in blobs.into_iter().enumerate() {
-                let title = &manifest.manifest().tracks[index].title;
-                let what = format!("track {} \"{title}\"", index + 1);
-                session
-                    .blob(root, SizeLimit::Exactly(size), &what, true)
-                    .await?;
+            for copy in &copies {
+                let blobs: Vec<(Blake3Hash, u64)> = copy.blobs().collect();
+                for (index, (root, size)) in blobs.into_iter().enumerate() {
+                    let title = &manifest.manifest().tracks[index].title;
+                    let what = format!("track {} \"{title}\"", index + 1);
+                    session
+                        .blob(root, SizeLimit::Exactly(size), &what, true)
+                        .await?;
+                }
             }
             Ok::<(), NodeError>(())
         }
@@ -629,8 +794,10 @@ impl<T: BlobTransport> Node<T> {
 
         // 5. Record what the store now verifiably holds, also when the
         //    fetch failed part-way, so that a later fetch resumes.
-        self.sync_copy(&mut copy).await?;
-        self.state().put_copy(copy);
+        for mut copy in copies {
+            self.sync_copy(&mut copy).await?;
+            self.state().put_copy(copy);
+        }
         fetched?;
         let state = self
             .copy_state(manifest_hash, bitrate)
@@ -703,10 +870,13 @@ impl<T: BlobTransport> Node<T> {
             .await
     }
 
-    /// Asks the trackers, in order, who holds `root`, until one answers.
-    /// `None`: none did. An answer is only a list of claims: each address
-    /// is parsed, this node itself and repeats are left out, and what
-    /// remains is tried like any untrusted source.
+    /// Asks the trackers who holds `root`, until one answers. `None`:
+    /// none did. They are preferred in the order given but not waited
+    /// for: the next is asked [`SOURCE_STAGGER`] after the one before
+    /// it, or as soon as that one fails, and the first answer counts.
+    /// An answer is only a list of claims: each address is parsed, this
+    /// node itself and repeats are left out, and what remains is tried
+    /// like any untrusted source.
     async fn look_up(&self, root: Blake3Hash, trackers: &[PeerAddr]) -> Option<Vec<PeerAddr>> {
         let me = self.transport.addr().id();
         let request = Request::Lookup {
@@ -714,47 +884,148 @@ impl<T: BlobTransport> Node<T> {
             max: LOOKUP_HOLDERS,
         }
         .encode()?;
-        for tracker in trackers {
-            if tracker.id() == me {
-                continue;
+        let trackers: Vec<&PeerAddr> = trackers.iter().filter(|t| t.id() != me).collect();
+        let transport = &self.transport;
+        let mut pending: Vec<Asking<'_, Vec<u8>>> = Vec::new();
+        let mut started = 0;
+        let mut next_at = tokio::time::Instant::now();
+        let addresses = loop {
+            if started < trackers.len() {
+                let tracker = trackers[started];
+                let request = request.clone();
+                pending.push(Box::pin(async move {
+                    (started, transport.holders(tracker, request).await)
+                }));
+                started += 1;
+                next_at = tokio::time::Instant::now() + SOURCE_STAGGER;
             }
-            let Ok(answer) = self.transport.holders(tracker, request.clone()).await else {
-                continue;
-            };
-            let Ok(addresses) = holders::decode_holders(&answer) else {
-                continue;
-            };
-            let mut found: Vec<PeerAddr> = Vec::new();
-            for address in addresses.iter().take(MAX_HOLDERS_IN_ANSWER) {
-                let Ok(holder) = address.parse::<PeerAddr>() else {
-                    continue;
-                };
-                if holder.id() != me && found.iter().all(|other| other.id() != holder.id()) {
-                    found.push(holder);
+            if pending.is_empty() {
+                return None;
+            }
+            tokio::select! {
+                (_, answer) = first_done(&mut pending) => {
+                    let decoded = answer.ok().and_then(|bytes| holders::decode_holders(&bytes).ok());
+                    if let Some(addresses) = decoded {
+                        break addresses;
+                    }
                 }
+                () = tokio::time::sleep_until(next_at), if started < trackers.len() => {}
             }
-            return Some(found);
+        };
+        let mut found: Vec<PeerAddr> = Vec::new();
+        for address in addresses.iter().take(MAX_HOLDERS_IN_ANSWER) {
+            let Ok(holder) = address.parse::<PeerAddr>() else {
+                continue;
+            };
+            if holder.id() != me && found.iter().all(|other| other.id() != holder.id()) {
+                found.push(holder);
+            }
         }
-        None
+        Some(found)
     }
 
-    /// Tells `trackers` that a holder they may have named gave this node
-    /// nothing of `root`. Best effort: a tracker that is away is skipped.
-    async fn report_holder(&self, root: Blake3Hash, holder: &PeerAddr, trackers: &[PeerAddr]) {
+    /// Tells the origins what playing has left to tell them: that this
+    /// node now holds some of a track, and which holders they named gave
+    /// nothing. [`Node::play`] only notes these; a player calls this
+    /// beside it, in the background, so that nothing a listener waits
+    /// for waits for an origin. Origins are told several at once; one
+    /// that is away is skipped. Best effort: announcing again later
+    /// renews.
+    pub async fn tell_trackers(&self) -> Told {
         let me = self.transport.addr().id();
-        let request = Request::Report {
-            root,
-            holder: holder.id(),
-        }
-        .encode();
-        let Some(request) = request else {
-            return;
-        };
-        for tracker in trackers {
-            if tracker.id() != me && tracker.id() != holder.id() {
-                self.transport.holders(tracker, request.clone()).await.ok();
+        // What to send to whom. An announcement is put together now, from
+        // what is held now.
+        let mut messages: Vec<(PeerAddr, Vec<u8>, bool)> = Vec::new();
+        loop {
+            let next = self.state().take_tell();
+            let Some(tell) = next else {
+                break;
+            };
+            match tell {
+                Tell::Announce {
+                    manifest,
+                    bitrate,
+                    trackers,
+                } => {
+                    let Ok(Some(request)) = self.announcement(manifest, bitrate).await else {
+                        continue;
+                    };
+                    for tracker in trackers {
+                        if tracker.id() != me {
+                            messages.push((tracker, request.clone(), true));
+                        }
+                    }
+                }
+                Tell::Report {
+                    root,
+                    holder,
+                    trackers,
+                } => {
+                    let Some(request) = (Request::Report { root, holder }).encode() else {
+                        continue;
+                    };
+                    for tracker in trackers {
+                        if tracker.id() != me && tracker.id() != holder {
+                            messages.push((tracker, request.clone(), false));
+                        }
+                    }
+                }
             }
         }
+        let messages = std::sync::Mutex::new(messages);
+        let lane = || async {
+            let mut told = Told::default();
+            loop {
+                let next = messages.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let Some((tracker, request, announcement)) = next else {
+                    return told;
+                };
+                let answer = self.transport.holders(&tracker, request).await;
+                if announcement {
+                    let count = answer
+                        .ok()
+                        .and_then(|bytes| holders::decode_count(&bytes).ok());
+                    told.announced += usize::from(count.is_some_and(|count| count > 0));
+                } else {
+                    told.reported += usize::from(answer.is_ok());
+                }
+            }
+        };
+        let (a, b, c, d) = tokio::join!(lane(), lane(), lane(), lane());
+        Told {
+            announced: a.announced + b.announced + c.announced + d.announced,
+            reported: a.reported + b.reported + c.reported + d.reported,
+        }
+    }
+
+    /// The announcement of what this node holds of a copy, encoded.
+    /// `None`: there is nothing to announce.
+    async fn announcement(
+        &self,
+        manifest_hash: Blake3Hash,
+        bitrate: u32,
+    ) -> Result<Option<Vec<u8>>, NodeError> {
+        let copy = self
+            .state()
+            .copy(manifest_hash, bitrate)
+            .ok_or(NodeError::NoSuchBitrate(bitrate))?;
+        let mut roots = Vec::new();
+        for (root, _) in copy.blobs() {
+            if !self.transport.local(root).await?.verified.is_empty() {
+                roots.push(root);
+            }
+        }
+        if roots.is_empty() {
+            return Ok(None);
+        }
+        roots.sort_by_key(|root| *root.as_bytes());
+        roots.dedup();
+        roots.truncate(MAX_ROOTS_PER_REQUEST);
+        Ok(Request::Announce {
+            address: self.transport.addr().to_string(),
+            roots,
+        }
+        .encode())
     }
 
     /// Tells `trackers` which tracks of a copy this node holds some of.
@@ -767,26 +1038,8 @@ impl<T: BlobTransport> Node<T> {
         bitrate: u32,
         trackers: &[PeerAddr],
     ) -> Result<usize, NodeError> {
-        let copy = self
-            .state()
-            .copy(manifest_hash, bitrate)
-            .ok_or(NodeError::NoSuchBitrate(bitrate))?;
-        let mut roots = Vec::new();
-        for (root, _) in copy.blobs() {
-            if !self.transport.local(root).await?.verified.is_empty() {
-                roots.push(root);
-            }
-        }
-        roots.sort_by_key(|root| *root.as_bytes());
-        roots.dedup();
-        roots.truncate(MAX_ROOTS_PER_REQUEST);
         let me = self.transport.addr();
-        let request = Request::Announce {
-            address: me.to_string(),
-            roots,
-        }
-        .encode();
-        let Some(request) = request else {
+        let Some(request) = self.announcement(manifest_hash, bitrate).await? else {
             return Ok(0);
         };
         let mut listed = 0;
@@ -970,7 +1223,11 @@ impl<T: BlobTransport> Node<T> {
                     )
             });
             if failed {
-                self.report_holder(root, holder, &trackers).await;
+                self.state().tell_later(Tell::Report {
+                    root,
+                    holder: holder.id(),
+                    trackers: trackers.clone(),
+                });
                 reported += 1;
             }
         }
@@ -978,15 +1235,18 @@ impl<T: BlobTransport> Node<T> {
         let state = self
             .copy_state(manifest_hash, bitrate)
             .expect("the copy was just stored");
-        // Whoever asks the origins next can be sent here.
-        let announced = if find_holders && lookup != Lookup::NotAsked {
-            self.announce(manifest_hash, bitrate, &trackers).await?
-        } else {
-            0
-        };
+        // Whoever asks the origins next can be sent here. The origins are
+        // told later, by `Node::tell_trackers`: what is being played does
+        // not wait for it.
+        if find_holders && lookup != Lookup::NotAsked {
+            self.state().tell_later(Tell::Announce {
+                manifest: manifest_hash,
+                bitrate,
+                trackers,
+            });
+        }
         Ok(PlayReport {
             lookup,
-            announced,
             reported,
             wanted,
             time_to_first_audio: session.first_audio,
@@ -995,6 +1255,34 @@ impl<T: BlobTransport> Node<T> {
             hash_failures: session.hash_failures,
             state,
         })
+    }
+
+    /// The local copy of a release in one bitrate: the one already kept,
+    /// or a new one that carries over whatever is held of other versions
+    /// of the release. It is remembered from here on, however little it
+    /// holds.
+    async fn copy_for(
+        &self,
+        manifest: &SignedManifest,
+        bitrate: u32,
+    ) -> Result<LocalCopy, NodeError> {
+        let kept = self.state().copy(manifest.hash(), bitrate);
+        let copy = match kept {
+            Some(copy) => copy,
+            None => {
+                let mut copy = LocalCopy::new(manifest, bitrate)
+                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
+                let others = self.state().copies_of(manifest.key());
+                for other in &others {
+                    copy.carry_over_from(other);
+                }
+                copy
+            }
+        };
+        self.keep_copy(copy.clone()).await?;
+        // What the store holds of it is marked by now.
+        let kept = self.state().copy(manifest.hash(), bitrate);
+        Ok(kept.unwrap_or(copy))
     }
 
     /// What is settled before any audio of a release is fetched: the
@@ -1063,22 +1351,7 @@ impl<T: BlobTransport> Node<T> {
         // 3. The copy: the one already kept, or a new one that carries over
         //    whatever is held of other versions of the release. It is
         //    remembered from here on, however little it holds.
-        let kept = self.state().copy(manifest_hash, bitrate);
-        let copy = match kept {
-            Some(copy) => copy,
-            None => {
-                let mut copy = LocalCopy::new(&manifest, bitrate)
-                    .map_err(|_| NodeError::NoSuchBitrate(bitrate))?;
-                let others = self.state().copies_of(manifest.key());
-                for other in &others {
-                    copy.carry_over_from(other);
-                }
-                copy
-            }
-        };
-        self.keep_copy(copy.clone()).await?;
-        // What the store holds of it is marked by now.
-        let copy = self.state().copy(manifest_hash, bitrate).unwrap_or(copy);
+        let copy = self.copy_for(&manifest, bitrate).await?;
         Ok(Begun {
             manifest,
             anomalies,

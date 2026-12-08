@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use supersonic_node::DEFAULT_KEY_ROTATION_SECS;
+use supersonic_node::{Node, NodeConfig, Role, DEFAULT_KEY_ROTATION_SECS};
 
 const DAY: u64 = 24 * 60 * 60;
 
@@ -63,6 +63,33 @@ async fn a_listeners_identity_lasts_a_week_and_an_origins_stays() {
     assert_eq!(artist_node.addr().id(), origin_id);
     artist_node.shutdown().await;
 
+    // A server keeps its key from its first start, before anyone has
+    // paired with it or listed it: a mirror that a friend runs would
+    // otherwise be gone from every profile that names it after a week.
+    // The data directory remembers what it was made, so a later start
+    // that says nothing keeps the key too.
+    for role in [Role::Origin, Role::Mirror] {
+        clock.set(start);
+        let dir = tmp.path().join(role.name());
+        let server = open_as(&dir, &clock, Some(role)).await;
+        let id = server.addr().id();
+        assert_eq!(server.role(), role);
+        server.shutdown().await;
+        clock.set(start + 8 * DAY);
+        let server = open_as(&dir, &clock, None).await;
+        assert_eq!((server.role(), server.addr().id()), (role, id));
+        server.shutdown().await;
+        clock.set(start + 400 * DAY);
+        let server = open_as(&dir, &clock, None).await;
+        assert_eq!(server.addr().id(), id);
+        server.shutdown().await;
+    }
+    // A role file that names no role stops the node from starting: as a
+    // listener it would replace the key.
+    let dir = tmp.path().join("origin");
+    std::fs::write(dir.join("role"), "orign\n").unwrap();
+    assert!(Node::open(NodeConfig::new(&dir)).await.is_err());
+
     // Rotation switched off.
     clock.set(start);
     let fixed = open_rotating(&tmp.path().join("fixed"), &clock, 0).await;
@@ -72,4 +99,16 @@ async fn a_listeners_identity_lasts_a_week_and_an_origins_stays() {
     let fixed = open_rotating(&tmp.path().join("fixed"), &clock, 0).await;
     assert_eq!(fixed.addr().id(), id);
     fixed.shutdown().await;
+}
+
+async fn open_as(dir: &std::path::Path, clock: &TestClock, role: Option<Role>) -> Node {
+    let clock = clock.clone();
+    Node::open(NodeConfig {
+        role,
+        clock: clock.as_clock(),
+        gc_interval: std::time::Duration::from_millis(100),
+        ..NodeConfig::new(dir)
+    })
+    .await
+    .unwrap()
 }

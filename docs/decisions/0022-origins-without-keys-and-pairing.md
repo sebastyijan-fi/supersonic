@@ -92,6 +92,19 @@ signing key". That is the artist's laptop, not a server.
 - The origin fetching what it lacks on its own after a restart: it is
   told again by `supersonic push`.
 
+## Many artists on one origin
+
+Added 2026-12-08, after an external review and by the architect's
+direction: the service hosts nothing, so most artists will be on a
+server someone else runs for twenty or fifty of them. That case is the
+normal one, not the exception. The rules are in `docs/spec/origin.md`,
+"One origin, many artists": pushes recorded per device, a limit on
+pushes under way per device, outcomes forgotten by age, a pairing
+stored before it is confirmed, releases fetched several at a time and
+in turn between devices. Not built: a storage quota per artist, a cap
+on what one artist's listeners may take of the uplink, more than one
+device per artist, unpairing, and an operator's view of who is paired.
+
 ## Mirrors
 
 A mirror is a second server the artist's device has paired with. Nothing

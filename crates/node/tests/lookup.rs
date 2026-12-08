@@ -13,7 +13,7 @@ use supersonic_core::keys::SecretKey;
 use supersonic_core::playback::PREFETCH_BYTES;
 use supersonic_core::types::Blake3Hash;
 use supersonic_net::BlobTransport;
-use supersonic_node::{Lookup, Node, NodeError, Part, SourceOutcome};
+use supersonic_node::{Lookup, Node, NodeError, Part, SourceOutcome, Told};
 
 const SIZE: u64 = 300_777;
 const NOW: u64 = RELEASE_AT + 10;
@@ -53,7 +53,7 @@ async fn listeners_find_each_other_through_the_origin() {
         .await
         .unwrap();
     assert_eq!(report.lookup, Lookup::Answered(0));
-    assert_eq!(report.announced, 1);
+    assert_eq!(b.tell_trackers().await.announced, 1);
     assert_eq!(report.sources.len(), 1);
     a.check_announcers().await;
     assert_eq!(a.holders_listed(), 1);
@@ -80,7 +80,7 @@ async fn listeners_find_each_other_through_the_origin() {
     assert_eq!(report.hash_failures, 0);
     let start = c.read_track(hash, 128_000, 0, 0..window).await.unwrap();
     assert_eq!(start, release.audio_128k[0][..window as usize]);
-    assert_eq!(report.announced, 1);
+    assert_eq!(c.tell_trackers().await.announced, 1);
     a.check_announcers().await;
     assert_eq!(a.holders_listed(), 2);
 
@@ -89,7 +89,8 @@ async fn listeners_find_each_other_through_the_origin() {
         .play(hash, &origins, 128_000, 0, playing(0, 0), &mut |_| {})
         .await
         .unwrap();
-    assert_eq!((again.lookup, again.announced), (Lookup::NotAsked, 0));
+    assert_eq!(again.lookup, Lookup::NotAsked);
+    assert_eq!(c.tell_trackers().await, Told::default());
 
     // B listens on and has the whole track. Then the origin goes away.
     b.play(
@@ -117,7 +118,7 @@ async fn listeners_find_each_other_through_the_origin() {
         report.sources[1].outcome,
         SourceOutcome::Failed(_)
     ));
-    assert_eq!(report.announced, 0);
+    assert_eq!(c.tell_trackers().await.announced, 0);
     let wanted = report.wanted.clone();
     let there = c
         .read_track(hash, 128_000, 0, wanted.clone())
@@ -187,11 +188,10 @@ async fn a_mirror_in_the_profile_stands_in_for_the_origin() {
 
     // B is given only the origin, learns the profile from it, and
     // announces to both.
-    let report = b
-        .play(hash, &[a.addr()], 128_000, 0, playing(0, 0), &mut |_| {})
+    b.play(hash, &[a.addr()], 128_000, 0, playing(0, 0), &mut |_| {})
         .await
         .unwrap();
-    assert_eq!(report.announced, 2);
+    assert_eq!(b.tell_trackers().await.announced, 2);
     a.check_announcers().await;
     m.check_announcers().await;
     assert_eq!((a.holders_listed(), m.holders_listed()), (1, 1));
@@ -208,7 +208,7 @@ async fn a_mirror_in_the_profile_stands_in_for_the_origin() {
     assert_eq!(report.sources[0].peer.id(), b.addr().id());
     assert_eq!(report.sources[0].outcome, SourceOutcome::Ok);
     // C announced to the mirror; the origin in the profile did not answer.
-    assert_eq!(report.announced, 1);
+    assert_eq!(c.tell_trackers().await.announced, 1);
     m.check_announcers().await;
     assert_eq!(m.holders_listed(), 2);
     for node in [m, b, c] {
@@ -369,7 +369,8 @@ async fn a_holder_that_gives_nothing_is_reported_checked_and_dropped() {
         .play(hash, &origins, 128_000, 0, playing(0, 0), &mut |_| {})
         .await
         .unwrap();
-    assert_eq!((report.announced, report.reported), (1, 0));
+    assert_eq!(report.reported, 0);
+    assert_eq!(b.tell_trackers().await.announced, 1);
     a.check_announcers().await;
     assert_eq!(a.holders_listed(), 1);
 
@@ -388,6 +389,8 @@ async fn a_holder_that_gives_nothing_is_reported_checked_and_dropped() {
     ));
     // C got the track from the origin all the same, and said who failed.
     assert_eq!(report.reported, 1);
+    let told = c.tell_trackers().await;
+    assert_eq!((told.announced, told.reported), (1, 1));
 
     // The origin does not take C's word: it asks B, gets nothing, and
     // drops it. C, which does hold the track, is listed.
@@ -418,7 +421,7 @@ async fn a_holder_that_gives_nothing_is_reported_checked_and_dropped() {
     a.check_announcers().await;
     let lookup = Request::Lookup { root, max: 8 };
     let answer = ask_holders(&d, &a, lookup).await;
-    assert!(answer.contains(&c.addr().to_string()), "{answer:?}");
+    assert!(names(&answer, &c), "{answer:?}");
 
     for node in [a, c, d] {
         node.shutdown().await;
@@ -432,4 +435,155 @@ async fn ask_holders(from: &Node, to: &Node, request: Request) -> Vec<String> {
         .await
         .unwrap();
     holders::decode_holders(&answer).unwrap()
+}
+
+/// An announcer cannot have listeners sent to somebody else's address:
+/// what an origin lists is where it saw the announcer, whatever the
+/// announcement says.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_origin_lists_where_it_saw_a_holder_not_where_the_holder_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(NOW);
+    let release = long_release(&tmp.path().join("src"));
+    let a = origin(&tmp.path().join("a"), &clock, &release).await;
+    let b = open(&tmp.path().join("b"), &clock).await;
+    let c = open(&tmp.path().join("c"), &clock).await;
+    let hash = release.manifest.hash();
+    let root = release.audio_128k_root(0);
+    b.fetch(hash, &[a.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    // B does hold the track. It announces with its own key, as it must,
+    // and with a third party's address and relay beside its own.
+    let victim: std::net::SocketAddr = "203.0.113.7:443".parse().unwrap();
+    let mut direct = b.addr().direct().to_vec();
+    direct.insert(0, victim);
+    let claimed = supersonic_net::PeerAddr::new(
+        b.addr().id(),
+        direct,
+        vec!["https://victim.example/".into()],
+    );
+    let announce = Request::Announce {
+        address: claimed.to_string(),
+        roots: vec![root],
+    };
+    let taken = b
+        .transport()
+        .holders(&a.addr(), announce.encode().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(holders::decode_count(&taken), Ok(1));
+    a.check_announcers().await;
+    assert_eq!(a.holders_listed(), 1);
+    let answer = ask_holders(&c, &a, Request::Lookup { root, max: 8 }).await;
+    assert_eq!(answer.len(), 1);
+    assert!(names(&answer, &b), "{answer:?}");
+    let listed: supersonic_net::PeerAddr = answer[0].parse().unwrap();
+    assert!(!listed.direct().contains(&victim));
+    assert!(listed.relays().is_empty());
+    for node in [a, b, c] {
+        node.shutdown().await;
+    }
+}
+
+/// The origin is away and a mirror is there. A listener that has
+/// nothing yet plays from the mirror after a moment's wait for the
+/// origin, not after a connection timeout for each thing it would have
+/// asked the origin; and telling the origins afterwards is nothing it
+/// waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_origin_that_is_away_costs_a_moment_not_a_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(NOW);
+    let release = long_release(&tmp.path().join("src"));
+    let a = origin(&tmp.path().join("a"), &clock, &release).await;
+    let m = open(&tmp.path().join("m"), &clock).await;
+    // The listener waits ten seconds for a connection, as a real one does.
+    let b = open_patient(&tmp.path().join("b"), &clock).await;
+    let hash = release.manifest.hash();
+    let artist = artist_id(ARTIST_SEED);
+    m.fetch(hash, &[a.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    let mut record = a.artist(&artist).unwrap();
+    advance(
+        &mut record,
+        &SecretKey::from_seed(ARTIST_SEED),
+        NOW,
+        |profile| {
+            profile.origins = vec![a.addr().to_string(), m.addr().to_string()];
+        },
+    );
+    a.adopt_artist(&record).await.unwrap();
+    m.refresh_revocation_checks(&[a.addr()]).await.unwrap();
+    let gone = a.addr();
+    a.shutdown().await;
+
+    let started = std::time::Instant::now();
+    let report = b
+        .play(
+            hash,
+            &[gone.clone(), m.addr()],
+            128_000,
+            0,
+            playing(0, 0),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    // Before: the manifest, the profile, the revocation check, the
+    // lookup, the audio and the announcement each waited ten seconds
+    // for the origin.
+    assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+    assert_eq!(report.lookup, Lookup::Answered(0));
+    assert_eq!(report.sources[1].peer.id(), m.addr().id());
+    assert_eq!(report.sources[1].outcome, SourceOutcome::Ok);
+    assert_eq!(report.sources[0].bytes, 0);
+    let window = report.wanted.clone();
+    let audio = b
+        .read_track(hash, 128_000, 0, window.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        audio,
+        release.audio_128k[0][window.start as usize..window.end as usize]
+    );
+    // The next part of the track does not wait for the origin again.
+    let started = std::time::Instant::now();
+    b.play(
+        hash,
+        &[gone, m.addr()],
+        128_000,
+        0,
+        playing(0, 31_000),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    // Telling the origins is what waits for the one that is away; the
+    // mirror takes the announcement.
+    assert_eq!(b.tell_trackers().await.announced, 1);
+    m.check_announcers().await;
+    assert_eq!(m.holders_listed(), 1);
+    for node in [m, b] {
+        node.shutdown().await;
+    }
+}
+
+/// Whether a lookup's answer names `node`, at an address that is one of
+/// its own: the origin lists where it saw a holder, not all the holder
+/// says about itself.
+fn names(answer: &[String], node: &Node) -> bool {
+    let own = node.addr();
+    answer.iter().any(|address| {
+        let listed: supersonic_net::PeerAddr = address.parse().unwrap();
+        listed.id() == own.id()
+            && !listed.direct().is_empty()
+            && listed
+                .direct()
+                .iter()
+                .all(|addr| own.direct().contains(addr))
+    })
 }

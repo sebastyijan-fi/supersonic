@@ -78,6 +78,16 @@ each artist a different identifier.
   keeps its key for as long: replacing the key of a running transport is
   not built. Phones and desktop apps restart often; a long-running
   `supersonic seed` does not.
+- **A node has a role** (`NodeConfig::role`, added 2026-12-08 after
+  review): listener, origin or mirror. Only a listener's key is
+  replaced. The role is written to the data directory (`role`) when a
+  node is first run as a server (`supersonic origin`, `supersonic seed
+  --mirror`) and holds for every later start, whatever command it is.
+  Before this, a server kept its key only once it was paired or held an
+  artist's key: a mirror that nobody pairs with, or an origin waiting
+  for its first pairing, would have changed key after a week and
+  dropped out of every profile that names it. A `role` file that names
+  no role stops the node from starting.
 - The time the key was made is kept beside it (`node.key.since`). A key
   of unknown age, or one dated in the future, counts as made now.
 - Announcements made under the old key are not withdrawn. They run out

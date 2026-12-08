@@ -133,6 +133,12 @@ enum Command {
         /// Seconds between refreshes. Each wait is varied by up to a tenth.
         #[arg(long, default_value_t = supersonic_node::DEFAULT_REFRESH_INTERVAL_SECS)]
         refresh_every: u64,
+        /// Make this node a mirror: a server that artists may list in
+        /// their profiles. It keeps its key on the network for good, from
+        /// now on, since profiles name it by that key. Needed once; the
+        /// data directory remembers.
+        #[arg(long)]
+        mirror: bool,
     },
     /// Run this node as an artist's origin: a server that holds none of
     /// the artist's keys, takes releases from the artist's own machine
@@ -247,6 +253,14 @@ async fn open(cli: &Cli) -> Result<Node> {
     let mut config = NodeConfig::new(&cli.data_dir);
     config.key_rotation_secs = cli.key_rotation_days.saturating_mul(24 * 60 * 60);
     config.port = cli.port;
+    // A server's role is set by the command that makes it one, and the
+    // data directory remembers it: every later command, whatever it is,
+    // then leaves the server's key alone.
+    config.role = match &cli.command {
+        Command::Origin { .. } => Some(supersonic_node::Role::Origin),
+        Command::Seed { mirror: true, .. } => Some(supersonic_node::Role::Mirror),
+        _ => None,
+    };
     config.public_addresses.clone_from(&cli.public_address);
     if cli.public_relays {
         config.reachability = Reachability::PublicRelays;
@@ -910,8 +924,9 @@ async fn main() -> Result<()> {
             Command::Seed {
                 refresh_from,
                 refresh_every,
+                mirror: _,
             } => {
-                println!("seeding as peer:");
+                println!("seeding as peer ({}):", node.role().name());
                 println!("  {}", node.addr());
                 println!("releases (manifest hash, title, version, state, copies):");
                 print_release_lines(&node);

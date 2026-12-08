@@ -228,6 +228,35 @@ pub(crate) fn holds_pairings(data_dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// The role the data directory records, if any. A file that says
+/// anything else is an error: starting as a listener by mistake would
+/// replace a server's key.
+pub(crate) fn load_role(data_dir: &Path) -> io::Result<Option<crate::Role>> {
+    let text = match fs::read_to_string(data_dir.join("role")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match crate::Role::from_name(text.trim()) {
+        Some(role) => Ok(Some(role)),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file `role` in the data directory names no role",
+        )),
+    }
+}
+
+/// Records the node's role in the data directory.
+pub(crate) fn store_role(data_dir: &Path, role: crate::Role) -> io::Result<()> {
+    if load_role(data_dir).ok().flatten() == Some(role) {
+        return Ok(());
+    }
+    write_atomic(
+        &data_dir.join("role"),
+        format!("{}\n", role.name()).as_bytes(),
+    )
+}
+
 /// Whether the data directory holds any artist's key.
 pub(crate) fn holds_artist_keys(data_dir: &Path) -> io::Result<bool> {
     Ok(!files_in(&data_dir.join("artist-keys"), "key")?.is_empty())

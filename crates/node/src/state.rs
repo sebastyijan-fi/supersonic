@@ -96,15 +96,47 @@ pub(crate) struct Rechecked {
 #[derive(Clone, Debug)]
 pub(crate) struct HolderCheck {
     pub(crate) holder: PublicKey,
+    /// Where the holder was seen to be, not where it said it is.
     pub(crate) address: String,
     pub(crate) root: Blake3Hash,
+    source: Source,
+}
+
+/// Whom a limit is counted against. Keys cost nothing to make, so a
+/// limit per key bounds an honest device and nobody else: where the
+/// transport saw a network address, the limit is on that (a whole IPv4
+/// address, the /64 of an IPv6 one). A peer seen only through a relay
+/// is counted by its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Source {
+    V4([u8; 4]),
+    V6([u8; 8]),
+    Device(PublicKey),
+}
+
+impl Source {
+    pub(crate) fn of(peer: &PeerAddr) -> Self {
+        let lowest = peer.direct().iter().map(std::net::SocketAddr::ip).min();
+        match lowest {
+            Some(std::net::IpAddr::V4(ip)) => Source::V4(ip.octets()),
+            Some(std::net::IpAddr::V6(ip)) => {
+                let mut prefix = [0; 8];
+                prefix.copy_from_slice(&ip.octets()[..8]);
+                Source::V6(prefix)
+            }
+            None => Source::Device(peer.id()),
+        }
+    }
 }
 
 /// Most checks waiting in all. An announcement that finds the queue full
 /// is dropped; the device announces again on its next refresh.
 const MAX_CHECKS: usize = 8192;
-/// Most checks waiting for one device: one request's worth.
+/// Most checks waiting for one source: one request's worth.
 const MAX_CHECKS_PER_DEVICE: usize = holders::MAX_ROOTS_PER_REQUEST;
+/// Most checks of one source made at once: what a source that answers
+/// slowly, under however many keys, can keep busy.
+const MAX_CHECKS_AT_ONCE_PER_SOURCE: usize = 2;
 /// How long a device that failed a check is left alone.
 const FAILED_CHECK_PAUSE_SECS: u64 = 10 * 60;
 /// Most devices remembered as having failed.
@@ -114,8 +146,6 @@ const MAX_FAILED_CHECKS: usize = 1 << 16;
 pub(crate) enum OriginWork {
     /// Take in what is known of an artist.
     Artist(ArtistRecord),
-    /// Record that a device speaks for an artist.
-    Paired { artist: ArtistId, device: PublicKey },
     /// Fetch a release from the device.
     Fetch {
         manifest: Blake3Hash,
@@ -130,10 +160,51 @@ pub(crate) enum OriginWork {
 
 /// Most artists one origin serves.
 const MAX_PAIRED_ARTISTS: usize = 64;
-/// Most things waiting to be done for paired devices.
+/// Most things waiting to be done for paired devices, pushes apart.
 const MAX_ORIGIN_WORK: usize = 256;
-/// Most pushed releases whose outcome is remembered.
-const MAX_PUSHES: usize = 1024;
+/// Most pushed releases whose outcome is remembered. More than all
+/// devices together can have under way, so there is always an outcome
+/// to forget when room is needed.
+const MAX_PUSHES: usize = 4096;
+/// Most pushes one device can have under way.
+pub(crate) const MAX_PUSHES_IN_FLIGHT: usize = 16;
+/// How long the outcome of a push is remembered.
+const PUSH_OUTCOME_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// How far a release a device pushed is, and since when.
+struct Push {
+    state: PushState,
+    at: Timestamp,
+}
+
+/// Something to tell an artist's origins when there is time: playing
+/// does not wait for it.
+pub(crate) enum Tell {
+    /// That this node holds some of the tracks of a copy.
+    Announce {
+        manifest: Blake3Hash,
+        bitrate: u32,
+        trackers: Vec<PeerAddr>,
+    },
+    /// That a holder the origins named gave nothing of a blob.
+    Report {
+        root: Blake3Hash,
+        holder: PublicKey,
+        trackers: Vec<PeerAddr>,
+    },
+}
+
+/// Most things waiting to be told. When there are more, the oldest is
+/// dropped: announcing again later renews.
+const MAX_TO_TELL: usize = 256;
+
+/// A pairing just made, to be written down before it is confirmed.
+pub(crate) struct NewPairing {
+    pub(crate) artist: ArtistId,
+    pub(crate) device: PublicKey,
+    /// The device that spoke for the artist until now.
+    replaced: Option<PublicKey>,
+}
 
 pub(crate) struct State {
     records: HashMap<ReleaseKey, ReleaseRecord>,
@@ -156,14 +227,22 @@ pub(crate) struct State {
     /// memory only.
     holders: HolderTable,
     /// What each device has asked of this node as a tracker.
-    budget: holders::Budget,
+    budget: holders::Budget<Source>,
     /// Announcements not yet listed: the announcer is checked first.
     checks: VecDeque<HolderCheck>,
-    /// How many checks each device has waiting.
-    checks_of: HashMap<PublicKey, usize>,
+    /// How many checks each source has waiting.
+    checks_of: HashMap<Source, usize>,
+    /// How many checks of each source are being made now.
+    checking: HashMap<Source, usize>,
     /// Devices that failed a check, and when: they are not checked again
-    /// for a while.
+    /// for a while. By device, not by source: people behind one address
+    /// do not answer for each other.
     failed_checks: HashMap<PublicKey, Timestamp>,
+    /// Which releases have a manifest that names a blob (as audio, as
+    /// artwork, or as the manifest itself), so that deciding about one
+    /// blob does not mean reading every release. Kept in step with
+    /// `records` by everything that changes them.
+    named_by: HashMap<Blake3Hash, Vec<ReleaseKey>>,
     /// How many lookups have been answered: which holders an answer
     /// names rotates with it.
     lookups: u64,
@@ -178,10 +257,23 @@ pub(crate) struct State {
     paired_devices: HashMap<ArtistId, PublicKey>,
     /// As an artist's device: per artist, the origins paired with.
     paired_origins: HashMap<ArtistId, Vec<PeerAddr>>,
-    /// As an origin: what paired devices have asked for, in order.
+    /// As an origin: what paired devices have asked for, in order,
+    /// pushes apart.
     work: VecDeque<OriginWork>,
-    /// As an origin: how far each pushed release is.
-    pushes: HashMap<Blake3Hash, PushState>,
+    /// As an origin: the pushed releases not yet being fetched.
+    fetches: VecDeque<OriginWork>,
+    /// As an origin: how many releases are being fetched from each
+    /// device now, and which.
+    fetching_from: HashMap<PublicKey, usize>,
+    fetching: HashSet<Blake3Hash>,
+    /// As an origin: how far each pushed release is, by the device that
+    /// pushed it. What one device pushed is nothing another can see or
+    /// change.
+    pushes: HashMap<(PublicKey, Blake3Hash), Push>,
+    /// As an origin: a pairing made by the request just answered.
+    new_pairing: Option<NewPairing>,
+    /// What is waiting to be told to origins.
+    to_tell: VecDeque<Tell>,
     revocation_grace_secs: u64,
 }
 
@@ -197,8 +289,10 @@ impl State {
             me: None,
             holders: HolderTable::default(),
             budget: holders::Budget::default(),
+            named_by: HashMap::new(),
             checks: VecDeque::new(),
             checks_of: HashMap::new(),
+            checking: HashMap::new(),
             failed_checks: HashMap::new(),
             lookups: 0,
             remembered: HashMap::new(),
@@ -207,7 +301,12 @@ impl State {
             paired_devices: HashMap::new(),
             paired_origins: HashMap::new(),
             work: VecDeque::new(),
+            fetches: VecDeque::new(),
+            fetching_from: HashMap::new(),
+            fetching: HashSet::new(),
             pushes: HashMap::new(),
+            new_pairing: None,
+            to_tell: VecDeque::new(),
             revocation_grace_secs,
         }
     }
@@ -291,12 +390,134 @@ impl State {
             .collect()
     }
 
+    /// Notes something to tell origins later. An announcement of a copy
+    /// that is already waiting replaces it.
+    pub(crate) fn tell_later(&mut self, tell: Tell) {
+        if let Tell::Announce {
+            manifest, bitrate, ..
+        } = &tell
+        {
+            self.to_tell.retain(|waiting| {
+                !matches!(waiting, Tell::Announce { manifest: m, bitrate: b, .. }
+                    if m == manifest && b == bitrate)
+            });
+        }
+        if self.to_tell.len() >= MAX_TO_TELL {
+            self.to_tell.pop_front();
+        }
+        self.to_tell.push_back(tell);
+    }
+
+    pub(crate) fn take_tell(&mut self) -> Option<Tell> {
+        self.to_tell.pop_front()
+    }
+
     pub(crate) fn take_work(&mut self) -> Option<OriginWork> {
         self.work.pop_front()
     }
 
-    pub(crate) fn set_push_state(&mut self, manifest: Blake3Hash, state: PushState) {
-        self.pushes.insert(manifest, state);
+    /// The next pushed release to fetch: the earliest one of the device
+    /// that has the fewest being fetched now, so that one device's pushes
+    /// do not hold up another's. A release that is being fetched for
+    /// someone else waits for that to end.
+    pub(crate) fn take_fetch(&mut self) -> Option<OriginWork> {
+        let busy = |work: &OriginWork| match work {
+            OriginWork::Fetch {
+                manifest, device, ..
+            } => (!self.fetching.contains(manifest))
+                .then(|| self.fetching_from.get(device).copied().unwrap_or(0)),
+            _ => None,
+        };
+        let index = (0..self.fetches.len())
+            .filter_map(|index| busy(&self.fetches[index]).map(|busy| (busy, index)))
+            .min()?
+            .1;
+        let work = self.fetches.remove(index)?;
+        if let OriginWork::Fetch {
+            manifest, device, ..
+        } = &work
+        {
+            self.fetching.insert(*manifest);
+            *self.fetching_from.entry(*device).or_default() += 1;
+        }
+        Some(work)
+    }
+
+    /// Records how the fetch of a pushed release ended.
+    pub(crate) fn finish_fetch(
+        &mut self,
+        device: PublicKey,
+        manifest: Blake3Hash,
+        state: PushState,
+        now: Timestamp,
+    ) {
+        self.fetching.remove(&manifest);
+        if let Some(count) = self.fetching_from.get_mut(&device) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.fetching_from.remove(&device);
+            }
+        }
+        if let Some(push) = self.pushes.get_mut(&(device, manifest)) {
+            *push = Push { state, at: now };
+        }
+    }
+
+    /// Makes room for one more push: outcomes older than
+    /// [`PUSH_OUTCOME_SECS`] go, then the oldest outcome. A push under
+    /// way is never forgotten.
+    fn make_room_for_push(&mut self, now: Timestamp) {
+        if self.pushes.len() < MAX_PUSHES {
+            return;
+        }
+        let done = |push: &Push| push.state != PushState::Fetching;
+        self.pushes
+            .retain(|_, push| !done(push) || now.0.saturating_sub(push.at.0) < PUSH_OUTCOME_SECS);
+        if self.pushes.len() < MAX_PUSHES {
+            return;
+        }
+        let oldest = self
+            .pushes
+            .iter()
+            .filter(|(_, push)| done(push))
+            .min_by_key(|((device, manifest), push)| (push.at, *device, *manifest))
+            .map(|(key, _)| *key);
+        if let Some(oldest) = oldest {
+            self.pushes.remove(&oldest);
+        }
+    }
+
+    /// The pairing the request just answered made, if it made one: the
+    /// caller writes it down before the answer goes out.
+    pub(crate) fn take_new_pairing(&mut self) -> Option<NewPairing> {
+        self.new_pairing.take()
+    }
+
+    /// Takes back a pairing that could not be written down.
+    pub(crate) fn undo_pairing(&mut self, pairing: &NewPairing) {
+        match pairing.replaced {
+            Some(device) => self.paired_devices.insert(pairing.artist, device),
+            None => self.paired_devices.remove(&pairing.artist),
+        };
+    }
+
+    /// Whether every rendition of every track of a manifest is held
+    /// whole.
+    fn holds_whole(&self, manifest: &SignedManifest) -> bool {
+        let mut bitrates: Vec<u32> = manifest
+            .manifest()
+            .tracks
+            .iter()
+            .flat_map(|track| track.renditions.iter().map(|r| r.bitrate))
+            .collect();
+        bitrates.sort_unstable();
+        bitrates.dedup();
+        !bitrates.is_empty()
+            && bitrates.iter().all(|bitrate| {
+                self.copies
+                    .get(&(manifest.hash(), *bitrate))
+                    .is_some_and(LocalCopy::is_complete)
+            })
     }
 
     /// Answers one request on the origin protocol from the device whose
@@ -305,10 +526,11 @@ impl State {
     /// by the node (`Node::process_origin_work`).
     pub(crate) fn answer_origin(
         &mut self,
-        asker: &PublicKey,
+        from: &PeerAddr,
         request: &[u8],
         now: Timestamp,
     ) -> Option<Vec<u8>> {
+        let asker = &from.id();
         let me = self.me?;
         let request = pairing::Request::decode(request).ok()?;
         let refuse = |why| Some(Answer::Refused(why).encode());
@@ -354,11 +576,12 @@ impl State {
                 if let Some(offer) = self.offer.as_mut() {
                     offer.close();
                 }
-                self.paired_devices.insert(artist, *asker);
+                let replaced = self.paired_devices.insert(artist, *asker);
                 self.work.push_back(OriginWork::Artist(offered));
-                self.work.push_back(OriginWork::Paired {
+                self.new_pairing = Some(NewPairing {
                     artist,
                     device: *asker,
+                    replaced,
                 });
                 Some(Answer::Ok.encode())
             }
@@ -366,32 +589,65 @@ impl State {
                 if !self.paired_devices.values().any(|device| device == asker) {
                     return refuse(Refusal::NotPaired);
                 }
-                let Ok(source) = address.parse::<PeerAddr>() else {
-                    return refuse(Refusal::Invalid);
-                };
-                if source.id() != *asker {
+                // The address a device gives must be its own. It is not
+                // where the release is fetched from: that is where this
+                // request came from, as the transport saw it, so that no
+                // device can point this node at anyone else.
+                if !address
+                    .parse::<PeerAddr>()
+                    .is_ok_and(|named| named.id() == *asker)
+                {
                     return refuse(Refusal::Invalid);
                 }
-                let known = self.pushes.contains_key(&manifest);
-                if full || (!known && self.pushes.len() >= MAX_PUSHES) {
+                let key = (*asker, manifest);
+                let under_way = |push: &Push| push.state == PushState::Fetching;
+                if self.pushes.get(&key).is_some_and(under_way) {
+                    return Some(Answer::Ok.encode());
+                }
+                // Whether the release is of an artist the device speaks
+                // for is known only once its manifest is here; until
+                // then the device is held to a number of its own.
+                let in_flight = self
+                    .pushes
+                    .iter()
+                    .filter(|((device, _), push)| device == asker && under_way(push))
+                    .count();
+                if in_flight >= MAX_PUSHES_IN_FLIGHT {
                     return refuse(Refusal::Busy);
                 }
-                if self.pushes.get(&manifest) != Some(&PushState::Fetching) {
-                    self.pushes.insert(manifest, PushState::Fetching);
-                    self.work.push_back(OriginWork::Fetch {
-                        manifest,
-                        source,
-                        device: *asker,
-                    });
-                }
+                self.make_room_for_push(now);
+                self.pushes.insert(
+                    key,
+                    Push {
+                        state: PushState::Fetching,
+                        at: now,
+                    },
+                );
+                self.fetches.push_back(OriginWork::Fetch {
+                    manifest,
+                    source: from.clone(),
+                    device: *asker,
+                });
                 Some(Answer::Ok.encode())
             }
             pairing::Request::Status { manifest } => {
                 if !self.paired_devices.values().any(|device| device == asker) {
                     return refuse(Refusal::NotPaired);
                 }
-                let state = self.pushes.get(&manifest).cloned();
-                Some(Answer::Status(state.unwrap_or(PushState::Unknown)).encode())
+                // What this device pushed, as far as it got. Of what it
+                // did not push it is told only what it could see for
+                // itself: whether a release of an artist it speaks for
+                // is here whole.
+                let pushed = self.pushes.get(&(*asker, manifest));
+                let state = match pushed {
+                    Some(push) => push.state.clone(),
+                    None => self
+                        .manifest(&manifest)
+                        .filter(|known| self.speaks_for(asker, &known.key().artist_id))
+                        .filter(|known| self.holds_whole(known))
+                        .map_or(PushState::Unknown, |_| PushState::Held),
+                };
+                Some(Answer::Status(state).encode())
             }
             pairing::Request::Revocation { signed } => {
                 let Ok(revocation) = SignedRevocation::decode(&signed) else {
@@ -439,21 +695,7 @@ impl State {
                         continue;
                     };
                     releases += 1;
-                    let mut bitrates: Vec<u32> = manifest
-                        .manifest()
-                        .tracks
-                        .iter()
-                        .flat_map(|track| track.renditions.iter().map(|r| r.bitrate))
-                        .collect();
-                    bitrates.sort_unstable();
-                    bitrates.dedup();
-                    let whole = !bitrates.is_empty()
-                        && bitrates.iter().all(|bitrate| {
-                            self.copies
-                                .get(&(manifest.hash(), *bitrate))
-                                .is_some_and(LocalCopy::is_complete)
-                        });
-                    complete += u64::from(whole);
+                    complete += u64::from(self.holds_whole(manifest));
                 }
                 let health = pairing::Health {
                     version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -499,7 +741,7 @@ impl State {
         let Some(asker) = asker else {
             return false;
         };
-        self.records.values().any(|record| {
+        self.naming(root).any(|record| {
             let artist = record.key().artist_id;
             self.is_authority(&artist)
                 && !record.is_revoked()
@@ -553,33 +795,91 @@ impl State {
             })
     }
 
-    /// The blobs this node answers lookups for and takes announcements
-    /// of: the audio of releases of artists it tracks, as far as other
-    /// nodes may serve it now (released, not revoked, in good standing).
-    fn tracked_roots(&self, now: Timestamp) -> HashSet<Blake3Hash> {
-        let mut roots = HashSet::new();
-        for record in self.records.values() {
-            if record.is_revoked()
-                || !self.tracks_artist(&record.key().artist_id)
-                || !self.in_good_standing(record, now)
-            {
-                continue;
-            }
-            for manifest in record.manifests() {
-                if now < manifest.release_at() {
-                    continue;
+    /// Whether this node answers lookups for a blob and takes
+    /// announcements of it: the audio of a release of an artist it
+    /// tracks, as far as other nodes may serve it now (released, not
+    /// revoked, in good standing).
+    fn tracks(&self, root: &Blake3Hash, now: Timestamp) -> bool {
+        self.naming(root).any(|record| {
+            !record.is_revoked()
+                && self.tracks_artist(&record.key().artist_id)
+                && self.in_good_standing(record, now)
+                && record.manifests().iter().any(|manifest| {
+                    now >= manifest.release_at() && audio_of(manifest).any(|blob| blob == *root)
+                })
+        })
+    }
+
+    /// The releases that have a manifest naming `root`, in any role.
+    fn naming(&self, root: &Blake3Hash) -> impl Iterator<Item = &ReleaseRecord> {
+        self.named_by
+            .get(root)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.records.get(key))
+    }
+
+    /// The blobs a release's manifests name, in any role.
+    fn named_in(record: Option<&ReleaseRecord>) -> HashSet<Blake3Hash> {
+        record
+            .into_iter()
+            .flat_map(|record| record.manifests())
+            .flat_map(|manifest| content_of(manifest).chain([manifest.hash()]))
+            .collect()
+    }
+
+    /// Brings the index in step with one release whose manifests may
+    /// have changed; `before` is what they named until now.
+    fn reindex(&mut self, key: ReleaseKey, before: &HashSet<Blake3Hash>) {
+        let after = Self::named_in(self.records.get(&key));
+        for blob in before.difference(&after) {
+            if let Some(keys) = self.named_by.get_mut(blob) {
+                keys.retain(|known| *known != key);
+                if keys.is_empty() {
+                    self.named_by.remove(blob);
                 }
-                roots.extend(
-                    manifest
-                        .manifest()
-                        .tracks
-                        .iter()
-                        .flat_map(|track| &track.renditions)
-                        .map(|rendition| rendition.blake3_root),
-                );
             }
         }
-        roots
+        for blob in after.difference(before) {
+            let keys = self.named_by.entry(*blob).or_default();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        debug_assert!(self.index_holds());
+    }
+
+    /// What [`State::named_by`] has to be, from the records.
+    fn index_of(
+        records: &HashMap<ReleaseKey, ReleaseRecord>,
+    ) -> HashMap<Blake3Hash, Vec<ReleaseKey>> {
+        let mut index: HashMap<Blake3Hash, Vec<ReleaseKey>> = HashMap::new();
+        for record in records.values() {
+            for blob in Self::named_in(Some(record)) {
+                index.entry(blob).or_default().push(record.key());
+            }
+        }
+        index
+    }
+
+    /// The index is what the records say. Checked wherever records
+    /// change, in builds with assertions.
+    fn index_holds(&self) -> bool {
+        let sorted = |index: &HashMap<Blake3Hash, Vec<ReleaseKey>>| {
+            let mut all: Vec<(Blake3Hash, ReleaseKey)> = index
+                .iter()
+                .flat_map(|(blob, keys)| keys.iter().map(|key| (*blob, *key)))
+                .collect();
+            all.sort_unstable_by_key(|(blob, key)| {
+                (
+                    *blob.as_bytes(),
+                    *key.artist_id.as_bytes(),
+                    *key.release_id.as_bytes(),
+                )
+            });
+            all
+        };
+        sorted(&self.named_by) == sorted(&Self::index_of(&self.records))
     }
 
     /// Answers one request on the holders protocol from the peer whose
@@ -593,28 +893,37 @@ impl State {
     /// has announced gets an empty list.
     pub(crate) fn answer_holders(
         &mut self,
-        asker: &PublicKey,
+        from: &PeerAddr,
         request: &[u8],
         now: Timestamp,
     ) -> Option<Vec<u8>> {
+        let asker = &from.id();
+        let source = Source::of(from);
         match Request::decode(request).ok()? {
             Request::Announce { address, roots } => {
                 let named: PeerAddr = address.parse().ok()?;
                 if named.id() != *asker {
                     return None;
                 }
+                // Where the announcer says it is counts for nothing:
+                // listeners would be sent there, and it could be anyone's
+                // address. What is checked, and listed, is where this
+                // request came from.
+                let seen = from.to_string();
+                if from.direct().is_empty() && from.relays().is_empty() {
+                    return Some(holders::encode_count(0));
+                }
                 // Nothing is listed on the announcer's word. A holder
                 // checked not long ago stays as it is; anything else
                 // waits for `Node::check_announcers`.
-                let tracked = self.tracked_roots(now);
                 let paused = self.check_paused(asker, now);
                 let mut taken = 0;
                 for root in roots {
-                    if !tracked.contains(&root) || !self.budget.take_announcement(*asker, now) {
+                    if !self.tracks(&root, now) || !self.budget.take_announcement(source, now) {
                         continue;
                     }
                     let listed = self.holders.checked_recently(*asker, root, now);
-                    if listed || (!paused && self.queue_check(*asker, &address, root)) {
+                    if listed || (!paused && self.queue_check(*asker, &seen, root, source)) {
                         taken += 1;
                     }
                 }
@@ -623,10 +932,13 @@ impl State {
             Request::Report { root, holder } => {
                 // The reporter's word drops nobody: the holder is checked
                 // again, and dropped if it fails.
-                if self.tracked_roots(now).contains(&root) && self.budget.take_report(*asker, now) {
+                if self.tracks(&root, now) && self.budget.take_report(source, now) {
                     if let Some(address) = self.holders.address_of(holder, root) {
                         let address = address.to_owned();
-                        self.queue_check(holder, &address, root);
+                        let listed_from = address
+                            .parse::<PeerAddr>()
+                            .map_or(Source::Device(holder), |peer| Source::of(&peer));
+                        self.queue_check(holder, &address, root, listed_from);
                     }
                 }
                 Some(holders::encode_count(0))
@@ -638,7 +950,7 @@ impl State {
                 Some(holders::encode_count(0))
             }
             Request::Lookup { root, max } => {
-                if !self.tracked_roots(now).contains(&root) {
+                if !self.tracks(&root, now) {
                     return None;
                 }
                 self.lookups = self.lookups.wrapping_add(1);
@@ -656,10 +968,38 @@ impl State {
             .is_some_and(|at| *at <= now && now.0 - at.0 < FAILED_CHECK_PAUSE_SECS)
     }
 
-    fn queue_check(&mut self, holder: PublicKey, address: &str, root: Blake3Hash) -> bool {
-        let waiting = self.checks_of.get(&holder).copied().unwrap_or(0);
-        if self.checks.len() >= MAX_CHECKS || waiting >= MAX_CHECKS_PER_DEVICE {
+    fn queue_check(
+        &mut self,
+        holder: PublicKey,
+        address: &str,
+        root: Blake3Hash,
+        source: Source,
+    ) -> bool {
+        let waiting = self.checks_of.get(&source).copied().unwrap_or(0);
+        if waiting >= MAX_CHECKS_PER_DEVICE {
             return false;
+        }
+        if self.checks.len() >= MAX_CHECKS {
+            // Full. A few sources with long queues do not shut the
+            // others out: the newest check of the source with the most
+            // waiting gives way, unless that is no more than this
+            // source would have.
+            let heaviest = self
+                .checks_of
+                .iter()
+                .max_by_key(|(source, count)| (**count, **source))
+                .map(|(source, count)| (*source, *count));
+            let Some((heaviest, count)) = heaviest else {
+                return false;
+            };
+            if waiting + 1 >= count {
+                return false;
+            }
+            let Some(index) = self.checks.iter().rposition(|c| c.source == heaviest) else {
+                return false;
+            };
+            self.checks.remove(index);
+            self.forget_check_of(&heaviest);
         }
         if waiting > 0
             && self
@@ -673,22 +1013,33 @@ impl State {
             holder,
             address: address.to_owned(),
             root,
+            source,
         });
-        *self.checks_of.entry(holder).or_default() += 1;
+        *self.checks_of.entry(source).or_default() += 1;
         true
+    }
+
+    fn forget_check_of(&mut self, source: &Source) {
+        if let Some(count) = self.checks_of.get_mut(source) {
+            *count -= 1;
+            if *count == 0 {
+                self.checks_of.remove(source);
+            }
+        }
     }
 
     /// The next announcement to check, if any. `None` for `paused` means
     /// the device failed a check a moment ago: the caller records this
     /// one as failed without asking again.
     pub(crate) fn take_check(&mut self, now: Timestamp) -> Option<(HolderCheck, bool)> {
-        let check = self.checks.pop_front()?;
-        if let Some(count) = self.checks_of.get_mut(&check.holder) {
-            *count -= 1;
-            if *count == 0 {
-                self.checks_of.remove(&check.holder);
-            }
-        }
+        let at_once = |check: &HolderCheck| self.checking.get(&check.source).copied().unwrap_or(0);
+        let index = self
+            .checks
+            .iter()
+            .position(|check| at_once(check) < MAX_CHECKS_AT_ONCE_PER_SOURCE)?;
+        let check = self.checks.remove(index)?;
+        self.forget_check_of(&check.source);
+        *self.checking.entry(check.source).or_default() += 1;
         let paused = self.check_paused(&check.holder, now);
         Some((check, paused))
     }
@@ -702,10 +1053,16 @@ impl State {
     /// stays listed, for a day from now); one that failed is dropped for
     /// that blob and left alone for a while.
     pub(crate) fn finish_check(&mut self, check: &HolderCheck, passed: bool, now: Timestamp) {
+        if let Some(count) = self.checking.get_mut(&check.source) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.checking.remove(&check.source);
+            }
+        }
         if passed {
             // A blob this node stopped answering for meanwhile is not
             // listed.
-            if self.tracked_roots(now).contains(&check.root) {
+            if self.tracks(&check.root, now) {
                 self.holders
                     .announce(check.holder, &check.address, check.root, now);
             }
@@ -871,6 +1228,7 @@ impl State {
         });
         self.records
             .retain(|_, record| !record.manifests().is_empty() || record.is_revoked());
+        self.named_by = Self::index_of(&self.records);
         released.sort_unstable();
         released.dedup();
         rechecked.orphans = released
@@ -966,18 +1324,19 @@ impl State {
         manifest: SignedManifest,
     ) -> Result<(Applied, Vec<Anomaly>), Refused> {
         let key = manifest.key();
+        let before = Self::named_in(self.records.get(&key));
         let applied = self
             .records
             .entry(key)
             .or_insert_with(|| ReleaseRecord::new(key))
-            .apply_manifest(manifest.clone())
-            .map_err(Refused::Release)?;
+            .apply_manifest(manifest.clone());
+        self.reindex(key, &before);
+        let applied = applied.map_err(Refused::Release)?;
         let mut anomalies: Vec<Anomaly> = applied.anomaly.into_iter().collect();
         if applied.outcome == ManifestOutcome::Accepted {
             for root in audio_of(&manifest) {
                 let other = self
-                    .records
-                    .values()
+                    .naming(&root)
                     .filter(|record| record.key().artist_id != key.artist_id)
                     .find(|record| {
                         let mut named = record.manifests().iter().flat_map(audio_of);
@@ -1138,8 +1497,7 @@ impl State {
     }
 
     pub(crate) fn manifest(&self, hash: &Blake3Hash) -> Option<SignedManifest> {
-        self.records
-            .values()
+        self.naming(hash)
             .flat_map(|record| record.manifests())
             .find(|manifest| manifest.hash() == *hash)
             .cloned()
@@ -1305,7 +1663,7 @@ impl State {
         // (named as audio by, allowed to be served as audio by): the
         // artists this node is the origin for, and everyone else.
         let (mut own, mut others) = ((false, false), (false, false));
-        for record in self.records.values() {
+        for record in self.naming(root) {
             let side = if self.is_origin_for(&record.key().artist_id) {
                 &mut own
             } else {
@@ -1340,7 +1698,7 @@ impl State {
         if self.is_endorsement_list(root) {
             return true;
         }
-        self.records.values().any(|record| {
+        self.naming(root).any(|record| {
             record.manifests().iter().any(|manifest| {
                 manifest.hash() == *root
                     || (manifest.manifest().artwork.blake3_root == *root
@@ -1379,5 +1737,184 @@ impl State {
             .collect();
         releases.sort_by(|a, b| (&a.title, a.version).cmp(&(&b.title, b.version)));
         releases
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use supersonic_core::keys::SecretKey;
+    use supersonic_core::pairing::Refusal;
+
+    use super::*;
+
+    const NOW: Timestamp = Timestamp(1_800_000_000);
+
+    fn key(n: u16) -> PublicKey {
+        let mut seed = [7; 32];
+        seed[..2].copy_from_slice(&n.to_le_bytes());
+        SecretKey::from_seed(seed).public()
+    }
+
+    fn seen(n: u16, ip: [u8; 4]) -> PeerAddr {
+        PeerAddr::new(key(n), vec![SocketAddr::from((ip, 4000))], Vec::new())
+    }
+
+    /// The table of pushes makes room for ever: a device that has pushed
+    /// thousands of releases, failed or not, is not refused the next.
+    #[test]
+    fn the_push_table_never_fills() {
+        let mut state = State::new(0);
+        state.set_identity(key(0));
+        let device = seen(1, [192, 0, 2, 1]);
+        state.set_paired_device(ArtistId::from_bytes([1; 32]), device.id());
+        for n in 0..(MAX_PUSHES as u32 + 2000) {
+            let manifest = Blake3Hash::of(&n.to_le_bytes());
+            let push = pairing::Request::Push {
+                manifest,
+                address: device.to_string(),
+            };
+            let at = Timestamp(NOW.0 + u64::from(n));
+            let answer = state.answer_origin(&device, &push.encode().unwrap(), at);
+            assert_eq!(answer, Some(Answer::Ok.encode()), "push {n}");
+            assert!(matches!(state.take_fetch(), Some(OriginWork::Fetch { .. })));
+            let outcome = if n % 2 == 0 {
+                PushState::Held
+            } else {
+                PushState::Failed("no".into())
+            };
+            state.finish_fetch(device.id(), manifest, outcome, at);
+            assert!(state.pushes.len() <= MAX_PUSHES);
+        }
+        // The newest outcomes are the ones kept.
+        let newest = Blake3Hash::of(&(MAX_PUSHES as u32 + 1999).to_le_bytes());
+        assert!(state.pushes.contains_key(&(device.id(), newest)));
+        assert!(!state
+            .pushes
+            .contains_key(&(device.id(), Blake3Hash::of(&0u32.to_le_bytes()))));
+        // A device that is not paired is told so, whatever the table holds.
+        let stranger = seen(2, [192, 0, 2, 2]);
+        let push = pairing::Request::Push {
+            manifest: newest,
+            address: stranger.to_string(),
+        };
+        assert_eq!(
+            state.answer_origin(&stranger, &push.encode().unwrap(), NOW),
+            Some(Answer::Refused(Refusal::NotPaired).encode())
+        );
+    }
+
+    /// Pushes are fetched for the device that has the fewest under way,
+    /// and one release is never fetched twice at once.
+    #[test]
+    fn pushed_releases_are_fetched_in_turn_between_devices() {
+        let mut state = State::new(0);
+        state.set_identity(key(0));
+        let (one, two) = (seen(1, [192, 0, 2, 1]), seen(2, [192, 0, 2, 2]));
+        state.set_paired_device(ArtistId::from_bytes([1; 32]), one.id());
+        state.set_paired_device(ArtistId::from_bytes([2; 32]), two.id());
+        let mut push = |device: &PeerAddr, n: u8| {
+            let request = pairing::Request::Push {
+                manifest: Blake3Hash::of(&[n]),
+                address: device.to_string(),
+            };
+            state.answer_origin(device, &request.encode().unwrap(), NOW)
+        };
+        for n in 0..4 {
+            push(&one, n);
+        }
+        // The same release as the first device's first, and one more.
+        push(&two, 0);
+        push(&two, 9);
+        let mut taken = Vec::new();
+        for _ in 0..3 {
+            let Some(OriginWork::Fetch {
+                manifest, device, ..
+            }) = state.take_fetch()
+            else {
+                panic!("nothing to fetch");
+            };
+            taken.push((device, manifest));
+        }
+        // The first device's first; then the second device's, but not
+        // the release that is being fetched already; then the first's.
+        assert_eq!(
+            taken,
+            vec![
+                (one.id(), Blake3Hash::of(&[0])),
+                (two.id(), Blake3Hash::of(&[9])),
+                (one.id(), Blake3Hash::of(&[1])),
+            ]
+        );
+        // That release is fetched for the second device once the first
+        // fetch of it is over: each has one under way, so what came
+        // first is next, and then the second device's.
+        state.finish_fetch(one.id(), Blake3Hash::of(&[0]), PushState::Held, NOW);
+        let mut next = || match state.take_fetch() {
+            Some(OriginWork::Fetch {
+                manifest, device, ..
+            }) => (device, manifest),
+            _ => panic!("nothing to fetch"),
+        };
+        assert_eq!(next(), (one.id(), Blake3Hash::of(&[2])));
+        assert_eq!(next(), (two.id(), Blake3Hash::of(&[0])));
+    }
+
+    /// A few sources that fill the queue of checks do not shut out a
+    /// newcomer, and one source keeps only so many checks busy at once,
+    /// under however many keys.
+    #[test]
+    fn checks_are_shared_out_between_sources() {
+        let mut state = State::new(0);
+        let root = |n: u32| Blake3Hash::of(&n.to_le_bytes());
+        // Eight addresses, each with as many checks waiting as one may.
+        for ip in 0..8u8 {
+            let source = Source::of(&seen(u16::from(ip), [198, 51, 100, ip]));
+            for n in 0..MAX_CHECKS_PER_DEVICE as u32 {
+                // A new key for every check: the limit is on the address.
+                let holder = key(1000 + (u16::from(ip) << 10) + (n as u16 % 1000));
+                assert!(state.queue_check(holder, "x", root(n), source));
+            }
+            assert!(!state.queue_check(key(9), "x", root(u32::MAX), source));
+        }
+        assert_eq!(state.checks.len(), MAX_CHECKS);
+        // A ninth is taken all the same, at the cost of one of the eight.
+        let newcomer = Source::of(&seen(99, [203, 0, 113, 9]));
+        assert!(state.queue_check(key(99), "x", root(7), newcomer));
+        assert_eq!(state.checks.len(), MAX_CHECKS);
+        assert_eq!(state.checks_of[&newcomer], 1);
+        // The first address has two checks made at once, not more: the
+        // third check taken is another address's.
+        let first = state.take_check(NOW).unwrap().0.source;
+        assert_eq!(state.take_check(NOW).unwrap().0.source, first);
+        let third = state.take_check(NOW).unwrap().0;
+        assert_ne!(third.source, first);
+        // When one of its two is done, the next of the first is taken.
+        let again = HolderCheck {
+            holder: key(1),
+            address: "x".into(),
+            root: root(0),
+            source: first,
+        };
+        state.finish_check(&again, false, NOW);
+        assert_eq!(state.take_check(NOW).unwrap().0.source, first);
+    }
+
+    #[test]
+    fn a_source_is_an_address_where_one_was_seen() {
+        let v4 = seen(1, [192, 0, 2, 1]);
+        assert_eq!(Source::of(&v4), Source::V4([192, 0, 2, 1]));
+        // Any key from that address is the same source.
+        assert_eq!(Source::of(&seen(2, [192, 0, 2, 1])), Source::of(&v4));
+        // The /64 of an IPv6 address.
+        let v6 = |last: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, last);
+            PeerAddr::new(key(3), vec![SocketAddr::from((ip, 1))], Vec::new())
+        };
+        assert_eq!(Source::of(&v6(1)), Source::of(&v6(2)));
+        // A peer seen only through a relay is counted by its key.
+        let relayed = PeerAddr::new(key(4), Vec::new(), vec!["https://relay.example/".into()]);
+        assert_eq!(Source::of(&relayed), Source::Device(key(4)));
     }
 }

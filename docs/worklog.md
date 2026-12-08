@@ -945,3 +945,23 @@ command line (the desktop app still runs on the mock).
   before tagging was the fault, and I had read only the collector.
 - ADR 0025 removes the collector and the tags altogether. Until then
   this fix stands.
+
+## 2026-12-08, ninth session: the VPS on current main; publish-flow items
+
+- **The VPS runs `main` (`1c1279e`)**, with the architect's go-ahead,
+  by the same steps as before (container build, `scp`,
+  `./install.sh --binary`). Afterwards: service active, role origin,
+  key unchanged, still paired, 8 releases held and complete, 392 MB.
+- **Memory under load.** At rest after the restart: 20 MB. Then 16
+  fresh listeners at once from this machine, fetching all 8 albums at
+  both bitrates (392 MB) in 11 seconds: every copy playable; the
+  origin's memory went from 22 to 52 MB and stayed at 52 MB
+  afterwards; 267 MB of 512 still available on the server. One
+  machine and one address as the load: it says nothing about many
+  connections from many places.
+- **Roadmap:** the publish-flow items from the trial (tags for titles
+  and order, optional and embedded artwork, a list of what is
+  published, a documented wipe), the app on the real node as step 2a,
+  and the real-network tests still to do.
+- **The wipe** is in the runbook and was tried on a local test server:
+  same address afterwards, nothing held, nobody paired.

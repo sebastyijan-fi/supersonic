@@ -123,13 +123,36 @@ load is to be measured and documented.
 
 **Order of work** (the architect's):
 
-1. The flaky test: find and fix the cause.
-2. Proposed ADRs for A1, A2 and A5; then A2 (the transfer layer), since
-   A5, B13 and C14 build on it.
+1. The flaky test: find and fix the cause. *(Done: two causes, both
+   real faults; worklog, fifth and eighth sessions.)*
+2. Proposed ADRs for A1, A2 and A5 *(written: 0024, 0025, 0026)*; then
+   A2 (the transfer layer), since A5, B13 and C14 build on it.
+   - **2a. Connect the desktop app to the real node**
+     (`SUPERSONIC_NODE=real`), right after the transfer layer: the
+     first real listing is to be playable in the app, not only from
+     the command line. *(Added 2026-12-08, after the first trial.)*
 3. A3 and A4 (relay support, the limits fix).
 4. A1 (catalogues, picks lists, local search).
 5. A5, A6, B8, B9.
 6. The rest as time allows; distribution preparation last.
+
+**Publish flow, from the first trial** (architect, 2026-12-08; all of
+it **before the real identity is made**):
+
+- Track titles, track numbers, disc numbers and album metadata are
+  read from the files' own tags (FLAC and Vorbis comments; ID3 where
+  relevant). File-name order is only the fallback. Explicit reordering
+  is possible.
+- Artwork is optional; embedded cover art is used when a file has it.
+- A command, and later a view in the app, that lists what an identity
+  has published, with each release's status on each origin.
+- A documented wipe of the server's trial data and pairing, done
+  before the real identity is created.
+
+**Real-network tests still to do, when possible:** a listener behind
+carrier NAT (the architect can try through a phone's hotspot); two
+listeners sharing with each other; a push from behind a home router,
+once relays exist (A3).
 
 **Where this batch changes what is written above or in an ADR:**
 

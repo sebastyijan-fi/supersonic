@@ -22,7 +22,7 @@ use std::cmp::Reverse;
 
 use crate::manifest::SignedManifest;
 use crate::revocation::SignedRevocation;
-use crate::types::{Blake3Hash, ReleaseKey, Timestamp};
+use crate::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 
 /// The lifecycle state of one version of a release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +109,17 @@ pub enum Anomaly {
         held: Blake3Hash,
         /// The manifest just offered.
         offered: Blake3Hash,
+    },
+    /// Releases signed by two different artist keys name the same audio
+    /// (the same BLAKE3 root as a rendition). Nothing in the protocol
+    /// forbids it, and nothing is refused because of it, but it is the
+    /// clearest sign of a stolen upload. A single [`ReleaseRecord`] cannot
+    /// see this; whoever holds several records detects it and reports it.
+    DuplicateAudio {
+        /// The audio blob both name.
+        blake3_root: Blake3Hash,
+        /// The two artist keys, in the order their releases became known.
+        artists: [PublicKey; 2],
     },
 }
 

@@ -194,15 +194,23 @@ fn print_warnings(node: &Node) {
 
 fn print_release_lines(node: &Node) {
     for anomaly in node.anomalies() {
-        let Anomaly::ConflictingVersion {
-            version,
-            held,
-            offered,
-        } = anomaly;
-        println!(
-            "  warning: two different manifests claim version {version} of one release \
-             ({held} and {offered}); the artist key may be compromised"
-        );
+        match anomaly {
+            Anomaly::ConflictingVersion {
+                version,
+                held,
+                offered,
+            } => println!(
+                "  warning: two different manifests claim version {version} of one release \
+                 ({held} and {offered}); the artist key may be compromised"
+            ),
+            Anomaly::DuplicateAudio {
+                blake3_root,
+                artists: [first, second],
+            } => println!(
+                "  warning: artists {first} and {second} both publish the audio {blake3_root}; \
+                 one of them may not have the right to"
+            ),
+        }
     }
     for release in node.releases() {
         let copies: Vec<String> = release
@@ -378,9 +386,9 @@ async fn fetch(
     println!(
         "revocation check     {}",
         if report.revocation_checked {
-            "confirmed by a source"
+            "a source knows of no revocation"
         } else {
-            "NOT confirmed: no source vouched for the release"
+            "NOT checked: no source answered"
         }
     );
     for source in &report.sources {
@@ -459,7 +467,7 @@ async fn main() -> Result<()> {
                 println!("  revocation  {}", revocation.hash());
                 println!(
                     "  this node no longer serves it and has deleted its files. Other peers \
-                     stop serving once they can no longer confirm it with this node."
+                     learn of it when they next ask this node about the release."
                 );
             }
             Command::List => {

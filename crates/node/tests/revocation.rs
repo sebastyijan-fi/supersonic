@@ -1,5 +1,6 @@
-//! Revocation, end to end on real nodes: made, applied, persisted, and the
-//! blobs deleted. (Spreading it between peers by gossip is M4.)
+//! Revocation, end to end on real nodes: made, applied, persisted, the
+//! blobs deleted, and handed to every peer that asks about the release.
+//! (Pushing it to peers that do not ask is gossip, M4.)
 
 mod common;
 
@@ -39,45 +40,46 @@ async fn revoking_stops_serving_deletes_the_blobs_and_sticks() {
         .export(hash, 128_000, &tmp.path().join("no"))
         .await
         .is_err());
-    // Every blob of the release leaves the origin's store: all renditions,
-    // the artwork and the manifest.
+    // The artwork and every rendition leave the origin's store. The
+    // manifest stays: it is only metadata, and it travels on together with
+    // the revocation.
     for root in release
         .files
         .keys()
         .copied()
-        .chain([body.artwork.blake3_root, hash])
+        .chain([body.artwork.blake3_root])
     {
         wait_until_gone(&a, root).await;
     }
+    assert!(held(&a, hash).await > 0);
 
-    // The origin serves none of it any more, manifest included.
+    // A node that has never heard of the release asks the origin for it:
+    // it gets the manifest, and the revocation along with it. Nothing else
+    // is fetched, and the release is revoked there too.
     let c = open(&tmp.path().join("c"), &clock).await;
     let refused = c.fetch(hash, &[a.addr()], 128_000, &mut |_| {}).await;
-    assert!(
-        matches!(refused, Err(NodeError::NoSource { .. })),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(NodeError::Revoked)), "{refused:?}");
+    assert_eq!(c.releases()[0].state, ReleaseState::Revoked);
+    assert_eq!(held(&c, audio).await, 0);
 
-    // A listener that asks the origin gets no confirmation: its check is
-    // not refreshed, and the grace period runs out on its own.
-    let report = b
-        .fetch(hash, &[a.addr()], 128_000, &mut |_| {})
-        .await
-        .unwrap();
-    assert!(!report.revocation_checked);
-
-    // When the revocation reaches the listener, it does the same.
-    assert!(b.apply_revocation(&revocation).await.unwrap());
-    assert!(!b.apply_revocation(&revocation).await.unwrap());
+    // A listener that already has a playable copy asks again: the takedown
+    // reaches it the same way, and its copy goes.
+    assert_eq!(b.copy_state(hash, 128_000), Some(CopyState::Playable));
+    let refused = b.fetch(hash, &[a.addr()], 128_000, &mut |_| {}).await;
+    assert!(matches!(refused, Err(NodeError::Revoked)), "{refused:?}");
     assert_eq!(b.copy_state(hash, 128_000), None);
     assert_eq!(b.releases()[0].state, ReleaseState::Revoked);
     wait_until_gone(&b, audio).await;
-    wait_until_gone(&b, hash).await;
-    let refused = c.fetch(hash, &[b.addr()], 128_000, &mut |_| {}).await;
-    assert!(
-        matches!(refused, Err(NodeError::NoSource { .. })),
-        "{refused:?}"
-    );
+    // Applying it again changes nothing.
+    assert!(!b.apply_revocation(&revocation).await.unwrap());
+
+    // And it passes the takedown on in turn: a third node that only ever
+    // talks to the listener learns of it there.
+    let d = open(&tmp.path().join("d"), &clock).await;
+    let refused = d.fetch(hash, &[b.addr()], 128_000, &mut |_| {}).await;
+    assert!(matches!(refused, Err(NodeError::Revoked)), "{refused:?}");
+    assert_eq!(d.releases()[0].state, ReleaseState::Revoked);
+    d.shutdown().await;
 
     // It survives a restart, and the manifest is refused if offered again.
     b.shutdown().await;
@@ -88,7 +90,6 @@ async fn revoking_stops_serving_deletes_the_blobs_and_sticks() {
     let peer = RawPeer::start(blobs_of(&release), Misbehaviour::None).await;
     let again = b.fetch(hash, &[peer.addr()], 128_000, &mut |_| {}).await;
     assert!(matches!(again, Err(NodeError::Revoked)), "{again:?}");
-    wait_until_gone(&b, hash).await;
     // Nor can the origin publish it again.
     let republished = a
         .publish(&release.manifest, &release.files, &release.artwork)
@@ -122,7 +123,6 @@ async fn blobs_shared_with_a_standing_release_are_kept() {
         .unwrap();
 
     a.revoke(single.manifest.key()).await.unwrap();
-    wait_until_gone(&a, single.manifest.hash()).await;
 
     // The album is untouched and still served, with every byte.
     let b = open(&tmp.path().join("b"), &clock).await;

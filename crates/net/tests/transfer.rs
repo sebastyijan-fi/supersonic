@@ -2,15 +2,16 @@
 //! limits, timeouts, probing and deletion.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use std::time::{Duration, Instant};
 use supersonic_core::types::Blake3Hash;
 
-use supersonic_core::types::PublicKey;
+use supersonic_core::types::{PublicKey, ReleaseId, ReleaseKey};
 use supersonic_net::testing::{Misbehaviour, RawPeer};
 use supersonic_net::{
-    BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, ServeGate, SizeLimit,
+    BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, RevocationAnswer, ServeGate,
+    SizeLimit,
 };
 
 const ANY: SizeLimit = SizeLimit::AtMost(u64::MAX);
@@ -196,11 +197,6 @@ async fn a_peer_that_goes_quiet_or_is_not_there_does_not_hang_the_fetch() {
         matches!(stalled, Err(FetchError::Unreachable(_))),
         "{stalled:?}"
     );
-    let probed = b.probe(&quiet.addr(), root).await;
-    assert!(
-        matches!(probed, Err(FetchError::Unreachable(_))),
-        "{probed:?}"
-    );
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -261,7 +257,7 @@ async fn tampered_data_is_reported_as_tampering() {
         offset: 99_999,
     };
     let worse = RawPeer::start(vec![data], flip).await;
-    let result = b.probe(&worse.addr(), root).await;
+    let result = b.fetch(&worse.addr(), root, ANY, &mut |_| {}).await;
     assert!(matches!(result, Err(FetchError::Tampered(_))), "{result:?}");
 
     bad.shutdown().await;
@@ -270,26 +266,58 @@ async fn tampered_data_is_reported_as_tampering() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn probe_asks_the_peer_every_time() {
+async fn a_peer_answers_what_it_knows_about_a_revocation() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let open = Arc::new(AtomicBool::new(true));
-    let gate_open = open.clone();
-    let a = node(
-        &dir_a,
-        10,
-        Arc::new(move |_| gate_open.load(Ordering::SeqCst)),
-    )
-    .await;
+    let key = |id: u8| ReleaseKey {
+        artist_pubkey: PublicKey::from_bytes([1; 32]),
+        release_id: ReleaseId::from_bytes([id; 16]),
+    };
+    let revoked = key(7);
+    let known: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let source = known.clone();
+    let a = IrohBlobs::start(IrohBlobsConfig {
+        revocations: Arc::new(move |release| {
+            if *release != revoked {
+                return RevocationAnswer::CannotSay;
+            }
+            match source.lock().unwrap().clone() {
+                Some(bytes) => RevocationAnswer::Revoked(bytes),
+                None => RevocationAnswer::NoneKnown,
+            }
+        }),
+        ..IrohBlobsConfig::new(dir_a.path().join("blobs"), [10; 32], allow_all())
+    })
+    .await
+    .unwrap();
     let b = node(&dir_b, 11, allow_all()).await;
-    let root = a.add_bytes(blob(50_000)).await.unwrap();
-    b.fetch(&a.addr(), root, ANY, &mut |_| {}).await.unwrap();
 
-    assert_eq!(b.probe(&a.addr(), root).await, Ok(50_000));
-    // B holds the blob, but that is not what is being asked.
-    open.store(false, Ordering::SeqCst);
-    assert!(b.probe(&a.addr(), root).await.is_err());
+    assert_eq!(b.revocation(&a.addr(), revoked).await, Ok(None));
+    // The answer is the peer's, asked for every time.
+    *known.lock().unwrap() = Some(b"signed revocation bytes".to_vec());
+    assert_eq!(
+        b.revocation(&a.addr(), revoked).await,
+        Ok(Some(b"signed revocation bytes".to_vec()))
+    );
+    // A peer that cannot say is not a "none": silence is not evidence.
+    let cannot_say = b.revocation(&a.addr(), key(8)).await;
+    assert!(
+        matches!(cannot_say, Err(FetchError::Unavailable(_))),
+        "{cannot_say:?}"
+    );
+    let cannot_say = a.revocation(&b.addr(), revoked).await;
+    assert!(
+        matches!(cannot_say, Err(FetchError::Unavailable(_))),
+        "{cannot_say:?}"
+    );
+
+    // A peer that does not speak the protocol, and one that is gone, give
+    // no answer; no answer is an error, never "none".
+    let raw = RawPeer::start(vec![], Misbehaviour::None).await;
+    assert!(b.revocation(&raw.addr(), revoked).await.is_err());
     a.shutdown().await;
-    assert!(b.probe(&a.addr(), root).await.is_err());
+    assert!(b.revocation(&a.addr(), revoked).await.is_err());
+
+    raw.shutdown().await;
     b.shutdown().await;
 }
 

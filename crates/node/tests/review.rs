@@ -391,14 +391,14 @@ async fn two_manifests_claiming_one_version_are_kept_and_reported() {
         .fetch(one.manifest.hash(), &[a1.addr()], 128_000, &mut |_| {})
         .await
         .unwrap();
-    assert_eq!(first.anomaly, None);
+    assert!(first.anomalies.is_empty());
     assert!(b.anomalies().is_empty());
     let second = b
         .fetch(other.manifest.hash(), &[a2.addr()], 128_000, &mut |_| {})
         .await;
     let winner = one.manifest.hash().min(other.manifest.hash());
     match &second {
-        Ok(report) => assert!(report.anomaly.is_some()),
+        Ok(report) => assert_eq!(report.anomalies.len(), 1),
         Err(error) => assert!(matches!(error, supersonic_node::NodeError::Stale)),
     }
     assert_eq!(second.is_ok(), winner == other.manifest.hash());
@@ -452,4 +452,154 @@ async fn bad_files_are_quarantined_and_the_node_still_starts() {
 
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// The same audio under two different artist keys is the clearest sign of a
+/// stolen upload. A listener's node refuses nothing because of it (or anyone
+/// could block a released track by signing a copy of it), but it notes the
+/// fact, once per blob, for reporting.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_audio_under_two_artist_keys_is_noted_and_still_served() {
+    use supersonic_core::keys::SecretKey;
+    use supersonic_core::release::Anomaly;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT + 10);
+    let original = make_release(&tmp.path().join("src"), RELEASE_AT);
+    let copycat = make_release_with(&tmp.path().join("copy"), ATTACKER_SEED, |m| {
+        m.release_at = Timestamp(RELEASE_AT);
+        m.title = "Definitely My Own Work".into();
+    });
+    // Same artist, same audio (a single also on an album): not an anomaly.
+    let album = make_release_with(&tmp.path().join("album"), ARTIST_SEED, |m| {
+        m.release_id = ReleaseId::from_bytes([6; 16]);
+    });
+    let a = origin(&tmp.path().join("a"), &clock, &original).await;
+    a.publish(&album.manifest, &album.files, &album.artwork)
+        .await
+        .unwrap();
+    let thief = open(&tmp.path().join("t"), &clock).await;
+    thief.add_artist_key(ATTACKER_SEED).unwrap();
+    thief
+        .publish(&copycat.manifest, &copycat.files, &copycat.artwork)
+        .await
+        .unwrap();
+    assert!(a.anomalies().is_empty());
+
+    let b = open(&tmp.path().join("b"), &clock).await;
+    for release in [&original, &album] {
+        let report = b
+            .fetch(release.manifest.hash(), &[a.addr()], 128_000, &mut |_| {})
+            .await
+            .unwrap();
+        assert!(report.anomalies.is_empty());
+    }
+    let report = b
+        .fetch(
+            copycat.manifest.hash(),
+            &[thief.addr()],
+            128_000,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.state, CopyState::Playable);
+
+    // One anomaly per shared audio blob, naming both keys in the order
+    // their releases became known.
+    let artists = [
+        SecretKey::from_seed(ARTIST_SEED).public(),
+        SecretKey::from_seed(ATTACKER_SEED).public(),
+    ];
+    let mut shared: Vec<Blake3Hash> = original.files.keys().copied().collect();
+    shared.sort();
+    let mut noted: Vec<Blake3Hash> = report
+        .anomalies
+        .iter()
+        .map(|anomaly| match anomaly {
+            Anomaly::DuplicateAudio {
+                blake3_root,
+                artists: both,
+            } => {
+                assert_eq!(*both, artists);
+                *blake3_root
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    noted.sort();
+    assert_eq!(noted, shared);
+    assert_eq!(b.anomalies(), report.anomalies);
+
+    // Both releases stay playable and are served from this node.
+    let c = open(&tmp.path().join("c"), &clock).await;
+    for release in [&original, &copycat] {
+        let report = c
+            .fetch(release.manifest.hash(), &[b.addr()], 128_000, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.state, CopyState::Playable);
+    }
+    // Seeing the same thing again is not a new anomaly.
+    assert_eq!(c.anomalies().len(), shared.len());
+
+    for node in [a, thief, b, c] {
+        node.shutdown().await;
+    }
+}
+
+/// A peer whose own revocation check has gone stale does not vouch for a
+/// release: a "none known" must never be passed from peer to peer for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_with_a_stale_check_does_not_vouch_for_a_release() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT + 10);
+    let release = make_release(&tmp.path().join("src"), RELEASE_AT);
+    let hash = release.manifest.hash();
+    let a = origin(&tmp.path().join("a"), &clock, &release).await;
+    let b = open(&tmp.path().join("b"), &clock).await;
+    let c = open(&tmp.path().join("c"), &clock).await;
+    b.fetch(hash, &[a.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    // While b's check is fresh, it vouches, and c's check counts.
+    let report = c
+        .fetch(hash, &[b.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert!(report.revocation_checked);
+    assert_eq!(report.state, CopyState::Playable);
+
+    // A grace period later neither has heard from the origin. b cannot
+    // say, so c's check is not refreshed: c may still play what it has,
+    // but serves none of it.
+    clock.set(RELEASE_AT + 10 + DEFAULT_REVOCATION_GRACE_SECS + 1);
+    let report = c
+        .fetch(hash, &[b.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert!(!report.revocation_checked);
+    let d = open(&tmp.path().join("d"), &clock).await;
+    assert!(d
+        .fetch(hash, &[c.addr()], 128_000, &mut |_| {})
+        .await
+        .is_err());
+    // The origin can always say; once c has asked it, c serves again and
+    // vouches in turn.
+    let report = c
+        .fetch(hash, &[a.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert!(report.revocation_checked);
+    let report = d
+        .fetch(hash, &[c.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert!(report.revocation_checked);
+    assert_eq!(report.state, CopyState::Playable);
+    d.shutdown().await;
+
+    for node in [a, b, c] {
+        node.shutdown().await;
+    }
 }

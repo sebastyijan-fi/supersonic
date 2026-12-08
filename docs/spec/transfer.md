@@ -61,7 +61,8 @@ A manifest that is invalid, belongs to a revoked release, or is stale (see
 Serving is decided per release. A blob is served only in a role that a
 release the peer knows gives it, and only if that release allows it now:
 
-- **Manifest** of a release that is not revoked.
+- **Manifest** of any release the peer has a record of, revoked or not. A
+  manifest needs no fresh revocation check to be served.
 - **Artwork** of a release that is not revoked and whose revocation check is
   fresh. Artwork MAY be served before `release_at`.
 - **Audio** of a release, if the peer holds it in a local copy of that
@@ -80,27 +81,63 @@ Further:
 ## Revocation
 
 A peer that learns of a valid revocation MUST stop serving and playing the
-release at once, MUST keep the revocation, MUST refuse the release's
-manifests from then on, and MUST delete the release's blobs, except those a
-release that is not revoked also names.
+release at once, MUST keep the revocation, MUST NOT accept further manifests
+of the release, and MUST delete the release's artwork and audio, except
+blobs that a release which is not revoked also names. It keeps the
+manifests it already holds.
 
-How revocations travel is specified with gossip (M4). Until then a peer's
-revocation check for a release is a source confirming, in an exchange with
-that peer, that it serves the release's manifest. Data the peer already
-holds MUST NOT count as a check, and a check whose age cannot be established
-(its timestamp is later than the present) is stale.
+A revocation is valid only if signed by the artist's key, and is accepted
+from any source.
+
+### A revocation travels with the manifest
+
+A peer can be asked what it knows about a revocation of a release. It MUST
+answer with one of:
+
+- **the signed revocation**, if it holds one. A peer that holds a
+  revocation MUST hand it over when asked, and MUST still serve the
+  release's manifest;
+- **none known**, only if it can vouch for that: it holds the artist's key,
+  or its own revocation check of the release is fresh;
+- **cannot say**, in every other case.
+
+A peer that obtains a manifest MUST ask a source before it plays, serves or
+fetches anything else of the release. If it receives a valid revocation of
+that release it applies it. "None known" from a source is its revocation
+check for that release. "Cannot say", no answer, an invalid answer and data
+the peer already holds MUST NOT count as a check, and a check whose age
+cannot be established (its timestamp is later than the present) is stale.
+
+"None known" is a peer's word, not a signed fact. Signed status statements
+that replace it are proposed in ADR 0014. Pushing revocations to peers that
+do not ask is specified with gossip (M4).
+
+## Anomalies
+
+A peer SHOULD record, for reporting to the index, two things honest artists
+do not cause. Neither is a reason to refuse anything:
+
+- two different valid manifests with the same version of one release;
+- releases signed by two different artist keys that name the same audio
+  blob. A listener's peer serves such audio under whichever release allows
+  it (otherwise anyone could block a released track by signing a copy of
+  it); an origin serves its artist's audio only on account of that artist's
+  own releases.
 
 ## Wire format (not yet normative)
 
 The current implementation uses the iroh-blobs get protocol over iroh
 (QUIC): one request per stream, answered with the blob size and the
-bao-encoded data for the requested ranges. This sits behind a transport
+bao-encoded data for the requested ranges. The revocation question is a
+second protocol on the same endpoint: a 48-byte request (artist key,
+release id) answered with one byte (0 none known, 1 revoked, 2 cannot say)
+followed, for 1, by the signed revocation. This sits behind a transport
 trait and may be replaced by a Supersonic-defined protocol before launch
 (ADR 0010). Until then the wire format is not part of this specification.
 
 ## Measurements
 
 The fetch reports time to manifest, time to first verified audio, bytes per
-source, the number of verification failures and whether a source confirmed
-the release. These are measured, not
+source, the number of verification failures and whether a source answered
+the revocation question. These are measured, not
 estimated.

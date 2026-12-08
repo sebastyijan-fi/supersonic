@@ -49,17 +49,30 @@ Anything the node cannot place in a release is refused.
 
 - Tracked **per release**. A check of one release says nothing about
   another.
-- Only **an exchange with a remote peer** counts: a source supplies the
-  release's manifest, or, when the manifest is already on disk, a source
-  answers a probe for it (`BlobTransport::probe`, which always asks the peer
-  and verifies the answer against the hash). An honest peer does not serve
-  the manifest of a release it knows to be revoked. Reading local data never
-  counts. No answer means no check, and the grace period keeps running.
+- Only **an exchange with a remote peer** counts. On every fetch, once it
+  has the manifest, a node asks a source what it knows about a revocation
+  of the release (`BlobTransport::revocation`, which always asks the peer).
+  There are three answers:
+  - the signed revocation, which the asker verifies and applies;
+  - "none known", which is the asker's revocation check;
+  - "cannot say", which is no check.
+  Reading local data never counts. No answer means no check, and the grace
+  period keeps running.
+- A node answers "none known" only when it can vouch: it holds the artist's
+  key, or its own check of that release is fresh. Otherwise it cannot say.
+  Without this a "none known" could be passed between peers for ever with
+  nobody having heard from the origin.
+- **Manifests are served without a check**, also for a revoked release. A
+  manifest is metadata, whoever receives it asks about a revocation before
+  playing or serving, and a node that holds the revocation hands it over.
+  So the takedown spreads wherever the manifest does, and offline-ish nodes
+  can still help others find releases. (Revised 2026-12-08; before, a
+  revoked release's manifest was deleted and refused.)
 - A check stamped later than the present (the clock went back) is stale.
 - A node holding the artist's key is where that artist's revocations are
   made, so for those releases its check is always fresh.
 - Kept in memory only, so a restarted node plays but does not serve until a
-  peer has confirmed the release again.
+  peer has answered for the release again.
 
 This is still weak: the peer that answers may itself not have heard of a
 revocation, and a malicious peer can answer as it likes. ADR 0014 proposes

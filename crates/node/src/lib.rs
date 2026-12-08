@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use supersonic_core::copy::{CopyState, LocalCopy, DEFAULT_REVOCATION_GRACE_SECS};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{ManifestError, SignedManifest, MAX_MANIFEST_BYTES};
-use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseState};
+use supersonic_core::release::{Anomaly, ManifestOutcome, ReleaseState};
 use supersonic_core::revocation::{
     Revocation, RevocationError, SignedRevocation, MAX_REVOCATION_BYTES,
 };
@@ -201,12 +201,18 @@ impl Node<IrohBlobs> {
 
         // The serve gate: every incoming request is decided by core state.
         let gate_state = state.clone();
+        // And every question about a revocation is answered from it.
+        let revocation_state = state.clone();
         let gate_clock = config.clock.clone();
+        let status_clock = config.clock.clone();
         let transport = IrohBlobs::start(IrohBlobsConfig {
             reachability: config.reachability,
             connect_timeout: config.connect_timeout,
             idle_timeout: config.idle_timeout,
             gc_interval: config.gc_interval,
+            revocations: Arc::new(move |release| {
+                locked(&revocation_state).revocation_answer(release, status_clock())
+            }),
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
                 *node_key_seed,
@@ -343,9 +349,10 @@ impl<T: BlobTransport> Node<T> {
         &self.quarantined
     }
 
-    /// Cases seen of two different manifests claiming the same version of a
-    /// release: a sign of a compromised or careless artist key. Kept in
-    /// memory for reporting.
+    /// Things honest artists never cause, seen by this node: two different
+    /// manifests claiming one version of a release, and the same audio
+    /// under two different artist keys. Nothing is refused because of them.
+    /// Kept in memory, to be reported to the index once there is one.
     pub fn anomalies(&self) -> Vec<Anomaly> {
         self.state().anomalies()
     }
@@ -472,8 +479,8 @@ impl<T: BlobTransport> Node<T> {
     /// already on air, so this one never will be again) is refused and not
     /// kept. When two different manifests claim one version, the conflict
     /// is recorded for reporting whichever of them ranks higher.
-    async fn accept_manifest(&self, manifest: &SignedManifest) -> Result<Applied, NodeError> {
-        let applied = self
+    async fn accept_manifest(&self, manifest: &SignedManifest) -> Result<Vec<Anomaly>, NodeError> {
+        let (applied, anomalies) = self
             .state()
             .apply_manifest(manifest.clone())
             .map_err(|_| NodeError::Revoked)?;
@@ -491,13 +498,13 @@ impl<T: BlobTransport> Node<T> {
             .add_bytes(manifest.as_bytes().to_vec())
             .await?;
         debug_assert_eq!(root, manifest.hash());
-        Ok(applied)
+        Ok(anomalies)
     }
 
     /// Revokes a release of an artist whose key this node holds: signs the
-    /// revocation, applies it here and returns it. Spreading it to other
-    /// peers is the job of gossip (M4); until then they stop serving when
-    /// they can no longer confirm the release with a peer that serves it.
+    /// revocation, applies it here and returns it. Pushing it to other peers
+    /// is the job of gossip (M4); until then a peer learns of it when it
+    /// next asks this node, or any node that has heard, about the release.
     pub async fn revoke(&self, release: ReleaseKey) -> Result<SignedRevocation, NodeError> {
         if !self.state().knows(&release) {
             return Err(NodeError::UnknownRelease);
@@ -519,10 +526,11 @@ impl<T: BlobTransport> Node<T> {
 
     /// Applies a verified revocation, from this node's own artist or from
     /// anyone else. The release is revoked for good: its copies are dropped,
-    /// its manifests are no longer served, and its blobs are deleted from
-    /// the store unless a release that still stands names them too. The
-    /// revocation is kept, so the release stays revoked across restarts and
-    /// its manifests are refused if they are offered again. Returns whether
+    /// and its artwork and audio are deleted from the store unless a release
+    /// that still stands names them too. Its manifests and the revocation
+    /// are kept and handed to peers that ask, so that the takedown spreads
+    /// wherever the manifest does; the release stays revoked across
+    /// restarts, and further manifests of it are refused. Returns whether
     /// the revocation was news.
     pub async fn apply_revocation(&self, revocation: &SignedRevocation) -> Result<bool, NodeError> {
         // On disk first: once any effect is visible, a restart must not

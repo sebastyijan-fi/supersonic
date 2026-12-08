@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use supersonic_core::types::{Blake3Hash, PublicKey};
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey};
 
 /// Most addresses (socket addresses plus relays) in one [`PeerAddr`].
 pub const MAX_PEER_ADDRS: usize = 16;
@@ -167,6 +167,22 @@ impl SizeLimit {
 /// never anything it has not itself verified.
 pub type ServeGate = Arc<dyn Fn(&Blake3Hash) -> bool + Send + Sync>;
 
+/// What a node tells a peer that asks about a revocation of a release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevocationAnswer {
+    /// The node holds a revocation: these are its signed bytes.
+    Revoked(Vec<u8>),
+    /// The node knows of none and can vouch for that: it is the artist's
+    /// origin, or its own revocation check of the release is fresh.
+    NoneKnown,
+    /// The node cannot say: it does not know the release, or its own check
+    /// has gone stale. Not evidence of anything.
+    CannotSay,
+}
+
+/// Answers a peer's question "do you hold a revocation of this release?".
+pub type RevocationSource = Arc<dyn Fn(&ReleaseKey) -> RevocationAnswer + Send + Sync>;
+
 /// What the local store holds of one blob.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalBlob {
@@ -226,7 +242,8 @@ pub enum FetchError {
 #[error("transport: {0}")]
 pub struct TransportError(pub String);
 
-/// Moves verified, content-addressed blobs between peers.
+/// Moves verified, content-addressed blobs between peers, and lets a peer
+/// ask another what it knows about a release being revoked.
 ///
 /// Everything a node needs from the network in order to seed and fetch
 /// releases, and nothing else. Implementations must uphold four guarantees:
@@ -283,14 +300,17 @@ pub trait BlobTransport: Send + Sync {
         roots: &[Blake3Hash],
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
-    /// Asks a peer, now, whether it serves the blob with this root, and
-    /// returns the blob's verified size. A real exchange with the peer every
+    /// Asks a peer, now, whether it holds a revocation of `release`.
+    /// `Ok(None)` is the peer's own statement that it knows of none and can
+    /// vouch for that; `Ok(Some(bytes))` is a signed revocation, not yet
+    /// verified: the caller decodes and checks it. A peer that cannot say
+    /// is [`FetchError::Unavailable`]. A real exchange with the peer every
     /// time: nothing held locally can answer it.
-    fn probe(
+    fn revocation(
         &self,
         peer: &PeerAddr,
-        root: Blake3Hash,
-    ) -> impl Future<Output = Result<u64, FetchError>> + Send;
+        release: ReleaseKey,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, FetchError>> + Send;
 
     /// Fetches whatever is still missing of a blob from one peer, verifying
     /// as it goes. The blob's size is established and checked against

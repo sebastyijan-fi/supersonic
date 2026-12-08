@@ -55,7 +55,10 @@ encoding `core` already verifies. Nothing above `net` changes.
   blob of the wrong size before requesting any content.
 - Connecting and waiting on a quiet peer both time out (10 s and 20 s by
   default).
-- `probe` asks a peer whether it serves a blob now; `delete` removes blobs.
+- `revocation` asks a peer what it knows about a revocation of a release.
+  It is our own protocol on plain iroh streams (ALPN
+  `supersonic/revocation-status/0`), the first that does not go through
+  iroh-blobs. `delete` removes blobs.
   With iroh-blobs, deletion is removing our tag and letting its collector
   reclaim the bytes, so the store now runs its collector (every 5 minutes
   by default) and every blob we keep is tagged.

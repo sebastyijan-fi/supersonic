@@ -5,9 +5,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
 use supersonic_core::manifest::SignedManifest;
-use supersonic_core::release::{Anomaly, Applied, ReleaseError, ReleaseRecord};
+use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseError, ReleaseRecord};
 use supersonic_core::revocation::SignedRevocation;
 use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use supersonic_net::RevocationAnswer;
 
 use crate::ReleaseInfo;
 
@@ -30,23 +31,28 @@ pub(crate) fn common_bitrates(manifest: &SignedManifest) -> Vec<u32> {
         .collect()
 }
 
-/// Every blob a manifest accounts for: itself, its artwork, its audio.
-fn blobs_of(manifest: &SignedManifest) -> impl Iterator<Item = Blake3Hash> + '_ {
-    let body = manifest.manifest();
-    let audio = body
-        .tracks
+/// The audio blobs a manifest names.
+fn audio_of(manifest: &SignedManifest) -> impl Iterator<Item = Blake3Hash> + '_ {
+    let tracks = &manifest.manifest().tracks;
+    tracks
         .iter()
-        .flat_map(|track| track.renditions.iter().map(|r| r.blake3_root));
-    [manifest.hash(), body.artwork.blake3_root]
+        .flat_map(|track| track.renditions.iter().map(|r| r.blake3_root))
+}
+
+/// The content a manifest names: its artwork and its audio.
+fn content_of(manifest: &SignedManifest) -> impl Iterator<Item = Blake3Hash> + '_ {
+    [manifest.manifest().artwork.blake3_root]
         .into_iter()
-        .chain(audio)
+        .chain(audio_of(manifest))
 }
 
 /// What applying a revocation leaves the node to do.
 pub(crate) struct Revoked {
     /// Whether the revocation was news.
     pub(crate) new: bool,
-    /// Blobs of the revoked release that no release still standing names.
+    /// Artwork and audio of the revoked release that no release still
+    /// standing names. (Its manifests are kept: they travel on, together
+    /// with the revocation.)
     pub(crate) orphans: Vec<Blake3Hash>,
     /// The copies that were dropped: (manifest hash, bitrate).
     pub(crate) dropped: Vec<(Blake3Hash, u32)>,
@@ -58,8 +64,8 @@ pub(crate) struct State {
     copies: HashMap<(Blake3Hash, u32), LocalCopy>,
     /// Artists whose secret key this node holds.
     authorities: HashSet<PublicKey>,
-    /// Per release: when a remote peer last confirmed, in an exchange with
-    /// this node, that it is serving the release. Never set from local
+    /// Per release: when a remote peer last answered, in an exchange with
+    /// this node, that it knows of no revocation. Never set from local
     /// data, never persisted.
     last_checks: HashMap<ReleaseKey, Timestamp>,
     anomalies: Vec<Anomaly>,
@@ -82,29 +88,79 @@ impl State {
         self.authorities.insert(artist);
     }
 
-    /// Records that a remote peer has just confirmed it serves `release`.
+    /// Records that a remote peer has just answered that it knows of no
+    /// revocation of `release`.
     pub(crate) fn note_revocation_check(&mut self, release: ReleaseKey, now: Timestamp) {
         self.last_checks.insert(release, now);
     }
 
-    /// Applies a manifest to its release's record. An anomaly (two
-    /// different manifests claiming one version) is kept for reporting.
+    /// Applies a manifest to its release's record. Returns the record's
+    /// verdict and the anomalies this manifest brought to light, which are
+    /// also kept for reporting: two different manifests claiming one
+    /// version, and audio that a release by another artist key already
+    /// names.
     pub(crate) fn apply_manifest(
         &mut self,
         manifest: SignedManifest,
-    ) -> Result<Applied, ReleaseError> {
+    ) -> Result<(Applied, Vec<Anomaly>), ReleaseError> {
+        let key = manifest.key();
         let applied = self
             .records
-            .entry(manifest.key())
-            .or_insert_with(|| ReleaseRecord::new(manifest.key()))
-            .apply_manifest(manifest)?;
-        if let Some(anomaly) = applied.anomaly {
+            .entry(key)
+            .or_insert_with(|| ReleaseRecord::new(key))
+            .apply_manifest(manifest.clone())?;
+        let mut anomalies: Vec<Anomaly> = applied.anomaly.into_iter().collect();
+        if applied.outcome == ManifestOutcome::Accepted {
+            for root in audio_of(&manifest) {
+                let other = self
+                    .records
+                    .values()
+                    .filter(|record| record.key().artist_pubkey != key.artist_pubkey)
+                    .find(|record| {
+                        let mut named = record.manifests().iter().flat_map(audio_of);
+                        named.any(|blob| blob == root)
+                    });
+                if let Some(other) = other {
+                    anomalies.push(Anomaly::DuplicateAudio {
+                        blake3_root: root,
+                        artists: [other.key().artist_pubkey, key.artist_pubkey],
+                    });
+                }
+            }
+        }
+        anomalies.retain(|anomaly| !self.anomalies.contains(anomaly));
+        anomalies.dedup();
+        for anomaly in &anomalies {
             if self.anomalies.len() == MAX_ANOMALIES {
                 self.anomalies.remove(0);
             }
-            self.anomalies.push(anomaly);
+            self.anomalies.push(*anomaly);
         }
-        Ok(applied)
+        Ok((applied, anomalies))
+    }
+
+    /// What this node tells a peer that asks about a revocation of
+    /// `release`. It hands over the revocation if it holds one. It says
+    /// "none known" only when it can vouch for that: it is the artist's
+    /// origin, or a remote peer told it so within the grace period.
+    /// Otherwise it cannot say, so that a stale "none" is never passed
+    /// from peer to peer for ever.
+    pub(crate) fn revocation_answer(
+        &self,
+        release: &ReleaseKey,
+        now: Timestamp,
+    ) -> RevocationAnswer {
+        let Some(record) = self.records.get(release) else {
+            return RevocationAnswer::CannotSay;
+        };
+        if let Some(revocation) = record.revocation() {
+            return RevocationAnswer::Revoked(revocation.as_bytes().to_vec());
+        }
+        if !record.manifests().is_empty() && self.context(record, now).revocation_check_is_fresh() {
+            RevocationAnswer::NoneKnown
+        } else {
+            RevocationAnswer::CannotSay
+        }
     }
 
     /// Applies a revocation: the release is revoked for good, its copies are
@@ -124,12 +180,12 @@ impl State {
             .records
             .values()
             .filter(|record| !record.is_revoked())
-            .flat_map(|record| record.manifests().iter().flat_map(blobs_of))
+            .flat_map(|record| record.manifests().iter().flat_map(content_of))
             .collect();
         let mut orphans: Vec<Blake3Hash> = self.records[&key]
             .manifests()
             .iter()
-            .flat_map(blobs_of)
+            .flat_map(content_of)
             .filter(|blob| !standing.contains(blob))
             .collect();
         orphans.sort_unstable();
@@ -151,14 +207,17 @@ impl State {
         })
     }
 
-    /// Whether a release that still stands accounts for this blob. Such a
+    /// Whether this node has a reason to keep the blob: it is a manifest
+    /// held in a record, or content of a release that still stands. Such a
     /// blob must not be deleted on behalf of anything else.
     pub(crate) fn is_referenced(&self, root: &Blake3Hash) -> bool {
-        self.records
-            .values()
-            .filter(|record| !record.is_revoked())
-            .flat_map(|record| record.manifests().iter().flat_map(blobs_of))
-            .any(|blob| blob == *root)
+        self.records.values().any(|record| {
+            let mut manifests = record.manifests().iter();
+            manifests.any(|manifest| {
+                manifest.hash() == *root
+                    || (!record.is_revoked() && content_of(manifest).any(|blob| blob == *root))
+            })
+        })
     }
 
     pub(crate) fn is_revoked(&self, release: &ReleaseKey) -> bool {
@@ -212,7 +271,7 @@ impl State {
     /// The context core needs to judge a copy of this release. The artist's
     /// own node is where revocations of its releases are made, so its check
     /// is always fresh. Any other node has only what a remote peer last
-    /// confirmed for this very release.
+    /// answered for this very release.
     fn context<'a>(&self, record: &'a ReleaseRecord, now: Timestamp) -> CopyContext<'a> {
         let authoritative = self.authorities.contains(&record.key().artist_pubkey);
         CopyContext {
@@ -251,7 +310,10 @@ impl State {
     /// - **Artwork** of a release. Served if that release is not revoked
     ///   and its revocation check is fresh. May travel before the release
     ///   date.
-    /// - **Manifest** of a release that is not revoked.
+    /// - **Manifest** of any release this node has a record of. A manifest
+    ///   is metadata; whoever receives it still checks for a revocation
+    ///   before playing or serving, and a node that holds the revocation
+    ///   hands it over when asked.
     ///
     /// Two rules keep one release from unlocking what another protects:
     ///
@@ -300,16 +362,14 @@ impl State {
         if others.0 {
             return others.1;
         }
-        self.records
-            .values()
-            .filter(|record| !record.is_revoked())
-            .any(|record| {
-                record.manifests().iter().any(|manifest| {
-                    manifest.hash() == *root
-                        || (manifest.manifest().artwork.blake3_root == *root
-                            && self.context(record, now).revocation_check_is_fresh())
-                })
+        self.records.values().any(|record| {
+            record.manifests().iter().any(|manifest| {
+                manifest.hash() == *root
+                    || (manifest.manifest().artwork.blake3_root == *root
+                        && !record.is_revoked()
+                        && self.context(record, now).revocation_check_is_fresh())
             })
+        })
     }
 
     pub(crate) fn releases(&self, now: Timestamp) -> Vec<ReleaseInfo> {

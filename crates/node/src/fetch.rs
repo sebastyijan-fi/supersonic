@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use supersonic_core::copy::{CopyState, LocalCopy};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
 use supersonic_core::release::Anomaly;
-use supersonic_core::types::Blake3Hash;
+use supersonic_core::revocation::SignedRevocation;
+use supersonic_core::types::{Blake3Hash, ReleaseKey};
 use supersonic_net::{BlobTransport, FetchError, PeerAddr, SizeLimit};
 
 use crate::{Node, NodeError};
@@ -64,12 +65,11 @@ pub struct FetchReport {
     pub sources: Vec<SourceReport>,
     /// How many times a source's data failed hash verification.
     pub hash_failures: u32,
-    /// Whether a source confirmed, in this fetch, that it serves the
-    /// release. Only that counts as a revocation check.
+    /// Whether a source answered, in this fetch, that it knows of no
+    /// revocation of the release. Only that counts as a revocation check.
     pub revocation_checked: bool,
-    /// Set if this manifest claims a version that a different manifest
-    /// already held also claims.
-    pub anomaly: Option<Anomaly>,
+    /// Anomalies this manifest brought to light (see [`Anomaly`]).
+    pub anomalies: Vec<Anomaly>,
     /// The state of the local copy afterwards.
     pub state: CopyState,
 }
@@ -195,32 +195,50 @@ impl<T: BlobTransport> Session<'_, T> {
         Ok(supplied)
     }
 
-    /// Asks the sources, in order, whether one of them serves the blob right
-    /// now. Used when nothing needed fetching, so that "it was all on disk"
-    /// is never mistaken for having checked with anyone.
-    async fn confirm(&mut self, root: Blake3Hash) -> bool {
+    /// Asks the sources, in order, what they know about a revocation of
+    /// `release`, until one answers. `Ok(None)`: a source said it knows of
+    /// none. `Ok(Some(_))`: a source handed over a valid revocation of this
+    /// very release. `Err(())`: nobody answered, which is not an answer.
+    async fn revocation_status(
+        &mut self,
+        release: ReleaseKey,
+    ) -> Result<Option<SignedRevocation>, ()> {
         for index in 0..self.sources.len() {
             if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
                 continue;
             }
             let peer = self.sources[index].peer.clone();
-            match self.transport.probe(&peer, root).await {
-                Ok(_) => {
-                    if self.sources[index].outcome == SourceOutcome::Unused {
-                        self.sources[index].outcome = SourceOutcome::Ok;
+            let source = &mut self.sources[index];
+            match self.transport.revocation(&peer, release).await {
+                Ok(None) => {
+                    if source.outcome == SourceOutcome::Unused {
+                        source.outcome = SourceOutcome::Ok;
                     }
-                    return true;
+                    return Ok(None);
                 }
-                Err(FetchError::Tampered(reason)) => {
-                    self.sources[index].outcome = SourceOutcome::Rejected(reason);
-                    self.hash_failures += 1;
-                }
+                Ok(Some(bytes)) => match SignedRevocation::decode(&bytes) {
+                    Ok(revocation) if revocation.key() == release => return Ok(Some(revocation)),
+                    // Not a revocation, or one of something else: a peer
+                    // answering with that is not asked again.
+                    _ => {
+                        source.outcome = SourceOutcome::Rejected(
+                            "answered with something that is not a revocation of the release"
+                                .into(),
+                        );
+                        (self.on_event)(FetchEvent::SourceRejected {
+                            peer: peer.short_id(),
+                            what: "the revocation status".into(),
+                        });
+                    }
+                },
                 Err(error) => {
-                    self.sources[index].outcome = SourceOutcome::Failed(error.to_string())
+                    if source.outcome == SourceOutcome::Unused {
+                        source.outcome = SourceOutcome::Failed(error.to_string());
+                    }
                 }
             }
         }
-        false
+        Err(())
     }
 }
 
@@ -260,16 +278,16 @@ impl<T: BlobTransport> Node<T> {
         //    weighed against what is already known of the release. If it
         //    fails any of that, the bytes just fetched are thrown away.
         let limit = SizeLimit::AtMost(MAX_MANIFEST_BYTES as u64);
-        let from_a_peer = session
+        session
             .blob(manifest_hash, limit, "the manifest", false)
             .await?;
         let accepted = async {
             let manifest = SignedManifest::decode(&self.transport.read(manifest_hash).await?)?;
-            let applied = self.accept_manifest(&manifest).await?;
-            Ok::<_, NodeError>((manifest, applied))
+            let anomalies = self.accept_manifest(&manifest).await?;
+            Ok::<_, NodeError>((manifest, anomalies))
         }
         .await;
-        let (manifest, applied) = match accepted {
+        let (manifest, anomalies) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
                 self.discard(&[manifest_hash]).await?;
@@ -282,14 +300,21 @@ impl<T: BlobTransport> Node<T> {
             tracks: manifest.manifest().tracks.len(),
         });
 
-        // 2. The revocation check. Until revocations travel by gossip (M4),
-        //    the check is a peer confirming, now and to us, that it serves
-        //    this release's manifest; an honest peer does not serve the
-        //    manifest of a release it knows to be revoked. Having the
-        //    manifest on disk already confirms nothing, so in that case a
-        //    source is asked explicitly. No answer means no check, and the
-        //    grace period keeps running.
-        let revocation_checked = from_a_peer || session.confirm(manifest_hash).await;
+        // 2. The revocation check. A manifest is only metadata and travels
+        //    freely, also for a release that has been revoked; so before
+        //    anything is fetched, played or served on its account, a source
+        //    is asked what it knows. A source that holds the revocation
+        //    hands it over, and the takedown reaches this node along with
+        //    the manifest. A source that says it knows of none is this
+        //    node's revocation check, until signed status statements exist
+        //    (ADR 0014). No answer from anyone is not a check: the grace
+        //    period keeps running. What is already on disk is never asked.
+        let status = session.revocation_status(manifest.key()).await;
+        if let Ok(Some(revocation)) = &status {
+            self.apply_revocation(revocation).await?;
+            return Err(NodeError::Revoked);
+        }
+        let revocation_checked = status.is_ok();
         if revocation_checked {
             self.state()
                 .note_revocation_check(manifest.key(), self.now());
@@ -356,7 +381,7 @@ impl<T: BlobTransport> Node<T> {
             sources: session.sources,
             hash_failures: session.hash_failures,
             revocation_checked,
-            anomaly: applied.anomaly,
+            anomalies,
             state,
         })
     }

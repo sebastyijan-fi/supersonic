@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{presets, Connection};
-use iroh::protocol::Router;
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::request::get_verified_size;
@@ -24,11 +24,12 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
-use supersonic_core::types::{Blake3Hash, PublicKey};
+use supersonic_core::revocation::MAX_REVOCATION_BYTES;
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey};
 
 use crate::transport::{
-    BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, ServeGate, SizeLimit,
-    TransportError,
+    BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, RevocationAnswer, RevocationSource,
+    ServeGate, SizeLimit, TransportError,
 };
 
 /// Default limit on the time to establish a connection to a peer.
@@ -37,6 +38,13 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default interval at which deleted blobs are reclaimed from disk.
 pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Our own protocol for asking a peer about a revocation, on plain iroh
+/// streams. One request per stream: the 32-byte artist key and the 16-byte
+/// release id. The answer is one byte: 0 for "none known", 1 followed by
+/// the signed revocation, or 2 for "cannot say".
+const STATUS_ALPN: &[u8] = b"supersonic/revocation-status/0";
+const STATUS_REQUEST_LEN: usize = 48;
 
 /// Most connections kept open for reuse.
 const MAX_CACHED_CONNECTIONS: usize = 32;
@@ -64,6 +72,9 @@ pub struct IrohBlobsConfig {
     pub reachability: Reachability,
     /// Decides which blobs may be served.
     pub gate: ServeGate,
+    /// Answers peers that ask about a revocation. By default this node
+    /// cannot say anything about any release.
+    pub revocations: RevocationSource,
     /// Limit on the time to establish a connection.
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
@@ -80,6 +91,7 @@ impl IrohBlobsConfig {
             node_key_seed,
             reachability: Reachability::Direct,
             gate,
+            revocations: Arc::new(|_| RevocationAnswer::CannotSay),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
@@ -93,9 +105,51 @@ pub struct IrohBlobs {
     store: FsStore,
     /// Open connections by peer, for reuse. Bounded; closed ones are dropped
     /// whenever the cache is touched.
-    connections: Mutex<HashMap<EndpointId, Connection>>,
+    connections: Mutex<Connections>,
     connect_timeout: Duration,
     idle_timeout: Duration,
+}
+
+/// Open connections, by peer and protocol.
+type Connections = HashMap<(EndpointId, &'static [u8]), Connection>;
+
+/// Serves [`STATUS_ALPN`].
+#[derive(Clone)]
+struct StatusHandler(RevocationSource);
+
+impl fmt::Debug for StatusHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StatusHandler")
+    }
+}
+
+impl ProtocolHandler for StatusHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            // Anything but a well-formed request gets no answer.
+            let Ok(request) = recv.read_to_end(STATUS_REQUEST_LEN).await else {
+                continue;
+            };
+            let Some((artist, release_id)) = request.split_first_chunk::<32>() else {
+                continue;
+            };
+            let Ok(release_id) = <[u8; 16]>::try_from(release_id) else {
+                continue;
+            };
+            let release = ReleaseKey {
+                artist_pubkey: PublicKey::from_bytes(*artist),
+                release_id: ReleaseId::from_bytes(release_id),
+            };
+            let answer = match (self.0)(&release) {
+                RevocationAnswer::Revoked(revocation) => [&[1u8][..], &revocation].concat(),
+                RevocationAnswer::NoneKnown => vec![0],
+                RevocationAnswer::CannotSay => vec![2],
+            };
+            send.write_all(&answer).await.ok();
+            send.finish().ok();
+        }
+        Ok(())
+    }
 }
 
 fn hash(root: Blake3Hash) -> Hash {
@@ -199,6 +253,7 @@ impl IrohBlobs {
         let blobs = BlobsProtocol::new(&store, Some(gated_events(config.gate)));
         let router = Router::builder(endpoint)
             .accept(iroh_blobs::ALPN, blobs)
+            .accept(STATUS_ALPN, StatusHandler(config.revocations))
             .spawn();
         Ok(Self {
             router,
@@ -212,15 +267,19 @@ impl IrohBlobs {
     /// The connection cache. A panic elsewhere while it was held cannot have
     /// left it inconsistent (every use is one map operation), so a poisoned
     /// lock is simply taken over.
-    fn cache(&self) -> MutexGuard<'_, HashMap<EndpointId, Connection>> {
+    fn cache(&self) -> MutexGuard<'_, Connections> {
         self.connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn connection(&self, peer: &PeerAddr) -> Result<Connection, FetchError> {
+    async fn connection(
+        &self,
+        peer: &PeerAddr,
+        alpn: &'static [u8],
+    ) -> Result<Connection, FetchError> {
         let addr = endpoint_addr(peer)?;
-        let id = addr.id;
+        let id = (addr.id, alpn);
         {
             let mut cache = self.cache();
             cache.retain(|_, connection| connection.close_reason().is_none());
@@ -228,7 +287,7 @@ impl IrohBlobs {
                 return Ok(connection.clone());
             }
         }
-        let connecting = self.router.endpoint().connect(addr, iroh_blobs::ALPN);
+        let connecting = self.router.endpoint().connect(addr, alpn);
         let connection = match tokio::time::timeout(self.connect_timeout, connecting).await {
             Ok(Ok(connection)) => connection,
             Ok(Err(error)) => return Err(FetchError::Unreachable(format!("{error:#}"))),
@@ -254,7 +313,10 @@ impl IrohBlobs {
     /// Drops a connection that failed or stalled, and closes it so that the
     /// peer's side and any stuck stream are released.
     fn abandon(&self, connection: &Connection) {
-        self.cache().remove(&connection.remote_id());
+        let id = connection.remote_id();
+        self.cache().retain(|(peer, _), cached| {
+            *peer != id || cached.stable_id() != connection.stable_id()
+        });
         connection.close(0u32.into(), b"abandoned");
     }
 
@@ -402,9 +464,46 @@ impl BlobTransport for IrohBlobs {
         Ok(())
     }
 
-    async fn probe(&self, peer: &PeerAddr, root: Blake3Hash) -> Result<u64, FetchError> {
-        let connection = self.connection(peer).await?;
-        self.verified_size(&connection, root).await
+    async fn revocation(
+        &self,
+        peer: &PeerAddr,
+        release: ReleaseKey,
+    ) -> Result<Option<Vec<u8>>, FetchError> {
+        let connection = self.connection(peer, STATUS_ALPN).await?;
+        let exchange = async {
+            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
+            let request = [
+                &release.artist_pubkey.as_bytes()[..],
+                &release.release_id.as_bytes()[..],
+            ]
+            .concat();
+            send.write_all(&request).await.map_err(|e| e.to_string())?;
+            send.finish().map_err(|e| e.to_string())?;
+            recv.read_to_end(1 + MAX_REVOCATION_BYTES)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        let answer = match self.within_idle(exchange).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => {
+                self.abandon(&connection);
+                return Err(FetchError::Unreachable(error));
+            }
+            Err(stalled) => {
+                self.abandon(&connection);
+                return Err(stalled);
+            }
+        };
+        match answer.split_first() {
+            Some((0, [])) => Ok(None),
+            Some((1, revocation)) if !revocation.is_empty() => Ok(Some(revocation.to_vec())),
+            Some((2, [])) => Err(FetchError::Unavailable(
+                "the peer cannot say whether the release is revoked".into(),
+            )),
+            _ => Err(FetchError::Tampered(
+                "not an answer to a revocation query".into(),
+            )),
+        }
     }
 
     async fn fetch(
@@ -432,7 +531,7 @@ impl BlobTransport for IrohBlobs {
         // Size first. The peer proves the blob's size by sending its last
         // chunk, which is verified against the root. Only if that size is
         // what the caller agreed to is any content requested.
-        let connection = self.connection(peer).await?;
+        let connection = self.connection(peer, iroh_blobs::ALPN).await?;
         let size = self.verified_size(&connection, root).await?;
         if !limit.allows(size) {
             return Err(FetchError::WrongSize { actual: size });

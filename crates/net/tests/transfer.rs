@@ -499,3 +499,45 @@ async fn a_range_is_fetched_read_and_passed_on_before_the_rest_is_here() {
         node.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_holders_protocol_carries_requests_and_names_who_asks() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let seen: Arc<Mutex<Vec<(PublicKey, Vec<u8>)>>> = Arc::default();
+    let log = seen.clone();
+    let a = IrohBlobs::start(IrohBlobsConfig {
+        holders: Arc::new(move |asker, request| {
+            log.lock().unwrap().push((*asker, request.to_vec()));
+            // Echo, except for one request that is not answered.
+            (request != b"nothing").then(|| [b"re: ", request].concat())
+        }),
+        ..IrohBlobsConfig::new(dir_a.path().join("blobs"), [30; 32], allow_all())
+    })
+    .await
+    .unwrap();
+    let b = node(&dir_b, 31, allow_all()).await;
+
+    assert_eq!(
+        b.holders(&a.addr(), b"hello".to_vec()).await,
+        Ok(b"re: hello".to_vec())
+    );
+    // The handler is told who asked: the key the connection proved.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![(b.addr().id(), b"hello".to_vec())]
+    );
+    // No answer is an error, not an empty answer.
+    assert!(matches!(
+        b.holders(&a.addr(), b"nothing".to_vec()).await,
+        Err(FetchError::Unavailable(_))
+    ));
+    // A request over the limit is not handed to the handler at all.
+    let before = seen.lock().unwrap().len();
+    let huge = vec![7; supersonic_core::holders::MAX_REQUEST_BYTES + 1];
+    assert!(b.holders(&a.addr(), huge).await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), before);
+    // A node that was given no handler answers nothing.
+    assert!(a.holders(&b.addr(), b"hello".to_vec()).await.is_err());
+    a.shutdown().await;
+    b.shutdown().await;
+}

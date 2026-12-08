@@ -8,7 +8,8 @@ use proptest::prelude::*;
 
 use crate::keys::SecretKey;
 use crate::manifest::{
-    Artwork, Credit, Manifest, ReleaseKind, Rendition, Track, MAX_DURATION_MS, MAX_RENDITION_BYTES,
+    max_rendition_bytes, Artwork, Credit, Manifest, ReleaseKind, Rendition, Track, MAX_BITRATE,
+    MAX_DURATION_MS,
 };
 use crate::types::{Blake3Hash, ReleaseId, Timestamp, TrackId};
 
@@ -73,8 +74,8 @@ fn arb_track(index: usize) -> impl Strategy<Value = Track> {
         1u64..=MAX_DURATION_MS,
         -6000i32..=6000,
         proptest::collection::btree_map(
-            1u32..=u32::MAX,
-            (any::<[u8; 32]>(), 1u64..=MAX_RENDITION_BYTES),
+            1u32..=MAX_BITRATE,
+            (any::<[u8; 32]>(), any::<u64>()),
             1..=3,
         ),
     )
@@ -93,7 +94,9 @@ fn arb_track(index: usize) -> impl Strategy<Value = Track> {
                         .map(|(bitrate, (root, size))| Rendition {
                             bitrate,
                             blake3_root: Blake3Hash::from_bytes(root),
-                            size,
+                            // Anywhere from 1 to the most this duration and
+                            // bitrate allow.
+                            size: 1 + size % max_rendition_bytes(duration_ms, bitrate),
                         })
                         .collect(),
                 }

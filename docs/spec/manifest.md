@@ -97,11 +97,16 @@ Rendition:
 
 | Key | Field | Type | Rules |
 |---|---|---|---|
-| 0 | `bitrate` | uint | Bits per second, 1 to 2^32-1. |
+| 0 | `bitrate` | uint | Nominal bits per second, 1 to 512 000. |
 | 1 | `blake3_root` | bytes(32) | BLAKE3 hash of the Ogg Opus file. |
-| 2 | `size` | uint | File size in bytes, 1 to 1 GiB (1 073 741 824). |
+| 2 | `size` | uint | File size in bytes, at least 1 and at most `duration_ms × bitrate / 4000 + 65 536` (integer division), with `duration_ms` of the track it belongs to. |
 
 A signed manifest MUST NOT exceed 1 MiB.
+
+The rendition size limit is twice what the nominal bitrate gives for the
+track's duration (slack for variable bitrate) plus 64 KiB for the container.
+It depends on the duration so that the limits agree with each other at any
+length, and so that a short track cannot state a huge file.
 
 Every size and count above is a hard limit. A manifest outside any of them
 is invalid and MUST be rejected before anything is allocated, requested or

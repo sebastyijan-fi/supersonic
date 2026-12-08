@@ -26,10 +26,30 @@ pub const MAX_TRACKS: usize = 512;
 pub const MAX_CREDITS: usize = 256;
 /// Most renditions of one track.
 pub const MAX_RENDITIONS: usize = 8;
-/// Largest rendition (one track at one bitrate), in bytes: 1 GiB. About 18
-/// hours at 128 kbit/s. Every size in a manifest is capped because anyone
-/// can sign a manifest: see `docs/spec/threats.md`.
-pub const MAX_RENDITION_BYTES: u64 = 1 << 30;
+/// Highest rendition bitrate, in bits per second. Opus itself stops at
+/// 510 kbit/s.
+pub const MAX_BITRATE: u32 = 512_000;
+/// Allowance for container framing and headers in a rendition, in bytes,
+/// whatever its length.
+pub const RENDITION_OVERHEAD_BYTES: u64 = 64 * 1024;
+
+/// The largest size a manifest may state for a rendition of a track of
+/// `duration_ms` at a nominal `bitrate`: twice what the bitrate alone would
+/// give, plus [`RENDITION_OVERHEAD_BYTES`].
+///
+/// The size cap follows from the duration and the bitrate rather than being
+/// a fixed number, so that it never contradicts the duration limit and so
+/// that a manifest cannot claim a three-minute track with a ten-gigabyte
+/// file. The factor of two is slack for variable bitrate: an encoder asked
+/// for 64 kbit/s may average well above it on demanding material (15% over
+/// was measured on a plain test tone with libopus).
+pub const fn max_rendition_bytes(duration_ms: u64, bitrate: u32) -> u64 {
+    // bits = ms * bit/s / 1000; bytes = bits / 8; twice that is / 4000.
+    // Saturating: with both inputs at their limits this is about 11 GB,
+    // far from overflow, but nothing here is allowed to wrap.
+    (duration_ms.saturating_mul(bitrate as u64) / 4000).saturating_add(RENDITION_OVERHEAD_BYTES)
+}
+
 /// Largest artwork image, in bytes: 16 MiB.
 pub const MAX_ARTWORK_BYTES: u64 = 16 << 20;
 /// Longest track, in milliseconds: 24 hours.
@@ -199,8 +219,12 @@ pub enum ValidationError {
     /// Artwork that is empty or larger than [`MAX_ARTWORK_BYTES`].
     #[error("artwork size must be between 1 and {MAX_ARTWORK_BYTES} bytes")]
     BadArtworkSize,
-    /// A rendition larger than [`MAX_RENDITION_BYTES`].
-    #[error("rendition larger than {MAX_RENDITION_BYTES} bytes")]
+    /// A rendition bitrate above [`MAX_BITRATE`].
+    #[error("rendition bitrate above {MAX_BITRATE} bit/s")]
+    BitrateTooHigh,
+    /// A rendition larger than its track's duration and its bitrate allow
+    /// (see [`max_rendition_bytes`]).
+    #[error("rendition larger than its duration and bitrate allow")]
     RenditionTooLarge,
     /// A gain beyond ±[`MAX_ABS_GAIN_CENTI_DB`].
     #[error("gain out of range")]
@@ -310,10 +334,13 @@ impl Manifest {
             {
                 return Err(ValidationError::EmptyRendition);
             }
+            if track.renditions.iter().any(|r| r.bitrate > MAX_BITRATE) {
+                return Err(ValidationError::BitrateTooHigh);
+            }
             if track
                 .renditions
                 .iter()
-                .any(|r| r.size > MAX_RENDITION_BYTES)
+                .any(|r| r.size > max_rendition_bytes(track.duration_ms, r.bitrate))
             {
                 return Err(ValidationError::RenditionTooLarge);
             }
@@ -877,7 +904,15 @@ mod tests {
             ValidationError::EmptyRendition,
         );
         check(
-            |m| m.tracks[0].renditions[0].size = MAX_RENDITION_BYTES + 1,
+            |m| m.tracks[0].renditions[1].bitrate = MAX_BITRATE + 1,
+            ValidationError::BitrateTooHigh,
+        );
+        check(
+            |m| {
+                let track = &mut m.tracks[0];
+                track.renditions[0].size =
+                    max_rendition_bytes(track.duration_ms, track.renditions[0].bitrate) + 1
+            },
             ValidationError::RenditionTooLarge,
         );
     }
@@ -888,7 +923,7 @@ mod tests {
     #[test]
     fn hostile_sizes_never_reach_a_signed_manifest() {
         let key = secret(1);
-        for size in [MAX_RENDITION_BYTES + 1, u64::from(u32::MAX) + 1, u64::MAX] {
+        for size in [10 << 30, u64::from(u32::MAX) + 1, u64::MAX] {
             let mut manifest = sample_manifest(&key, 1);
             manifest.tracks[0].renditions[0].size = size;
             assert_eq!(
@@ -904,17 +939,79 @@ mod tests {
                 ManifestError::Invalid(ValidationError::RenditionTooLarge)
             );
         }
-        // At the cap itself a copy can be tracked, with a small bitmap.
+        // The largest rendition any manifest can state: the longest track
+        // at the highest bitrate. A copy of it is tracked with a bitmap of
+        // well under a megabyte.
+        let largest = max_rendition_bytes(MAX_DURATION_MS, MAX_BITRATE);
+        assert_eq!(largest, 11_059_265_536);
         let mut manifest = sample_manifest(&key, 1);
         for track in &mut manifest.tracks {
-            for rendition in &mut track.renditions {
-                rendition.size = MAX_RENDITION_BYTES;
-            }
+            track.duration_ms = MAX_DURATION_MS;
+            track.renditions.truncate(1);
+            track.renditions[0].bitrate = MAX_BITRATE;
+            track.renditions[0].size = largest;
         }
-        let bitrate = manifest.tracks[0].renditions[0].bitrate;
         let signed = manifest.sign(&key).unwrap();
-        let copy = crate::copy::LocalCopy::new(&signed, bitrate).unwrap();
-        assert_eq!(copy.chunk_count(0), Some(MAX_RENDITION_BYTES / 16_384));
+        let copy = crate::copy::LocalCopy::new(&signed, MAX_BITRATE).unwrap();
+        assert_eq!(copy.chunk_count(0), Some(largest.div_ceil(16_384)));
+    }
+
+    /// The size limit follows from duration and bitrate, so the limits
+    /// cannot contradict each other, at either end.
+    #[test]
+    fn rendition_size_limit_follows_duration_and_bitrate() {
+        let key = secret(1);
+        let with = |duration_ms: u64, bitrate: u32, size: u64| {
+            let mut manifest = sample_manifest(&key, 1);
+            let track = &mut manifest.tracks[0];
+            track.duration_ms = duration_ms;
+            track.renditions.truncate(1);
+            track.renditions[0].bitrate = bitrate;
+            track.renditions[0].size = size;
+            manifest.validate()
+        };
+        let too_large = Err(ValidationError::RenditionTooLarge);
+
+        // The long edge: a 24-hour track at 128 kbit/s is 1.38 GB, which a
+        // fixed 1 GiB cap used to forbid although the duration was allowed.
+        let day = MAX_DURATION_MS;
+        let nominal = day / 1000 * 128_000 / 8;
+        assert_eq!(nominal, 1_382_400_000);
+        assert_eq!(with(day, 128_000, nominal), Ok(()));
+        assert_eq!(
+            with(day, 128_000, 2 * nominal + RENDITION_OVERHEAD_BYTES),
+            Ok(())
+        );
+        assert_eq!(
+            with(day, 128_000, 2 * nominal + RENDITION_OVERHEAD_BYTES + 1),
+            too_large
+        );
+        // Max Richter's "Sleep", eight hours, at both of our bitrates.
+        let sleep = 8 * 60 * 60 * 1000;
+        assert_eq!(with(sleep, 64_000, 230_400_000), Ok(()));
+        assert_eq!(with(sleep, 128_000, 460_800_000), Ok(()));
+
+        // The short edge: a three-minute track cannot claim a huge file.
+        let three_minutes = 180_000;
+        assert_eq!(with(three_minutes, 128_000, 2_880_000), Ok(()));
+        assert_eq!(
+            with(three_minutes, 128_000, 5_760_000 + RENDITION_OVERHEAD_BYTES),
+            Ok(())
+        );
+        assert_eq!(with(three_minutes, 128_000, 6_000_000), too_large);
+        assert_eq!(with(three_minutes, 128_000, 1 << 30), too_large);
+        // A one-millisecond track still has room for its container.
+        assert_eq!(with(1, 64_000, RENDITION_OVERHEAD_BYTES), Ok(()));
+        assert_eq!(with(1, 64_000, RENDITION_OVERHEAD_BYTES + 17), too_large);
+
+        // Variable bitrate above nominal, as measured from libopus: fine.
+        assert_eq!(with(45_000, 64_000, 415_330), Ok(()));
+        // The arithmetic cannot wrap, whatever is passed in.
+        assert_eq!(
+            max_rendition_bytes(u64::MAX, u32::MAX),
+            u64::MAX / 4000 + RENDITION_OVERHEAD_BYTES
+        );
+        assert_eq!(max_rendition_bytes(0, 0), RENDITION_OVERHEAD_BYTES);
     }
 
     #[test]

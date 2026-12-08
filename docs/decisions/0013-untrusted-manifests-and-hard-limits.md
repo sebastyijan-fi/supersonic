@@ -1,6 +1,6 @@
 # 0013 — Manifests are untrusted input: hard limits and `artwork.size`
 
-- **Status:** accepted
+- **Status:** accepted; rendition limit revised 2026-12-08
 - **Date:** 2026-12-07
 - **Milestone:** M2 (external review)
 
@@ -29,7 +29,8 @@ concrete failures, each reproduced with a test before the fix:
 
   | Field | Limit | Reasoning |
   |---|---|---|
-  | rendition `size` | 1 GiB | About 18 hours at 128 kbit/s; leaves room for higher bitrates later. Bitmap for one blob: 8 KiB. |
+  | rendition `bitrate` | 512 kbit/s | Opus stops at 510. Bounds the size limit below. |
+  | rendition `size` | `duration_ms × bitrate / 4000 + 64 KiB` | Twice the nominal size, plus the container. See the revision note. |
   | artwork `size` | 16 MiB | Generous for a cover image. |
   | `duration_ms` | 24 hours | Bounds arithmetic on durations later (plays, settlement). |
 
@@ -38,6 +39,25 @@ concrete failures, each reproduced with a test before the fix:
   after validation, so that it is checked rather than assumed.
 - The CBOR decoder reserves at most 256 array slots on the word of a length
   header and grows after that as items actually arrive.
+
+### Revision: the rendition limit follows duration and bitrate
+
+The first version capped a rendition at a fixed 1 GiB. That contradicted the
+24-hour duration limit (24 hours at 128 kbit/s is 1.38 GB), and it let a
+manifest state a three-minute track with a 1 GiB file. The limit is now
+derived: twice the nominal size for the track's duration and the
+rendition's bitrate, plus 64 KiB of container overhead.
+
+- The factor of two is slack for variable bitrate. libopus asked for
+  64 kbit/s averaged 74 on a plain test tone; nothing we have encoded came
+  near twice nominal.
+- Because the size limit now scales with the bitrate, the bitrate needs a
+  limit of its own: 512 kbit/s.
+- The largest rendition a manifest can state is therefore about 11 GB
+  (24 hours at 512 kbit/s), which costs an 84 KiB bitmap to track. A
+  maximal manifest (512 such tracks) costs about 43 MB to hold a copy of.
+  That is the worst case a single manifest can cause, and only for a peer
+  that chooses to fetch it.
 
 ## Alternatives
 
@@ -53,8 +73,8 @@ concrete failures, each reproduced with a test before the fix:
 
 - Manifests signed before this change no longer decode. There are none
   outside tests.
-- A release cannot contain a single track longer than 24 hours or larger
-  than 1 GiB per rendition.
+- A release cannot contain a single track longer than 24 hours, or a
+  rendition above 512 kbit/s or above twice its nominal size.
 - Decoding a maximal honest manifest still costs about 50 times its size in
   memory (a generic value tree). A streaming decoder would fix that; it is
   not needed at 1 MiB.

@@ -24,6 +24,6 @@ pub use iroh_backend::{
     DEFAULT_IDLE_TIMEOUT,
 };
 pub use transport::{
-    ArtistSource, BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, PeerAddrError,
-    RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
+    ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, PeerAddr,
+    PeerAddrError, RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
 };

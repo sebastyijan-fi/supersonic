@@ -25,13 +25,14 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
+use supersonic_core::holders::{MAX_ANSWER_BYTES, MAX_REQUEST_BYTES};
 use supersonic_core::identity::MAX_CHAIN_MESSAGE_BYTES;
 use supersonic_core::revocation::MAX_REVOCATION_BYTES;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 
 use crate::transport::{
-    ArtistSource, BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, RevocationAnswer,
-    RevocationSource, ServeGate, SizeLimit, TransportError,
+    ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, PeerAddr,
+    RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
 };
 
 /// Default limit on the time to establish a connection to a peer.
@@ -60,6 +61,12 @@ const STATUS_REQUEST_LEN: usize = 48;
 /// one byte: 0 for "unknown here", or 1 followed by a chain message (the
 /// genesis document and the profiles of the branch the peer holds).
 const ARTIST_ALPN: &[u8] = b"supersonic/artist/0";
+
+/// Our own protocol for telling an artist's origin what this node holds
+/// and asking it who holds a blob. One request per stream, answered on
+/// the same stream; both are the messages of `supersonic_core::holders`.
+/// A request that is not answered gets an empty answer.
+const HOLDERS_ALPN: &[u8] = b"supersonic/holders/0";
 
 /// Most connections kept open for reuse.
 const MAX_CACHED_CONNECTIONS: usize = 32;
@@ -93,6 +100,8 @@ pub struct IrohBlobsConfig {
     /// Answers peers that ask about an artist's identity. By default this
     /// node knows no artist.
     pub artists: ArtistSource,
+    /// Answers the holders protocol. By default nothing is answered.
+    pub holders: HolderService,
     /// Limit on the time to establish a connection.
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
@@ -111,6 +120,7 @@ impl IrohBlobsConfig {
             gate,
             revocations: Arc::new(|_| RevocationAnswer::CannotSay),
             artists: Arc::new(|_| None),
+            holders: Arc::new(|_, _| None),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
@@ -194,6 +204,33 @@ impl ProtocolHandler for ArtistHandler {
             let answer = match (self.0)(&ArtistId::from_bytes(artist)) {
                 Some(message) => [&[1u8][..], &message].concat(),
                 None => vec![0],
+            };
+            send.write_all(&answer).await.ok();
+            send.finish().ok();
+        }
+        Ok(())
+    }
+}
+
+/// Serves [`HOLDERS_ALPN`].
+#[derive(Clone)]
+struct HoldersHandler(HolderService);
+
+impl fmt::Debug for HoldersHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HoldersHandler")
+    }
+}
+
+impl ProtocolHandler for HoldersHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        // The key the peer proved it holds when it connected.
+        let asker = PublicKey::from_bytes(*connection.remote_id().as_bytes());
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            // A request over the limit is not read to its end.
+            let answer = match recv.read_to_end(MAX_REQUEST_BYTES).await {
+                Ok(request) => (self.0)(&asker, &request).unwrap_or_default(),
+                Err(_) => Vec::new(),
             };
             send.write_all(&answer).await.ok();
             send.finish().ok();
@@ -305,6 +342,7 @@ impl IrohBlobs {
             .accept(iroh_blobs::ALPN, blobs)
             .accept(STATUS_ALPN, StatusHandler(config.revocations))
             .accept(ARTIST_ALPN, ArtistHandler(config.artists))
+            .accept(HOLDERS_ALPN, HoldersHandler(config.holders))
             .spawn();
         Ok(Self {
             router,
@@ -732,6 +770,32 @@ impl BlobTransport for IrohBlobs {
             _ => Err(FetchError::Tampered(
                 "not an answer to an artist query".into(),
             )),
+        }
+    }
+
+    async fn holders(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>, FetchError> {
+        let connection = self.connection(peer, HOLDERS_ALPN).await?;
+        let exchange = async {
+            let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
+            send.write_all(&request).await.map_err(|e| e.to_string())?;
+            send.finish().map_err(|e| e.to_string())?;
+            recv.read_to_end(MAX_ANSWER_BYTES)
+                .await
+                .map_err(|e| e.to_string())
+        };
+        match self.within_idle(exchange).await {
+            Ok(Ok(answer)) if answer.is_empty() => Err(FetchError::Unavailable(
+                "the peer does not answer that".into(),
+            )),
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(error)) => {
+                self.abandon(&connection);
+                Err(FetchError::Unreachable(error))
+            }
+            Err(stalled) => {
+                self.abandon(&connection);
+                Err(stalled)
+            }
         }
     }
 

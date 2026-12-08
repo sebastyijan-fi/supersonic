@@ -191,6 +191,13 @@ pub type RevocationSource = Arc<dyn Fn(&ReleaseKey) -> RevocationAnswer + Send +
 /// if the artist is unknown here.
 pub type ArtistSource = Arc<dyn Fn(&ArtistId) -> Option<Vec<u8>> + Send + Sync>;
 
+/// Answers a request on the holders protocol (an announcement, a
+/// withdrawal or a lookup, as `supersonic_core::holders` encodes them)
+/// from the peer with the given key, which the transport has
+/// authenticated. `None`: no answer; the request was not understood or
+/// is not one this node answers.
+pub type HolderService = Arc<dyn Fn(&PublicKey, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What the local store holds of one blob.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalBlob {
@@ -341,6 +348,15 @@ pub trait BlobTransport: Send + Sync {
         limit: SizeLimit,
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> impl Future<Output = Result<FetchStats, FetchError>> + Send;
+
+    /// Sends a peer one request on the holders protocol and returns its
+    /// answer, undecoded and unverified: at most the largest answer core
+    /// allows. The peer learns this node's key from the connection.
+    fn holders(
+        &self,
+        peer: &PeerAddr,
+        request: Vec<u8>,
+    ) -> impl Future<Output = Result<Vec<u8>, FetchError>> + Send;
 
     /// Like [`BlobTransport::fetch`], for the bytes in `range` only (as far
     /// as the blob goes): what a player asks for as it plays. The transport

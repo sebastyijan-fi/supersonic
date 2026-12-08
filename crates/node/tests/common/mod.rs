@@ -88,8 +88,14 @@ impl TestClock {
 }
 
 pub async fn open(dir: &Path, clock: &TestClock) -> Node {
+    open_rotating(dir, clock, supersonic_node::DEFAULT_KEY_ROTATION_SECS).await
+}
+
+#[allow(dead_code)]
+pub async fn open_rotating(dir: &Path, clock: &TestClock, key_rotation_secs: u64) -> Node {
     let clock = clock.0.clone();
     Node::open(NodeConfig {
+        key_rotation_secs,
         clock: Arc::new(move || Timestamp(clock.load(Ordering::SeqCst))),
         // Short, so that tests of failure do not wait long.
         connect_timeout: Duration::from_millis(1500),

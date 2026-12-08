@@ -1,0 +1,75 @@
+//! A listener's node replaces its network identity when it is a week old
+//! (ADR 0021); an origin's stays.
+//!
+//! All keys here are TEST-ONLY, derived from fixed public seeds.
+
+mod common;
+
+use common::*;
+use supersonic_node::DEFAULT_KEY_ROTATION_SECS;
+
+const DAY: u64 = 24 * 60 * 60;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listeners_identity_lasts_a_week_and_an_origins_stays() {
+    assert_eq!(DEFAULT_KEY_ROTATION_SECS, 7 * DAY);
+    let tmp = tempfile::tempdir().unwrap();
+    let start = RELEASE_AT + 10;
+    let clock = TestClock::at(start);
+    let release = make_release(&tmp.path().join("src"), RELEASE_AT);
+    let hash = release.manifest.hash();
+    let artist_node = origin(&tmp.path().join("origin"), &clock, &release).await;
+    let origin_id = artist_node.addr().id();
+
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    let first = listener.addr().id();
+    listener
+        .fetch(hash, &[artist_node.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    listener.shutdown().await;
+
+    // Six days on: the same identity.
+    clock.set(start + 7 * DAY - 1);
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    assert_eq!(listener.addr().id(), first);
+    listener.shutdown().await;
+
+    // A week on: a new one. What the node holds is untouched.
+    clock.set(start + 7 * DAY);
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    let second = listener.addr().id();
+    assert_ne!(second, first);
+    assert!(listener.copy_state(hash, 128_000).is_some());
+    listener.shutdown().await;
+
+    // The week counts from the new identity, not the first.
+    clock.set(start + 13 * DAY);
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    assert_eq!(listener.addr().id(), second);
+    listener.shutdown().await;
+
+    // A clock that went backwards does not make an identity due.
+    clock.set(start);
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    assert_eq!(listener.addr().id(), second);
+    listener.shutdown().await;
+
+    // The node that holds the artist's key is an origin: its address is in
+    // the artist's profile, and it keeps its identity.
+    artist_node.shutdown().await;
+    clock.set(start + 400 * DAY);
+    let artist_node = open(&tmp.path().join("origin"), &clock).await;
+    assert_eq!(artist_node.addr().id(), origin_id);
+    artist_node.shutdown().await;
+
+    // Rotation switched off.
+    clock.set(start);
+    let fixed = open_rotating(&tmp.path().join("fixed"), &clock, 0).await;
+    let id = fixed.addr().id();
+    fixed.shutdown().await;
+    clock.set(start + 400 * DAY);
+    let fixed = open_rotating(&tmp.path().join("fixed"), &clock, 0).await;
+    assert_eq!(fixed.addr().id(), id);
+    fixed.shutdown().await;
+}

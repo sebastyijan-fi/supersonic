@@ -185,6 +185,43 @@ pub(crate) fn load_or_create_seed(
     }
 }
 
+/// Replaces the node's network identity with a new one, if it is older
+/// than `period_secs` (ADR 0021): no peer, and no origin that lists this
+/// node as a holder, then knows the node for longer than that. Returns
+/// whether it was replaced.
+///
+/// When the identity was made is kept beside it in `node.key.since`. An
+/// identity of unknown age, or made in the future, counts as made now.
+pub(crate) fn rotate_seed_if_due(path: &Path, period_secs: u64, now: u64) -> io::Result<bool> {
+    let since_path = path.with_extension("key.since");
+    let since = fs::read_to_string(&since_path)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|since| *since <= now);
+    let Some(since) = since else {
+        write_atomic(&since_path, now.to_string().as_bytes())?;
+        return Ok(false);
+    };
+    if period_secs == 0 || now - since < period_secs {
+        return Ok(false);
+    }
+    let seed = Zeroizing::new(random_seed());
+    let temp = temp_path(path);
+    let written =
+        write_new(&temp, &seed_to_hex(&seed)[..], true).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        fs::remove_file(&temp).ok();
+    }
+    written?;
+    write_atomic(&since_path, now.to_string().as_bytes())?;
+    Ok(true)
+}
+
+/// Whether the data directory holds any artist's key.
+pub(crate) fn holds_artist_keys(data_dir: &Path) -> io::Result<bool> {
+    Ok(!files_in(&data_dir.join("artist-keys"), "key")?.is_empty())
+}
+
 fn artist_key_path(data_dir: &Path, public: &PublicKey) -> PathBuf {
     data_dir.join("artist-keys").join(format!("{public}.key"))
 }

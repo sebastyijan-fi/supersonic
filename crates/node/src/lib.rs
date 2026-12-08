@@ -77,6 +77,11 @@ pub struct NodeConfig {
     pub idle_timeout: Duration,
     /// How often deleted blobs are reclaimed from disk.
     pub gc_interval: Duration,
+    /// After how many seconds the node replaces its network identity with
+    /// a new one, when it next starts (ADR 0021). 0: never. A node that
+    /// holds an artist's key keeps its identity whatever this says: it
+    /// is an origin, and its address is in the artist's profile.
+    pub key_rotation_secs: u64,
 }
 
 impl NodeConfig {
@@ -91,9 +96,13 @@ impl NodeConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             gc_interval: DEFAULT_GC_INTERVAL,
+            key_rotation_secs: DEFAULT_KEY_ROTATION_SECS,
         }
     }
 }
+
+/// How long a node keeps one network identity: a week (ADR 0021).
+pub const DEFAULT_KEY_ROTATION_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Why a node operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -238,11 +247,17 @@ impl Node<IrohBlobs> {
     pub async fn open(config: NodeConfig) -> Result<Self, NodeError> {
         std::fs::create_dir_all(&config.data_dir)?;
         let mut quarantined = Vec::new();
-        let node_key_seed = storage::load_or_create_seed(
-            &config.data_dir,
-            &config.data_dir.join("node.key"),
-            &mut quarantined,
-        )?;
+        let key_path = config.data_dir.join("node.key");
+        let mut node_key_seed =
+            storage::load_or_create_seed(&config.data_dir, &key_path, &mut quarantined)?;
+        // A listener's identity is replaced when it is old (ADR 0021). An
+        // origin's is what its artist's profile names, and stays.
+        let rotates = !storage::holds_artist_keys(&config.data_dir)?;
+        let period = if rotates { config.key_rotation_secs } else { 0 };
+        if storage::rotate_seed_if_due(&key_path, period, (config.clock)().0)? {
+            node_key_seed =
+                storage::load_or_create_seed(&config.data_dir, &key_path, &mut quarantined)?;
+        }
         let state = Arc::new(Mutex::new(State::new(config.revocation_grace_secs)));
 
         // The serve gate: every incoming request is decided by core state.

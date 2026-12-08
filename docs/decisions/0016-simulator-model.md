@@ -76,10 +76,26 @@ release or from a peer that knows the release is revoked.
   1 / (e^epsilon + 1); the flips are fixed per device. Neighbours are then
   chosen by the estimated overlap, and the report gives the error of that
   estimate.
-- **Holder lookup** (a switch, not in the protocol): a tracker names a
-  few online devices that hold a track when no neighbour does. It was
-  added because the baseline showed that most misses are tracks which
-  some online device holds. Who would run the tracker is an open question.
+- **Holder lookup** (switches, not in the protocol). When no neighbour
+  has a track, the peer looks further, and fetches from up to three
+  holders it is given. It was added because the baseline showed that most
+  misses are tracks which some online device holds. Four ways are
+  modelled, and what each would reveal in a real network differs more
+  than what it finds:
+
+  | Way | In the simulator | Who would learn what |
+  |---|---|---|
+  | `tracker` | One party has a perfect, instant index of which online device holds which whole track. | The tracker learns every device's cache as it changes, which is its listening history in all but play counts, and every request. This is data the project decided not to collect. |
+  | `origin` | The same index, held per artist by the artist's origin; no answer while that origin is down. | Each artist learns which devices hold that artist's music, and who asks for it. Nobody sees a whole library. An origin already sees who fetches from it. |
+  | `dht` | The same holders, found in 600 ms; a device stays listed for an hour after it goes offline. | Anyone who asks the table learns which addresses hold a track; a library can be reconstructed by asking for every track. No single collector, and no access control at all. |
+  | `cohort` | 30 more online devices of the peer's cohort are asked directly (any devices, if it has no cohort). | 30 more devices learn one track the peer wants. Nobody learns what anyone holds, except by answering yes. |
+
+  In all four a holder that is named learns what the peer wants, as a
+  neighbour does today. The index is perfect and current in the first
+  three; a real one lags.
+- **Hybrid start** (a switch): when the neighbours have said no, the
+  origin is asked for the first two chunks at the same moment as the
+  lookup starts; the rest of the track comes from the holders found.
 - **The server.** It appears three times: it lists releases (and delists a
   revoked one at once), it hands a peer random online peers to choose
   neighbours from, and, when switched on, it assigns cohorts and publishes
@@ -102,6 +118,10 @@ release or from a peer that knows the release is revoked.
   flatter the mesh a little for a particular track. The share of requests
   that found no online holder, by contrast, is counted per track: no
   online listener device held all of that track at the bitrate wanted.
+- **Freshness.** A device serves a release for `grace_hours` after its
+  last revocation check and checks every `refresh_hours`, and also
+  whenever it comes online. The longest a revoked release can still be
+  served by a device that has not heard is the grace period.
 - **Fetch window** (a switch): the player keeps 35 seconds ahead, so a
   skipped play fetches only its start. Bytes are modelled; the pacing of
   the top-ups is not (a full play still arrives in one transfer). Radio
@@ -203,7 +223,7 @@ cannot be tried at this size; the cohorts here have a minimum of 20.
 - A full run handles about 4.5 million events in about 90 seconds (some
   50,000 events a second on one core of an ordinary desktop) and needs
   2.3 GB, because every peer verifies and keeps real manifests. The suite
-  of 55 runs takes about half an hour on three cores.
+  of about 90 runs takes over an hour on three cores.
 - Not modelled, and so not answered by M3: choosing chunks rarest-first
   around a release, devices that trickle data to hold a requester up,
   attackers who return under new keys, and the repair traffic of an

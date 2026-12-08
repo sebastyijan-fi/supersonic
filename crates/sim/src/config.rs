@@ -21,6 +21,51 @@ pub enum Overlay {
     Cohort,
 }
 
+/// How a peer finds a device that holds a track when none of its
+/// neighbours does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// It does not: it goes to the artist's origin.
+    None,
+    /// It asks one tracker, which knows which online device holds which
+    /// track.
+    Tracker,
+    /// It asks the artist's origin, which knows that for the artist's own
+    /// releases only, and cannot answer while it is down.
+    Origin,
+    /// It looks in a distributed hash table where holders leave records.
+    /// Slower, and a record outlives its device going offline.
+    Dht,
+    /// It asks more devices of its own cohort (any devices, if it has no
+    /// cohort) whether they have the track.
+    Cohort,
+}
+
+impl Setting for Lookup {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "none" => Ok(Lookup::None),
+            "tracker" => Ok(Lookup::Tracker),
+            "origin" => Ok(Lookup::Origin),
+            "dht" => Ok(Lookup::Dht),
+            "cohort" => Ok(Lookup::Cohort),
+            _ => Err(format!(
+                "`{text}` is not none, tracker, origin, dht or cohort"
+            )),
+        }
+    }
+    fn show(&self) -> String {
+        match self {
+            Lookup::None => "none",
+            Lookup::Tracker => "tracker",
+            Lookup::Origin => "origin",
+            Lookup::Dht => "dht",
+            Lookup::Cohort => "cohort",
+        }
+        .into()
+    }
+}
+
 /// A value that can be read from and written to a scenario file.
 pub trait Setting: Sized {
     /// Parses the text after `=`.
@@ -326,12 +371,27 @@ scenario! {
         /// Whether a peer behind a hard NAT asks peers it can reach directly
     /// before peers it would need a relay for.
     nat_aware: bool = false,
-        /// Whether a peer can ask a tracker which online devices hold a
-    /// track, and fetch from them when none of its neighbours has it.
-    /// The tracker learns who holds and who asks for what.
-    holder_lookup: bool = false,
-    /// How many holders the tracker names.
+            /// How a peer finds a holder when none of its neighbours has the
+    /// track. Not in the protocol today.
+    holder_lookup: Lookup = Lookup::None,
+    /// How many holders a lookup names at most.
     lookup_holders: u64 = 3,
+    /// How long a lookup in the hash table takes.
+    dht_lookup_ms: u64 = 600,
+    /// How long a holder's record stays in the hash table after the
+    /// device went offline.
+    dht_record_minutes: u64 = 60,
+    /// How many devices beyond its neighbours a peer asks in a cohort
+    /// lookup.
+    cohort_ask: u64 = 30,
+    /// With a lookup: whether the first chunks come from the artist's
+    /// origin at once, while the lookup runs, and the rest from the
+    /// holders it finds.
+    hybrid_start: bool = false,
+    /// How long after its last revocation check a device goes on serving
+    /// a release. Also the longest a revoked release can still be served
+    /// by a device that has not heard.
+    grace_hours: u64 = 24,
     /// Whether the scored eviction policies get the server's daily
     /// estimates (replicas, holder weight, demand). Without them a peer
     /// goes by what its neighbours hold.
@@ -481,6 +541,7 @@ impl Scenario {
             "warmup_days must be less than days",
         )?;
         need(self.sketch_epsilon <= 3, "sketch_epsilon must be 0 to 3")?;
+        need(self.grace_hours >= 1, "grace_hours must be at least 1")?;
         need(
             self.demand_full_plays_per_week >= 1,
             "demand_full_plays_per_week must be at least 1",

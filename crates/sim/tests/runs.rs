@@ -1,6 +1,6 @@
 //! Whole runs: reproducible, internally consistent, and fair to compare.
 
-use supersonic_sim::config::{Overlay, Scenario};
+use supersonic_sim::config::{Lookup, Overlay, Scenario};
 use supersonic_sim::engine::Sim;
 use supersonic_sim::metrics::{Metrics, FALLBACK, ORIGIN, PEER};
 use supersonic_sim::report;
@@ -286,7 +286,29 @@ fn the_other_switches_keep_the_books() {
             ..scenario.clone()
         },
         Scenario {
-            holder_lookup: true,
+            holder_lookup: Lookup::Tracker,
+            ..scenario.clone()
+        },
+        Scenario {
+            holder_lookup: Lookup::Origin,
+            hybrid_start: true,
+            ..scenario.clone()
+        },
+        Scenario {
+            holder_lookup: Lookup::Dht,
+            hybrid_start: true,
+            hedge: 2,
+            ..scenario.clone()
+        },
+        Scenario {
+            holder_lookup: Lookup::Cohort,
+            overlay: Overlay::Cohort,
+            cohort_min_size: 5,
+            ..scenario.clone()
+        },
+        Scenario {
+            grace_hours: 72,
+            refresh_hours: 24,
             ..scenario.clone()
         },
         Scenario {

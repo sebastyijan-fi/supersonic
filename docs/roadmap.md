@@ -33,7 +33,9 @@ milestone starts. This file is a list, not a design: the designs live in
 | Supply and demand | Upload capacity against demand at the busiest hour; share of requests with no online holder, by popularity. |
 | Hostile peers | Devices that send bad chunks, at 0.5%, 5% and 20%. |
 | Release night | A separate coarse model of a crowd on one new track, with and without serving incomplete copies. |
-| Holder lookup | Not proposed beforehand: added because the baseline showed most misses are tracks some online device holds. |
+| Holder lookup | Not proposed beforehand: added because the baseline showed most misses are tracks some online device holds. Four ways compared (one tracker, the artist's origin, a hash table, asking more of the cohort), with what each reveals, and each with the start of the track coming from the origin while the lookup runs. |
+| Freshness | Grace period of 24 h, 72 h and 7 days against a refresh every 1, 6 and 24 hours: peer share against the longest a revoked release can still be served. |
+| Spread | The baseline, two lookup variants and everything together with five seeds each; confidence intervals for the headline numbers. |
 | Baseline | The default run is the protocol as built. Taste overlay, hedging, prefetch, cohorts, rarity eviction and the fallback origin are switches, each reported as a difference from it. |
 
 The simulator models these. Building them into `net` and `node` is M4.
@@ -46,7 +48,7 @@ The simulator models these. Building them into `net` and `node` is M4.
 | M4 | Hedged head fetch | The start of a track from two peers at once. |
 | M4 | Queue prefetch | The start of the next few queued tracks. |
 | M4 | Revocation set reconciliation between peers | Range-based set reconciliation (as in Negentropy and Willow): sorted items, a fingerprint per range, recursion into ranges that differ. ADR before coding, on the fingerprint: XOR of hashes is broken by linear algebra; a sum mod 2^256 is open to generalised-birthday (Wagner) attacks when an attacker can add many elements, and here anyone can mint keys and revoke their own fake releases; an elliptic-curve multiset hash (Ristretto255) rests on discrete log but costs CPU. To evaluate as well: hashing elements with a nonce fresh to each session before summing, so that a collision cannot be prepared in advance. A collision hides a revocation between one pair of peers; gossip and checkpoints limit the damage. Read Meyer's RBSR paper and the Negentropy design notes first. |
-| M4 | Holder lookup | A way to find a device that holds a track when no neighbour does. M3's largest single effect. Who answers (the artist's origin, the service, a DHT) and what that party learns need an ADR. |
+| M4 | Holder lookup | A way to find a device that holds a track when no neighbour does. M3's largest single effect. Who answers decides what is revealed: one tracker would hold every device's cache, which is listening history in all but name; the artist's origin sees only its own artist's holders; a hash table shows holders to anyone; asking the cohort reveals least and finds least. ADR 0016 has the comparison; the choice needs its own ADR. With it: the start of the track from the origin while the lookup runs. |
 | M4 | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
 | M4 | Peer selection against free identities | Rejecting a peer after one bad chunk does not keep an attacker away: keys are free. Prefer established, long-lived, same-cohort peers; cap how many unknown peers one fetch uses; drop a peer whose throughput stays under twice the bitrate for 1 to 2 seconds. |
 | M4 | Eclipse resistance of the gossip overlay | See `spec/threats.md`. |

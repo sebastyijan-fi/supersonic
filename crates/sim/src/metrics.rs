@@ -154,8 +154,10 @@ pub struct Metrics {
     pub cell_wakeups: u64,
     /// See `cell_network_plays`.
     pub cell_bytes: u64,
-    /// Times a tracker was asked who holds a track.
+    /// Times a lookup for holders of a track was made.
     pub lookups: u64,
+    /// Bytes of track starts fetched from origins while a lookup ran.
+    pub hybrid_head_bytes: u64,
     /// Second requests sent because the first had not delivered in time.
     pub hedges_fired: u64,
 }

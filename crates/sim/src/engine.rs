@@ -7,7 +7,7 @@
 //! to keep as a neighbour and whom to ask first are core's policies. The
 //! simulator supplies the network, the clock and the listeners.
 
-use crate::config::{Overlay, Scenario};
+use crate::config::{Lookup, Overlay, Scenario};
 use crate::metrics::{split, Day, Metrics, Takedown, FALLBACK, ORIGIN, PEER};
 use crate::rng::{mix, Rng};
 use crate::world::{timestamp, Class, Ms, World, DAY, HOUR, MINUTE};
@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use supersonic_core::cache::{self, Entry, Eviction};
 use supersonic_core::chunk::CHUNK_SIZE;
-use supersonic_core::copy::{CopyContext, LocalCopy, DEFAULT_REVOCATION_GRACE_SECS};
+use supersonic_core::copy::{CopyContext, LocalCopy};
 use supersonic_core::fetch::{self, SourceClass};
 use supersonic_core::fixed;
 use supersonic_core::manifest::SignedManifest;
@@ -215,6 +215,8 @@ pub struct Sim {
     sketch_salt: Vec<u64>,
     /// If set, a fetch stops once this many bytes of the track are held.
     limit: Option<u64>,
+    /// How long the last search for sources took before any lookup.
+    ask_delay: Ms,
     cohort: Vec<usize>,
     takedown_of: BTreeMap<usize, usize>,
     metrics: Metrics,
@@ -275,6 +277,7 @@ impl Sim {
                 .collect(),
             sketch_salt: (0..256).map(|i| mix(scenario.seed, &[12, i])).collect(),
             limit: None,
+            ask_delay: 0,
             cohort: vec![GENERAL; listeners],
             takedown_of: BTreeMap::new(),
             metrics: Metrics {
@@ -952,7 +955,7 @@ impl Sim {
             } else {
                 known.last_check
             },
-            revocation_grace_secs: DEFAULT_REVOCATION_GRACE_SECS,
+            revocation_grace_secs: self.scenario.grace_hours * 3600,
         }
     }
 
@@ -1380,35 +1383,80 @@ impl Sim {
             slowest
         };
         let mut delay = delay;
-        if self.scenario.holder_lookup && out.is_empty() {
-            // No neighbour has it: the tracker, asked at the same time,
-            // names a few online devices that do. Where it starts in its
-            // list varies, so that the load is spread.
-            let index = release * 2 + bitrate;
-            let count = self.holders[index].len();
+        self.ask_delay = delay;
+        let lookup = self.scenario.holder_lookup;
+        let origin = self.origin_of(self.world.releases[release].artist);
+        let answered = match lookup {
+            Lookup::None => false,
+            Lookup::Origin => self.is_online(origin),
+            _ => true,
+        };
+        if answered && out.is_empty() {
+            // No neighbour has it: look further. Where a list is started
+            // varies, so that the load is spread.
             let start = mix(
                 self.scenario.seed,
                 &[17, peer as u64, release as u64, self.now],
             ) as usize;
-            for step in 0..count {
-                let holder = self.holders[index][(start % count + step) % count] as usize;
-                if holder != peer
-                    && Some(holder) != exclude
-                    && self.is_online(holder)
-                    && self.has_track(holder, release, bitrate, track)
-                {
-                    out.push((holder, SourceClass::KnownHolder));
-                    if out.len() as u64 == self.scenario.lookup_holders {
+            let most = self.scenario.lookup_holders as usize;
+            let own_delay = self.link(peer).2;
+            if lookup == Lookup::Cohort {
+                // Ask more devices that are online, of the same cohort if
+                // the peer has one. Each of them learns what it wants.
+                let count = self.online.len();
+                let mut asked_more = 0;
+                for step in 0..count {
+                    if asked_more == self.scenario.cohort_ask {
                         break;
                     }
+                    let other = self.online[(start % count + step) % count];
+                    if other == peer
+                        || Some(other) == exclude
+                        || self.peers[peer].neighbours.contains(&other)
+                        || (self.cohort[peer] != GENERAL && self.cohort[other] != self.cohort[peer])
+                    {
+                        continue;
+                    }
+                    asked_more += 1;
+                    if out.len() < most && self.has_track(other, release, bitrate, track) {
+                        out.push((other, SourceClass::KnownHolder));
+                    }
                 }
+                self.metrics.ask_disclosures += asked_more;
+                // A connection and a question to devices on home networks.
+                delay += 4 * (own_delay + self.scenario.wifi_delay_ms);
+            } else {
+                let index = release * 2 + bitrate;
+                let count = self.holders[index].len();
+                let record = self.scenario.dht_record_minutes * MINUTE;
+                for step in 0..count {
+                    let holder = self.holders[index][(start % count + step) % count] as usize;
+                    // A tracker or an origin knows who is online; a
+                    // record in a hash table lingers.
+                    let listed = self.is_online(holder)
+                        || (lookup == Lookup::Dht
+                            && self.now.saturating_sub(self.last_offline[holder]) <= record);
+                    if holder != peer
+                        && Some(holder) != exclude
+                        && listed
+                        && self.has_track(holder, release, bitrate, track)
+                    {
+                        out.push((holder, SourceClass::KnownHolder));
+                        if out.len() == most {
+                            break;
+                        }
+                    }
+                }
+                delay += if lookup == Lookup::Dht {
+                    self.scenario.dht_lookup_ms
+                } else {
+                    2 * (own_delay + self.scenario.origin_delay_ms)
+                };
             }
             self.metrics.lookups += 1;
-            delay = delay.max(2 * (self.link(peer).2 + self.scenario.origin_delay_ms));
         }
         self.metrics.ask_disclosures += asked;
         self.metrics.asks += u64::from(asked > 0);
-        let origin = self.origin_of(self.world.releases[release].artist);
         if Some(origin) != exclude {
             out.push((origin, SourceClass::Origin));
         }
@@ -1529,6 +1577,43 @@ impl Sim {
         let plan = fetch::plan(&candidates);
         let head = (self.scenario.head_chunks * CHUNK_SIZE)
             .min(self.world.releases[release].tracks[track].size[bitrate]);
+        // With a hybrid start the origin sends the first chunks at once,
+        // while the lookup that found these holders was still running.
+        let mut head_start: Option<Ms> = None;
+        if mode == Mode::Play
+            && self.scenario.hybrid_start
+            && plan
+                .first()
+                .is_some_and(|&(_, class)| class == SourceClass::KnownHolder)
+        {
+            let origin = self.origin_of(self.world.releases[release].artist);
+            match self.attempt(
+                peer,
+                origin,
+                SourceClass::Origin,
+                release,
+                bitrate,
+                track,
+                &mut need_manifest,
+            ) {
+                Attempt::Serves(cost) => {
+                    let rate = self.rate(origin, peer);
+                    let have = self
+                        .held(peer, release, bitrate)
+                        .map_or(0, |h| h.have[track]);
+                    let bytes = head.saturating_sub(have);
+                    self.account(peer, origin, SourceClass::Origin, release, bitrate, bytes);
+                    self.metrics.hybrid_head_bytes += bytes;
+                    self.grant(peer, release, bitrate, track, bytes);
+                    head_start = Some(self.ask_delay + cost + CHUNK_SIZE * 8 / rate);
+                }
+                Attempt::Revoked => return None,
+                Attempt::Fails(_) => {}
+            }
+        }
+        let started = |first: Ms, class: SourceClass| {
+            head_start.map_or((first, class), |at| (at, SourceClass::Origin))
+        };
         let mut next = 0;
         let width = if mode == Mode::Play {
             fetch::hedge_width(&plan, self.scenario.hedge as usize)
@@ -1600,7 +1685,7 @@ impl Sim {
                     class,
                     elapsed + begins,
                 );
-                return Some((elapsed + first, class));
+                return Some(started(elapsed + first, class));
             }
             elapsed += failed_by;
         }
@@ -1639,13 +1724,13 @@ impl Sim {
                             elapsed + cost,
                         );
                     }
-                    return Some((first, class));
+                    return Some(started(first, class));
                 }
                 Attempt::Fails(cost) => elapsed += cost,
                 Attempt::Revoked => return None,
             }
         }
-        None
+        head_start.map(|at| (at, SourceClass::Origin))
     }
 
     /// Starts sending what the peer still lacks of a track, `delay` from

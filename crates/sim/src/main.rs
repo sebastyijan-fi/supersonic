@@ -49,6 +49,9 @@ const FIFTY_ARTISTS: &[(&str, &str)] = &[
     ("new_release_every_days", "45"),
 ];
 
+const LOOKUP_COHORT: &[(&str, &str)] = &[("overlay", "cohort"), ("holder_lookup", "cohort")];
+const TRACKER_HYBRID: &[(&str, &str)] = &[("holder_lookup", "tracker"), ("hybrid_start", "true")];
+const ORIGIN_HYBRID: &[(&str, &str)] = &[("holder_lookup", "origin"), ("hybrid_start", "true")];
 const SLOW_PEERS: &[(&str, &str)] = &[("slow_peer_percent", "20"), ("slow_client_percent", "0")];
 const SLOW_PEERS_HEDGED: &[(&str, &str)] = &[
     ("slow_peer_percent", "20"),
@@ -127,13 +130,51 @@ const SUITE: &[Run] = &[
         false,
     ),
     ("gossip", &[("control_gossip", "true")], false),
-    // Not proposed by anyone but suggested by the baseline's result:
-    // most misses are tracks that some online device holds.
-    ("holder-lookup", &[("holder_lookup", "true")], false),
+    // Suggested by the baseline's result: most misses are tracks that
+    // some online device holds. Four ways of finding it, and each with
+    // the start of the track coming from the origin meanwhile.
+    ("lookup-tracker", &[("holder_lookup", "tracker")], false),
+    ("lookup-origin", &[("holder_lookup", "origin")], false),
+    ("lookup-dht", &[("holder_lookup", "dht")], false),
+    ("lookup-cohort", LOOKUP_COHORT, false),
+    ("lookup-tracker-hybrid", TRACKER_HYBRID, false),
+    ("lookup-origin-hybrid", ORIGIN_HYBRID, false),
+    (
+        "lookup-dht-hybrid",
+        &[("holder_lookup", "dht"), ("hybrid_start", "true")],
+        false,
+    ),
     // Everything together, with either way of finding peers.
     ("all", &[], true),
     ("all-sketch", &[("overlay", "sketch")], true),
-    ("all-holder-lookup", &[("holder_lookup", "true")], true),
+    ("all-lookup-tracker-hybrid", TRACKER_HYBRID, true),
+    ("all-lookup-origin-hybrid", ORIGIN_HYBRID, true),
+    // How long a device serves without a fresh revocation check, and how
+    // often it checks. The baseline is 24 h and 6 h.
+    ("grace-24h-refresh-1h", &[("refresh_hours", "1")], false),
+    ("grace-24h-refresh-24h", &[("refresh_hours", "24")], false),
+    (
+        "grace-72h-refresh-1h",
+        &[("grace_hours", "72"), ("refresh_hours", "1")],
+        false,
+    ),
+    ("grace-72h-refresh-6h", &[("grace_hours", "72")], false),
+    (
+        "grace-72h-refresh-24h",
+        &[("grace_hours", "72"), ("refresh_hours", "24")],
+        false,
+    ),
+    (
+        "grace-7d-refresh-1h",
+        &[("grace_hours", "168"), ("refresh_hours", "1")],
+        false,
+    ),
+    ("grace-7d-refresh-6h", &[("grace_hours", "168")], false),
+    (
+        "grace-7d-refresh-24h",
+        &[("grace_hours", "168"), ("refresh_hours", "24")],
+        false,
+    ),
     // How many listeners need to run a desktop supporter node?
     ("supporters-0", &[("supporter_percent", "0")], false),
     ("supporters-2", &[("supporter_percent", "2")], false),
@@ -159,6 +200,50 @@ const SUITE: &[Run] = &[
     ("seed-3", &[("seed", "3")], false),
     ("seed-4", &[("seed", "4")], false),
     ("seed-5", &[("seed", "5")], false),
+    (
+        "lookup-tracker-hybrid-seed-2",
+        &[("seed", "2"), TRACKER_HYBRID[0], TRACKER_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-tracker-hybrid-seed-3",
+        &[("seed", "3"), TRACKER_HYBRID[0], TRACKER_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-tracker-hybrid-seed-4",
+        &[("seed", "4"), TRACKER_HYBRID[0], TRACKER_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-tracker-hybrid-seed-5",
+        &[("seed", "5"), TRACKER_HYBRID[0], TRACKER_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-origin-hybrid-seed-2",
+        &[("seed", "2"), ORIGIN_HYBRID[0], ORIGIN_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-origin-hybrid-seed-3",
+        &[("seed", "3"), ORIGIN_HYBRID[0], ORIGIN_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-origin-hybrid-seed-4",
+        &[("seed", "4"), ORIGIN_HYBRID[0], ORIGIN_HYBRID[1]],
+        false,
+    ),
+    (
+        "lookup-origin-hybrid-seed-5",
+        &[("seed", "5"), ORIGIN_HYBRID[0], ORIGIN_HYBRID[1]],
+        false,
+    ),
+    ("all-seed-2", &[("seed", "2")], true),
+    ("all-seed-3", &[("seed", "3")], true),
+    ("all-seed-4", &[("seed", "4")], true),
+    ("all-seed-5", &[("seed", "5")], true),
 ];
 
 struct Args {

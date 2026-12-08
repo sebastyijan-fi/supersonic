@@ -387,7 +387,15 @@ pub fn summarize(scenario: &Scenario, m: &Metrics) -> Summary {
         "second_requests_sent_by_hedging",
         m.hedges_fired.to_string(),
     );
-    put("tracker_lookups", m.lookups.to_string());
+    put("holder_lookups", m.lookups.to_string());
+    put(
+        "origin_mb_for_starts_during_lookups",
+        megabytes(m.hybrid_head_bytes),
+    );
+    put(
+        "hours_a_revoked_release_can_still_be_served",
+        scenario.grace_hours.to_string(),
+    );
     let origin_days = (m.artist_plays.len() * (days - warmup).max(1)) as u64;
     put(
         "status_requests_per_origin_per_day",
@@ -651,6 +659,96 @@ pub fn report(scenario: &Scenario, summary: &Summary) -> String {
     out
 }
 
+/// The headline numbers of the runs that were repeated with five seeds:
+/// the mean and the 95% confidence interval of the mean, and of each
+/// run's difference from the baseline with the same seed.
+fn spread(runs: &[(String, Summary)]) -> String {
+    const METRICS: [(&str, &str); 7] = [
+        ("Peers %", "peer_served_percent"),
+        ("Origins GB", "origin_gb"),
+        ("On device %", "plays_already_on_device_percent"),
+        ("First audio p50 ms", "ttfa_ms_p50"),
+        ("p95 ms", "ttfa_ms_p95"),
+        ("No online holder %", "no_online_holder_percent"),
+        (
+            "Least played tenth: peers %",
+            "peer_served_percent_artists_decile_10",
+        ),
+    ];
+    // (heading, the run with seed 1, the prefix of its other seeds)
+    const GROUPS: [(&str, &str, &str); 4] = [
+        ("baseline", "baseline", "seed-"),
+        (
+            "lookup-tracker-hybrid",
+            "lookup-tracker-hybrid",
+            "lookup-tracker-hybrid-seed-",
+        ),
+        (
+            "lookup-origin-hybrid",
+            "lookup-origin-hybrid",
+            "lookup-origin-hybrid-seed-",
+        ),
+        ("all", "all", "all-seed-"),
+    ];
+    let number = |name: &str, metric: &str| -> Option<f64> {
+        let (_, summary) = runs.iter().find(|(run, _)| run == name)?;
+        value(summary, metric).parse().ok()
+    };
+    let series = |first: &str, prefix: &str, metric: &str| -> Vec<f64> {
+        std::iter::once(first.to_string())
+            .chain((2..=5).map(|seed| format!("{prefix}{seed}")))
+            .filter_map(|name| number(&name, metric))
+            .collect()
+    };
+    // Student's t for a 95% interval, by degrees of freedom.
+    const T: [f64; 5] = [0.0, 12.706, 4.303, 3.182, 2.776];
+    let interval = |values: &[f64]| -> String {
+        let n = values.len();
+        if !(2..=5).contains(&n) {
+            return "n/a".into();
+        }
+        let mean = values.iter().sum::<f64>() / n as f64;
+        let variance = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1) as f64;
+        let half = T[n - 1] * (variance / n as f64).sqrt();
+        format!("{mean:.1} ± {half:.1}")
+    };
+    let mut out = String::from(
+        "## Headline numbers with their spread\n\n\
+         Mean and 95% confidence interval of the mean over five seeds (five different \
+         worlds: other listeners, artists and devices). The rows marked \"vs baseline\" \
+         are differences from the baseline with the same seed.\n\n| Run |",
+    );
+    for (heading, _) in METRICS {
+        out.push_str(&format!(" {heading} |"));
+    }
+    out.push_str("\n|---|");
+    out.push_str(&"---:|".repeat(METRICS.len()));
+    out.push('\n');
+    for (heading, first, prefix) in GROUPS {
+        out.push_str(&format!("| {heading} |"));
+        for (_, metric) in METRICS {
+            out.push_str(&format!(" {} |", interval(&series(first, prefix, metric))));
+        }
+        out.push('\n');
+        if heading != "baseline" {
+            out.push_str(&format!("| {heading} vs baseline |"));
+            for (_, metric) in METRICS {
+                let own = series(first, prefix, metric);
+                let base = series("baseline", "seed-", metric);
+                let differences: Vec<f64> = if own.len() == base.len() {
+                    own.iter().zip(&base).map(|(a, b)| a - b).collect()
+                } else {
+                    Vec::new()
+                };
+                out.push_str(&format!(" {} |", interval(&differences)));
+            }
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    out
+}
+
 /// The report of the comparison suite.
 pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
     let pick = |names: &[&str]| -> Vec<(String, Summary)> {
@@ -716,6 +814,16 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
             ("Gini origin bytes per play", "gini_origin_bytes_per_play"),
         ],
     );
+    drop(section);
+    out.push_str(&spread(runs));
+    let mut section = |title: &str, note: &str, names: &[&str], columns: &[(&str, &str)]| {
+        out.push_str(&format!("## {title}\n\n"));
+        if !note.is_empty() {
+            out.push_str(&format!("{note}\n\n"));
+        }
+        out.push_str(&table(&pick(names), columns));
+        out.push('\n');
+    };
     section(
         "Finding a peer that has the track",
         "\"No online holder\" is the share of plays waiting on the network for which no \
@@ -728,10 +836,10 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
             "sketch-eps-2",
             "sketch-eps-1",
             "cohort",
-            "holder-lookup",
+            "lookup-tracker",
             "all",
             "all-sketch",
-            "all-holder-lookup",
+            "all-lookup-tracker-hybrid",
         ],
         &[
             ("Peers %", "peer_served_percent"),
@@ -754,7 +862,86 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
             ("Sketch: error of estimate, rms", "sketch_overlap_error_rms"),
             ("Cohorts", "cohorts"),
             ("Smallest", "smallest_cohort"),
-            ("Tracker lookups", "tracker_lookups"),
+            ("Lookups", "holder_lookups"),
+        ],
+    );
+    section(
+        "Looking further for a holder",
+        "When no neighbour has the track. Tracker: one party knows which online device \
+         holds which track. Origin: the artist's origin knows it for its own releases. \
+         DHT: holders leave records anyone can read; slower, and records linger after a \
+         device has gone. Cohort: 30 more devices of the listener's cohort are asked. \
+         Hybrid: the origin sends the first chunks while the lookup runs.",
+        &[
+            "baseline",
+            "lookup-tracker",
+            "lookup-origin",
+            "lookup-dht",
+            "lookup-cohort",
+            "lookup-tracker-hybrid",
+            "lookup-origin-hybrid",
+            "lookup-dht-hybrid",
+            "all",
+            "all-lookup-tracker-hybrid",
+            "all-lookup-origin-hybrid",
+        ],
+        &[
+            ("Peers %", "peer_served_percent"),
+            ("Origins GB", "origin_gb"),
+            ("of which starts, MB", "origin_mb_for_starts_during_lookups"),
+            ("p50 ms", "ttfa_ms_p50"),
+            ("p95", "ttfa_ms_p95"),
+            ("p99", "ttfa_ms_p99"),
+            ("Lookups", "holder_lookups"),
+            (
+                "Attempts on devices that had gone",
+                "attempts_on_sources_that_had_gone",
+            ),
+            (
+                "Devices told what is wanted, per ask",
+                "neighbours_told_each_time",
+            ),
+            (
+                "Least played tenth: peers %",
+                "peer_served_percent_artists_decile_10",
+            ),
+            ("Upload by supporters %", "upload_by_supporters_percent"),
+        ],
+    );
+    section(
+        "Freshness: how long a device serves on its last check, and how often it checks",
+        "A device that has not heard of a revocation can go on serving for the grace \
+         period after its last check: that is the worst case in the second column. \
+         The takedown columns are what was measured for the takedowns in the run.",
+        &[
+            "no-refresh",
+            "grace-24h-refresh-1h",
+            "baseline",
+            "grace-24h-refresh-24h",
+            "grace-72h-refresh-1h",
+            "grace-72h-refresh-6h",
+            "grace-72h-refresh-24h",
+            "grace-7d-refresh-1h",
+            "grace-7d-refresh-6h",
+            "grace-7d-refresh-24h",
+        ],
+        &[
+            ("Peers %", "peer_served_percent"),
+            (
+                "Worst case: hours a revoked release is still served",
+                "hours_a_revoked_release_can_still_be_served",
+            ),
+            ("Refused requests", "refused_requests"),
+            (
+                "Status requests per origin per day",
+                "status_requests_per_origin_per_day",
+            ),
+            (
+                "Online holders told: p50 min",
+                "takedown_online_holders_minutes_p50",
+            ),
+            ("p90 min", "takedown_online_holders_minutes_p90"),
+            ("All holders told: p90 h", "takedown_all_holders_hours_p90"),
         ],
     );
     section(
@@ -804,7 +991,7 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
             "hedge-at-once",
             "prefetch",
             "nat-aware",
-            "holder-lookup",
+            "lookup-tracker",
             "slow-peers",
             "slow-peers-hedge",
             "slow-clients",
@@ -855,9 +1042,9 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
     );
     let popularity = [
         "baseline",
-        "holder-lookup",
+        "lookup-tracker",
         "all",
-        "all-holder-lookup",
+        "all-lookup-tracker-hybrid",
         "zipf-0.8",
         "zipf-1.2",
         "50-artists",
@@ -945,7 +1132,7 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
             "baseline",
             "supporters-0",
             "supporters-15",
-            "holder-lookup",
+            "lookup-tracker",
             "all",
         ],
         &[
@@ -976,7 +1163,7 @@ pub fn suite_report(scenario: &Scenario, runs: &[(String, Summary)]) -> String {
          it. It is here to check the workload.",
         &[
             "baseline",
-            "holder-lookup",
+            "lookup-tracker",
             "all",
             "supporters-0",
             "zipf-0.8",

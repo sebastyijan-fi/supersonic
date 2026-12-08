@@ -64,8 +64,39 @@ What was decided while building it:
   inside.
 - **A hash router of thirty lines** instead of a routing library: six
   screens, one parameter.
+- **The player shows a command's result at once** and does not wait for
+  the node's event, so a click never looks ignored.
 - **Radix** for everything with behaviour (sliders, switches, the
   confirmation dialog, progress); native elements for the rest.
+
+## The look, and the words (2026-12-08, the architect's direction)
+
+Music first, technology invisible. The reference is a gig poster or a
+zine, not a tech product: paper, ink and one red; heavy type; hard edges
+and offset shadows; big covers. Nothing glows, and there are no
+dashboards of peers and hashes.
+
+- **Two areas, one app.** "Listen" (library, artists, backed up, out
+  soon) is all most people see. "Studio" (publish a release, your
+  server, backup words) appears once someone has chosen to be an artist;
+  until then there is one quiet link, "Release your own music".
+- **Ordinary words.** "Back up this artist", not pin. "Backup words",
+  not recovery key. "Your server", not origin. "Out now" and "Out
+  15 Jan", not a release timestamp. "From a fan nearby", "From the
+  artist's own server", "From this computer" for where music comes
+  from. The technical version sits behind a "details" toggle.
+- **The mesh shows up in three small places only:** one line under the
+  player, one status line, one box in the sidebar.
+- **Artists' pages are theirs:** bio, support links, discography.
+- **Standard layout:** sidebar, player bar at the bottom.
+- **Fonts are bundled** (Archivo Black, Work Sans, Space Mono; all under
+  the SIL Open Font License, through `@fontsource`). The app fetches
+  nothing from a font service.
+- **Light only for now.** The look is paper; a dark version is a design
+  question, not a colour swap.
+- **Not built: search.** The mockup has a search field. Search over
+  artists, releases and scenes needs the release index (M5), and a field
+  that finds nothing is worse than none.
 
 ## Alternatives
 

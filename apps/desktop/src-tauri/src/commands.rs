@@ -46,6 +46,17 @@ pub fn get_release(
     with(&app, &shared, |node| node.release(&release_id))
 }
 
+/// One artist.
+#[tauri::command]
+#[specta::specta]
+pub fn get_artist(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    artist_id: String,
+) -> Result<ArtistDetails, NodeError> {
+    with(&app, &shared, |node| node.artist(&artist_id))
+}
+
 /// Plays a track of a release, fetching it if need be.
 #[tauri::command]
 #[specta::specta]

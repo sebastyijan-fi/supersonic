@@ -5,6 +5,7 @@ import { commands, events } from "@supersonic/client-core/bindings";
 export const tauriClient: NodeClient = {
   getLibrary: () => commands.getLibrary(),
   getRelease: (releaseId) => commands.getRelease(releaseId),
+  getArtist: (artistId) => commands.getArtist(artistId),
   play: (releaseId, trackIndex) => commands.play(releaseId, trackIndex),
   pause: () => commands.pause(),
   resume: () => commands.resume(),

@@ -121,6 +121,40 @@ pub struct ReleaseDetails {
     pub size_bytes: u64,
     /// Whether its artist is pinned.
     pub artist_pinned: bool,
+    /// A line or two about it, in the artist's words.
+    pub description: Option<String>,
+    /// Liner notes, in the artist's words.
+    pub liner_notes: Option<String>,
+    /// Ways to support the artist, as the artist lists them.
+    pub support_links: Vec<SupportLink>,
+    /// The artist's other releases.
+    pub more_from_artist: Vec<ReleaseSummary>,
+}
+
+/// A way to support an artist: a shop, tickets, a tip jar. Chosen by the
+/// artist, so the address is untrusted: the UI opens only `https` ones,
+/// and only when asked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportLink {
+    /// What to call it.
+    pub label: String,
+    /// Where it leads.
+    pub url: String,
+}
+
+/// An artist, as their own page shows them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetails {
+    /// What a list shows.
+    pub summary: ArtistSummary,
+    /// About them, in their own words.
+    pub bio: Option<String>,
+    /// Ways to support them.
+    pub support_links: Vec<SupportLink>,
+    /// Everything of theirs that is known, newest first.
+    pub releases: Vec<ReleaseSummary>,
 }
 
 /// An artist, as a list shows them.
@@ -149,6 +183,8 @@ pub struct Library {
     pub pinned_artists: Vec<ArtistSummary>,
     /// Other people's releases of which something is on this device.
     pub held_releases: Vec<ReleaseSummary>,
+    /// Every artist this device knows of, by name.
+    pub artists: Vec<ArtistSummary>,
 }
 
 /// Whether anything is playing.
@@ -530,6 +566,8 @@ pub trait Node: Send {
     fn library(&self) -> Library;
     /// One release.
     fn release(&self, id: &str) -> Result<ReleaseDetails, NodeError>;
+    /// One artist.
+    fn artist(&self, id: &str) -> Result<ArtistDetails, NodeError>;
 
     /// Plays a track of a release, fetching it if need be.
     fn play(&mut self, release_id: &str, track_index: u32) -> Result<PlaybackState, NodeError>;

@@ -10,6 +10,8 @@ export const commands = {
 	getLibrary: (options?: InvokeOptions) => __TAURI_INVOKE<Library_Serialize>("get_library", undefined, options),
 	/**  One release. */
 	getRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseDetails_Serialize>("get_release", { releaseId }, options),
+	/**  One artist. */
+	getArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistDetails_Serialize>("get_artist", { artistId }, options),
 	/**  Plays a track of a release, fetching it if need be. */
 	play: (releaseId: string, trackIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<PlaybackState_Serialize>("play", { releaseId, trackIndex }, options),
 	/**  Pauses. */
@@ -68,6 +70,33 @@ export const events = {
 };
 
 /* Types */
+/**  An artist, as their own page shows them. */
+export type ArtistDetails = ArtistDetails_Serialize | ArtistDetails_Deserialize;
+
+/**  An artist, as their own page shows them. */
+export type ArtistDetails_Deserialize = {
+	/**  What a list shows. */
+	summary: ArtistSummary,
+	/**  About them, in their own words. */
+	bio?: string | null,
+	/**  Ways to support them. */
+	supportLinks: SupportLink[],
+	/**  Everything of theirs that is known, newest first. */
+	releases: ReleaseSummary_Deserialize[],
+};
+
+/**  An artist, as their own page shows them. */
+export type ArtistDetails_Serialize = {
+	/**  What a list shows. */
+	summary: ArtistSummary,
+	/**  About them, in their own words. */
+	bio: string | null,
+	/**  Ways to support them. */
+	supportLinks: SupportLink[],
+	/**  Everything of theirs that is known, newest first. */
+	releases: ReleaseSummary_Serialize[],
+};
+
 /**  An artist, as a list shows them. */
 export type ArtistSummary = {
 	/**  Their identifier. */
@@ -239,6 +268,8 @@ export type Library_Deserialize = {
 	pinnedArtists: ArtistSummary[],
 	/**  Other people's releases of which something is on this device. */
 	heldReleases: ReleaseSummary_Deserialize[],
+	/**  Every artist this device knows of, by name. */
+	artists: ArtistSummary[],
 };
 
 /**  What the library screen shows. */
@@ -249,6 +280,8 @@ export type Library_Serialize = {
 	pinnedArtists: ArtistSummary[],
 	/**  Other people's releases of which something is on this device. */
 	heldReleases: ReleaseSummary_Serialize[],
+	/**  Every artist this device knows of, by name. */
+	artists: ArtistSummary[],
 };
 
 /**  Why a command failed. */
@@ -563,6 +596,14 @@ export type ReleaseDetails_Deserialize = {
 	sizeBytes: number,
 	/**  Whether its artist is pinned. */
 	artistPinned: boolean,
+	/**  A line or two about it, in the artist's words. */
+	description?: string | null,
+	/**  Liner notes, in the artist's words. */
+	linerNotes?: string | null,
+	/**  Ways to support the artist, as the artist lists them. */
+	supportLinks: SupportLink[],
+	/**  The artist's other releases. */
+	moreFromArtist: ReleaseSummary_Deserialize[],
 };
 
 /**  A release, as its own page shows it. */
@@ -577,6 +618,14 @@ export type ReleaseDetails_Serialize = {
 	sizeBytes: number,
 	/**  Whether its artist is pinned. */
 	artistPinned: boolean,
+	/**  A line or two about it, in the artist's words. */
+	description: string | null,
+	/**  Liner notes, in the artist's words. */
+	linerNotes: string | null,
+	/**  Ways to support the artist, as the artist lists them. */
+	supportLinks: SupportLink[],
+	/**  The artist's other releases. */
+	moreFromArtist: ReleaseSummary_Serialize[],
 };
 
 /**  What kind of release it is. */
@@ -730,6 +779,18 @@ export type Source =
 "peer" | 
 /**  The artist's own server. */
 "origin";
+
+/**
+ *  A way to support an artist: a shop, tickets, a tip jar. Chosen by the
+ *  artist, so the address is untrusted: the UI opens only `https` ones,
+ *  and only when asked.
+ */
+export type SupportLink = {
+	/**  What to call it. */
+	label: string,
+	/**  Where it leads. */
+	url: string,
+};
 
 /**  One track of a release. */
 export type TrackInfo = {

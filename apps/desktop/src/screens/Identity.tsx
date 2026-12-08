@@ -23,11 +23,12 @@ function Create() {
     <div>
       <h1>Artist identity</h1>
       <p>
-        To publish music you need an artist identity. It is a pair of keys made on this
-        computer, and nobody else holds a copy: not your server, and not Supersonic.
+        To release your own music you need an artist identity. It is made on this computer and
+        nobody else holds a copy: not your server, and not Supersonic.
       </p>
       <p>
-        Right after creating it you will back up its recovery key. That step cannot be skipped.
+        Right after creating it you will write down twelve backup words. That step cannot be
+        skipped.
       </p>
       <form onSubmit={submit} className="inline-form">
         <label htmlFor="artist-name">Artist name</label>
@@ -50,8 +51,8 @@ function Create() {
 function Sheet(props: { backup: RecoveryBackup }) {
   const { backup } = props;
   return (
-    <section className="sheet" aria-label="Recovery sheet">
-      <h2>Supersonic recovery key</h2>
+    <section className="sheet" aria-label="Backup sheet">
+      <h2>Supersonic backup words</h2>
       <p>
         Artist: <strong>{backup.name}</strong> · Created {formatDate(backup.createdAt)}
       </p>
@@ -60,7 +61,7 @@ function Sheet(props: { backup: RecoveryBackup }) {
           <li key={index}>{word}</li>
         ))}
       </ol>
-      <QRCodeSVG value={backup.qrPayload} size={160} title="Recovery key as a QR code" />
+      <QRCodeSVG value={backup.qrPayload} size={160} title="Backup words as a QR code" />
       <p className="small">
         Keep this on paper, somewhere safe and private. Anyone who has it can take over this
         artist identity. If it is lost, the identity cannot be recovered.
@@ -126,7 +127,7 @@ function Backup() {
           ))}
           <div className="actions">
             <button type="button" onClick={() => setChecking(false)}>
-              Show the key again
+              Show the words again
             </button>
             <button type="submit" className="primary" disabled={confirm.isPending}>
               Confirm backup
@@ -140,16 +141,16 @@ function Backup() {
 
   return (
     <div>
-      <h1 className="no-print">Back up your recovery key</h1>
+      <h1 className="no-print">Write down your backup words</h1>
       <div className="no-print">
         <Notice kind="warning">
-          <strong>Losing or leaking the recovery key ends this artist identity.</strong> If you
-          lose it, nobody can restore it: not Supersonic, not anyone. If someone else gets it,
-          they can take the identity over for good. There is no reset.
+          <strong>Losing or leaking your backup words ends this artist identity.</strong> If you
+          lose them, nobody can restore it: not Supersonic, not anyone. If someone else gets
+          them, they can take the identity over for good. There is no reset.
         </Notice>
         <p>
-          Print this page or write the twelve words down, in order. Do not photograph it, and do
-          not keep it in a file on this computer or in the cloud.
+          Print this page or write the twelve words down, in order. Do not photograph them, and
+          do not keep them in a file on this computer or in the cloud.
         </p>
       </div>
       <Sheet backup={backup} />
@@ -161,7 +162,7 @@ function Backup() {
         </div>
         <label className="check">
           <input type="checkbox" checked={kept} onChange={(event) => setKept(event.target.checked)} />
-          I have printed or written down the recovery key and put it somewhere safe.
+          I have printed or written down my backup words and put them somewhere safe.
         </label>
         <div className="actions">
           <button type="button" className="primary" disabled={!kept} onClick={() => setChecking(true)}>
@@ -183,21 +184,30 @@ export function Identity() {
   if (!identity.data.backupConfirmed) return <Backup />;
   return (
     <div>
-      <h1>Artist identity</h1>
+      <h1>Backup words</h1>
       <dl className="facts">
         <dt>Artist name</dt>
         <dd>{identity.data.name}</dd>
-        <dt>Identifier</dt>
-        <dd>
-          <code>{identity.data.artistId}</code>
-        </dd>
-        <dt>Recovery key</dt>
-        <dd>Backed up</dd>
+        <dt>Backup words</dt>
+        <dd>Written down and checked</dd>
       </dl>
-      <p className="muted">
-        Your signing key is on this computer and never leaves it. The recovery key is only on
-        the backup you made: this app does not show it again.
+      <p>
+        Your backup words are only on the paper you made: this app does not show them again.
+        Keep that paper safe. It is the one way back if this computer is lost.
       </p>
+      <details className="details">
+        <summary>Details</summary>
+        <dl className="facts">
+          <dt>Identifier</dt>
+          <dd>
+            <code>{identity.data.artistId}</code>
+          </dd>
+        </dl>
+        <p className="muted small">
+          The key that signs your releases is on this computer and never leaves it. The backup
+          words are the recovery key: they can replace the signing key if it is lost or stolen.
+        </p>
+      </details>
     </div>
   );
 }

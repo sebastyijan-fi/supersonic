@@ -1,29 +1,55 @@
-import { NodeProvider, useIdentity, type NodeClient } from "@supersonic/client-core";
+import {
+  formatBytes,
+  NodeProvider,
+  useIdentity,
+  useSharingLimits,
+  useSharingUsage,
+  type NodeClient,
+} from "@supersonic/client-core";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { PlayerBar } from "./components/PlayerBar";
-import { Loading } from "./components/ui";
+import { Bar, Loading } from "./components/ui";
 import { FilesProvider, type Files } from "./platform";
 import { href, useRoute, type Route } from "./router";
+import { Artist, Artists } from "./screens/Artists";
 import { Identity } from "./screens/Identity";
-import { Library } from "./screens/Library";
+import { BackedUp, Library, OutSoon } from "./screens/Library";
 import { Publish } from "./screens/Publish";
 import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
 import { Sharing } from "./screens/Sharing";
 
-const NAV: { route: Route; label: string }[] = [
+type Item = { route: Route; label: string };
+const LISTEN: Item[] = [
   { route: { name: "library" }, label: "Library" },
-  { route: { name: "publish" }, label: "Publish" },
-  { route: { name: "server" }, label: "Your server" },
-  { route: { name: "sharing" }, label: "Sharing" },
-  { route: { name: "identity" }, label: "Artist identity" },
+  { route: { name: "artists" }, label: "Artists" },
+  { route: { name: "backed-up" }, label: "Backed up" },
+  { route: { name: "out-soon" }, label: "Out soon" },
 ];
+const STUDIO: Item[] = [
+  { route: { name: "publish" }, label: "Publish a release" },
+  { route: { name: "server" }, label: "Your server" },
+  { route: { name: "identity" }, label: "Backup words" },
+];
+const PAUSED = {
+  quietHours: "Sharing paused · quiet hours",
+  notOnWifi: "Sharing paused · not on Wi-Fi",
+  uploadCapReached: "Sharing paused · this month's limit reached",
+};
 
 function Screen(props: { route: Route }) {
   switch (props.route.name) {
     case "library":
       return <Library />;
+    case "artists":
+      return <Artists />;
+    case "artist":
+      return <Artist id={props.route.id} />;
+    case "backed-up":
+      return <BackedUp />;
+    case "out-soon":
+      return <OutSoon />;
     case "release":
       return <Release id={props.route.id} />;
     case "publish":
@@ -37,13 +63,62 @@ function Screen(props: { route: Route }) {
   }
 }
 
+function Links(props: { items: Item[]; current: Route }) {
+  // A release or an artist's page belongs to no menu entry.
+  return props.items.map(({ route, label }) => (
+    <a
+      key={route.name}
+      href={href(route)}
+      aria-current={props.current.name === route.name ? "page" : undefined}
+    >
+      {label}
+    </a>
+  ));
+}
+
+/** What this computer gives, in one small box: the mesh, kept quiet. */
+function SharingBox() {
+  const usage = useSharingUsage();
+  const limits = useSharingLimits();
+  if (!usage.data || !limits.data) return null;
+  return (
+    <aside className="sharing-box" aria-label="Sharing">
+      <div className="label">You’re sharing</div>
+      <Bar
+        value={usage.data.uploadedBytesThisMonth}
+        max={limits.data.monthlyUploadCapBytes}
+        label="Shared this month"
+      />
+      <p>
+        {formatBytes(usage.data.uploadedBytesThisMonth)} of{" "}
+        {formatBytes(limits.data.monthlyUploadCapBytes)} this month
+        {limits.data.wifiOnly ? " · Wi-Fi only" : ""}
+      </p>
+      <a href={href({ name: "sharing" })}>Sharing settings</a>
+    </aside>
+  );
+}
+
+function StatusLine() {
+  const usage = useSharingUsage();
+  if (!usage.data) return null;
+  const paused = usage.data.paused;
+  return (
+    <div className="topbar">
+      <span className="status-line" role="status" data-paused={paused !== null}>
+        {paused ? PAUSED[paused] : "Online · sharing with listeners nearby"}
+      </span>
+    </div>
+  );
+}
+
 function Shell() {
   const route = useRoute();
   const identity = useIdentity();
   if (!identity.data) return <Loading error={identity.error} />;
 
-  // An identity whose recovery key is not backed up yet: nothing else
-  // until it is. This is the step that cannot be skipped.
+  // An identity whose backup words are not written down yet: nothing
+  // else until they are. This is the step that cannot be skipped.
   if (identity.data.exists && !identity.data.backupConfirmed) {
     return (
       <div className="gate">
@@ -57,14 +132,24 @@ function Shell() {
   return (
     <div className="shell">
       <nav className="nav" aria-label="Main">
-        <div className="brand">Supersonic</div>
-        {NAV.map(({ route: to, label }) => (
-          <a key={to.name} href={href(to)} aria-current={route.name === to.name ? "page" : undefined}>
-            {label}
-          </a>
-        ))}
+        <div className="brand">SUPERSONIC</div>
+        <div className="label">Listen</div>
+        <div className="listen">
+          <Links items={LISTEN} current={route} />
+        </div>
+        <hr />
+        <div className="label">Studio</div>
+        {identity.data.exists ? (
+          <Links items={STUDIO} current={route} />
+        ) : (
+          // Being an artist is something you choose, not something the
+          // app asks of everyone.
+          <a href={href({ name: "identity" })}>Release your own music</a>
+        )}
+        <SharingBox />
       </nav>
       <main className="content">
+        <StatusLine />
         <Screen route={route} />
       </main>
       <PlayerBar />

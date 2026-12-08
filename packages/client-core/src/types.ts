@@ -4,6 +4,7 @@
 // docs/spec/desktop-contract.md). Only types are taken from that file
 // here, so nothing in client-core depends on Tauri at run time.
 export type {
+  ArtistDetails_Serialize as ArtistDetails,
   ArtistSummary,
   Credit,
   Draft_Serialize as Draft,
@@ -34,6 +35,7 @@ export type {
   SharingPause,
   SharingUsage_Serialize as SharingUsage,
   Source,
+  SupportLink,
   TrackInfo,
   Validation,
 } from "./generated/bindings";

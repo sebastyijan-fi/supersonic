@@ -45,8 +45,9 @@ repository is not what the Rust would generate; regenerate it with
 
 | Area | Command | Arguments | Answers |
 |---|---|---|---|
-| Library | `get_library` | | `Library`: own releases, pinned artists, other releases held |
-| | `get_release` | `releaseId` | `ReleaseDetails` |
+| Library | `get_library` | | `Library`: own releases, pinned artists, other releases held, every known artist |
+| | `get_release` | `releaseId` | `ReleaseDetails`: tracks, credits, the artist's description and liner notes, support links, the artist's other releases |
+| | `get_artist` | `artistId` | `ArtistDetails`: bio, support links, every known release, newest first |
 | Playback | `play` | `releaseId`, `trackIndex` | `PlaybackState` |
 | | `pause`, `resume` | | `PlaybackState` |
 | | `seek` | `positionMs` | `PlaybackState` |
@@ -95,6 +96,11 @@ means the same whatever the player was doing when it arrived.
   paired origin that does not answer is a warning at validation, and
   fails the publish in its `pushing` stage with `originOffline`. A
   failed publish releases nothing and keeps the draft.
+- **What an artist wrote is untrusted.** Descriptions, liner notes and
+  bios are shown as plain text. A support link's address is the
+  artist's choice: the UI offers only `https` addresses
+  (`safeUrl` in client-core), and opens them in the user's browser, never
+  inside the app.
 - **Limits are checked.** At least 1 GB of storage; quiet hours need two
   different times and may cross midnight.
 

@@ -60,12 +60,16 @@ struct Release {
     source: Source,
     credits: Vec<Credit>,
     tracks: Vec<Track>,
+    description: &'static str,
+    liner_notes: &'static str,
 }
 
 struct Artist {
     id: ArtistId,
     name: String,
     pinned: bool,
+    bio: &'static str,
+    links: &'static [(&'static str, &'static str)],
 }
 
 struct Fetch {
@@ -106,14 +110,28 @@ pub struct Mock {
     events: Vec<NodeEvent>,
 }
 
-/// A square of colour with the title's first letter, as a data URL.
+/// Cover art in the manner of a photocopied poster, as a data URL: a
+/// colour, a field of dots, the title on a paper strip.
 fn artwork(colour: &str, title: &str) -> String {
-    let letter = title.chars().next().unwrap_or('?');
+    // The title goes into markup: keep only what cannot break it.
+    let title: String = title
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ')
+        .take(18)
+        .collect::<String>()
+        .to_uppercase();
+    let strip = 14 + title.chars().count() * 7;
     format!(
         "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>\
+         <defs><pattern id='d' width='4' height='4' patternUnits='userSpaceOnUse'>\
+         <circle cx='2' cy='2' r='0.8' fill='%23141414'/></pattern></defs>\
          <rect width='100' height='100' fill='%23{colour}'/>\
-         <text x='50' y='64' font-size='44' font-family='sans-serif' text-anchor='middle' \
-         fill='white'>{letter}</text></svg>"
+         <rect y='44' width='100' height='56' fill='url(%23d)' opacity='0.55'/>\
+         <rect x='8' y='12' width='{strip}' height='18' fill='%23f2ede1' \
+         transform='rotate(-2 8 12)'/>\
+         <text x='14' y='25' font-size='10' font-weight='900' \
+         font-family='Archivo Black, Arial Black, sans-serif' fill='%23141414' \
+         transform='rotate(-2 8 12)'>{title}</text></svg>"
     )
 }
 
@@ -137,6 +155,8 @@ impl Mock {
             id: id.into(),
             name: name.into(),
             pinned,
+            bio: "",
+            links: &[],
         };
         let tracks = |held: bool, list: &[(&str, u32)]| {
             list.iter()
@@ -161,13 +181,15 @@ impl Mock {
                     title: "Tidelines".into(),
                     kind: ReleaseKind::Album,
                     release_at: START_SECS - 90 * DAY,
-                    colour: "2f6f8f",
+                    colour: "c3290f",
                     own: false,
                     source: Source::Peer,
                     credits: vec![Credit {
                         name: "Aava".into(),
                         role: "written, performed and produced".into(),
                     }],
+                    description: "",
+                    liner_notes: "",
                     tracks: tracks(
                         true,
                         &[
@@ -185,10 +207,12 @@ impl Mock {
                     title: "First Frost".into(),
                     kind: ReleaseKind::Single,
                     release_at: START_SECS - 10 * DAY,
-                    colour: "5b8fa8",
+                    colour: "141414",
                     own: false,
                     source: Source::Peer,
                     credits: Vec::new(),
+                    description: "",
+                    liner_notes: "",
                     tracks: tracks(false, &[("First Frost", 203)]),
                 },
                 Release {
@@ -197,13 +221,15 @@ impl Mock {
                     title: "Granite Sessions".into(),
                     kind: ReleaseKind::Ep,
                     release_at: START_SECS - 30 * DAY,
-                    colour: "7a5c3e",
+                    colour: "d9a21b",
                     own: false,
                     source: Source::Peer,
                     credits: vec![Credit {
                         name: "Kivi Kollektiv".into(),
                         role: "performed".into(),
                     }],
+                    description: "",
+                    liner_notes: "",
                     tracks: tracks(
                         true,
                         &[("Quarry", 242), ("Feldspar", 176), ("Moss on Stone", 305)],
@@ -215,12 +241,14 @@ impl Mock {
                     title: "Shortwave".into(),
                     kind: ReleaseKind::Ep,
                     release_at: START_SECS - 3 * DAY,
-                    colour: "8a3f5c",
+                    colour: "2c5d8a",
                     own: false,
                     // Too new for anyone nearby to hold: from the
                     // artist's own server.
                     source: Source::Origin,
                     credits: Vec::new(),
+                    description: "",
+                    liner_notes: "",
                     tracks: tracks(
                         false,
                         &[
@@ -259,16 +287,32 @@ impl Mock {
         // One track of the newest Shortwave is here already: a partly held
         // release.
         mock.releases[3].tracks[0].held = true;
+        mock.artists[0].bio = "Aava writes slow songs about the sea from a flat above a \
+                               fishmonger. Everything is recorded at home and released from \
+                               her own server.";
+        mock.artists[0].links = &[
+            ("Bandcamp", "https://example.com/aava/shop"),
+            ("Merch", "https://example.com/aava/merch"),
+            ("Tickets", "https://example.com/aava/live"),
+        ];
+        mock.artists[2].bio = "Two radios and a drum machine.";
+        // An address that must never be opened: artists choose these.
+        mock.artists[2].links = &[("Tip jar", "javascript:alert(1)")];
+        mock.releases[0].description = "Songs for low tide. Self-released from her own server, \
+                                        shared by the people who listen.";
+        mock.releases[0].liner_notes = "Recorded over one long winter with the windows open. \
+                                        Thanks for listening, and for keeping these songs alive.";
         if start == Start::Artist {
             mock.identity = Some(("Lumen Drift".into(), true));
             mock.artists.push(artist("artist-me", "Lumen Drift", false));
+            mock.artists[3].bio = "That is you.";
             let me = mock.artists.len() - 1;
             for (id, title, kind, colour, release_at, list) in [
                 (
                     "me-night-ferry",
                     "Night Ferry",
                     ReleaseKind::Ep,
-                    "3d4f7a",
+                    "3f7d5a",
                     START_SECS - 40 * DAY,
                     vec![("Departure", 232), ("Open Deck", 201), ("Night Ferry", 288)],
                 ),
@@ -276,7 +320,7 @@ impl Mock {
                     "me-landfall",
                     "Landfall",
                     ReleaseKind::Single,
-                    "4f7a3d",
+                    "c3290f",
                     START_SECS + 14 * DAY,
                     vec![("Landfall", 247)],
                 ),
@@ -294,6 +338,8 @@ impl Mock {
                         name: "Lumen Drift".into(),
                         role: "everything".into(),
                     }],
+                    description: "",
+                    liner_notes: "",
                     tracks: tracks(true, &list),
                 });
             }
@@ -379,6 +425,26 @@ impl Mock {
                 .map(|track| u64::from(track.duration_ms) * BYTES_PER_MS)
                 .sum(),
         }
+    }
+
+    fn links(&self, artist: usize) -> Vec<SupportLink> {
+        self.artists[artist]
+            .links
+            .iter()
+            .map(|&(label, url)| SupportLink {
+                label: label.into(),
+                url: url.into(),
+            })
+            .collect()
+    }
+
+    /// An artist's releases, newest first, without one of them.
+    fn releases_of(&self, artist: usize, except: Option<usize>) -> Vec<ReleaseSummary> {
+        let mut found: Vec<usize> = (0..self.releases.len())
+            .filter(|&index| self.releases[index].artist == artist && Some(index) != except)
+            .collect();
+        found.sort_by_key(|&index| std::cmp::Reverse(self.releases[index].release_at));
+        found.into_iter().map(|index| self.summary(index)).collect()
     }
 
     fn storage_used(&self) -> u64 {
@@ -558,6 +624,8 @@ impl Mock {
                     id: "artist-me".into(),
                     name,
                     pinned: false,
+                    bio: "",
+                    links: &[],
                 });
                 self.artists.len() - 1
             }
@@ -569,10 +637,12 @@ impl Mock {
             title: draft.input.title.clone(),
             kind: draft.input.kind,
             release_at: draft.input.release_at.unwrap_or(self.now_secs()),
-            colour: "6a4c93",
+            colour: "8a3f7c",
             own: true,
             source: Source::Device,
             credits: draft.input.credits.clone(),
+            description: "",
+            liner_notes: "",
             tracks: draft
                 .input
                 .tracks
@@ -745,7 +815,25 @@ impl Node for Mock {
                             .is_ok_and(|artist| self.artists[artist].pinned)
                 })
                 .collect(),
+            artists: {
+                let mut artists: Vec<ArtistSummary> = (0..self.artists.len())
+                    .map(|index| self.artist_summary(index))
+                    .collect();
+                artists.sort_by(|a, b| a.name.cmp(&b.name));
+                artists
+            },
         }
+    }
+
+    fn artist(&self, id: &str) -> Result<ArtistDetails, NodeError> {
+        let index = self.find_artist(id)?;
+        let text = |text: &str| (!text.is_empty()).then(|| text.to_string());
+        Ok(ArtistDetails {
+            summary: self.artist_summary(index),
+            bio: text(self.artists[index].bio),
+            support_links: self.links(index),
+            releases: self.releases_of(index, None),
+        })
     }
 
     fn release(&self, id: &str) -> Result<ReleaseDetails, NodeError> {
@@ -771,6 +859,10 @@ impl Node for Mock {
                 .map(|track| u64::from(track.duration_ms) * BYTES_PER_MS)
                 .sum(),
             artist_pinned: self.artists[release.artist].pinned,
+            description: (!release.description.is_empty()).then(|| release.description.into()),
+            liner_notes: (!release.liner_notes.is_empty()).then(|| release.liner_notes.into()),
+            support_links: self.links(release.artist),
+            more_from_artist: self.releases_of(release.artist, Some(index)),
         })
     }
 

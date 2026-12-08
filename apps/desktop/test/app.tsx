@@ -18,16 +18,21 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const running: { child: ChildProcess; bridge: Bridge }[] = [];
 
 export function stopApps() {
+  opened.length = 0;
   for (const { child, bridge } of running.splice(0)) {
     bridge.stop();
     child.kill();
   }
 }
 
+/** Web addresses the app asked to open, in order. */
+export const opened: string[] = [];
+
 export const testFiles: Files = {
   chooseAudio: async () => ["/music/harbour/01 Harbour.wav", "/music/harbour/02 Breakwater.flac"],
   chooseImage: async () => "/music/harbour/cover.png",
   onDrop: () => () => {},
+  openExternal: (url) => void opened.push(url),
 };
 
 export async function startApp(options: { start?: "artist" | "listener"; route?: Route } = {}) {

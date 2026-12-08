@@ -2,6 +2,7 @@
 // events. The desktop app implements it over Tauri; the mobile app will
 // over its own bindings. See docs/spec/desktop-contract.md.
 import type {
+  ArtistDetails,
   ArtistSummary,
   Draft,
   DraftInput,
@@ -21,6 +22,7 @@ import type {
 export interface NodeClient {
   getLibrary(): Promise<Library>;
   getRelease(releaseId: string): Promise<ReleaseDetails>;
+  getArtist(artistId: string): Promise<ArtistDetails>;
 
   play(releaseId: string, trackIndex: number): Promise<PlaybackState>;
   pause(): Promise<PlaybackState>;
@@ -98,7 +100,7 @@ export function describeError(thrown: unknown): string {
     case "identityExists":
       return "You already have an artist identity.";
     case "backupRequired":
-      return "Back up your recovery key first.";
+      return "Write down your backup words first.";
     case "backupCheckFailed":
       return "Those are not the right words. Check your backup and try again.";
     case "noOrigin":

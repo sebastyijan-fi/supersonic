@@ -4,6 +4,10 @@ import { useSyncExternalStore } from "react";
 
 export type Route =
   | { name: "library" }
+  | { name: "artists" }
+  | { name: "artist"; id: string }
+  | { name: "backed-up" }
+  | { name: "out-soon" }
   | { name: "release"; id: string }
   | { name: "publish" }
   | { name: "server" }
@@ -11,14 +15,20 @@ export type Route =
   | { name: "identity" };
 
 export function href(route: Route): string {
-  return route.name === "release" ? `#/release/${encodeURIComponent(route.id)}` : `#/${route.name}`;
+  return route.name === "release" || route.name === "artist"
+    ? `#/${route.name}/${encodeURIComponent(route.id)}`
+    : `#/${route.name}`;
 }
 
 export function parse(hash: string): Route {
   const [name, param] = hash.replace(/^#\/?/, "").split("/");
   switch (name) {
     case "release":
+    case "artist":
       return param ? { name, id: decodeURIComponent(param) } : { name: "library" };
+    case "artists":
+    case "backed-up":
+    case "out-soon":
     case "publish":
     case "server":
     case "sharing":

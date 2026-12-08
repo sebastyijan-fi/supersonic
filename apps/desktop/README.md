@@ -23,14 +23,15 @@ How to run it is in the repository's README.
 ## Screens
 
 Taken from the app running against the mock, in a browser through the
-bridge: `screenshots/`.
+bridge: `screenshots/`. The look is described in ADR 0019.
 
 | | |
 |---|---|
+| Release page | ![Release](screenshots/02-release.png) |
 | Library | ![Library](screenshots/01-library.png) |
-| Release page and player, audio from the artist's server | ![Release](screenshots/02-release-and-player-from-origin.png) |
-| Publish: review | ![Review](screenshots/04b-publish-review.png) |
-| Publish: progress, with audio from peers in the player | ![Progress](screenshots/04c-publish-progress.png) |
-| Your server | ![Server](screenshots/05-your-server.png) |
+| An artist's page | ![Artist](screenshots/03-artist.png) |
+| Player: "From a fan nearby", with details open | ![Player](screenshots/02b-player-from-a-fan-nearby.png) |
+| Studio: publishing | ![Progress](screenshots/04c-publish-progress.png) |
+| Studio: your server | ![Server](screenshots/05-your-server.png) |
 | Sharing | ![Sharing](screenshots/06-sharing.png) |
-| Identity: the recovery-key backup | ![Backup](screenshots/07b-identity-backup.png) |
+| Backup words | ![Backup](screenshots/07b-backup-words.png) |

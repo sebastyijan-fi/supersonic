@@ -25,6 +25,7 @@ pub fn bindings() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             commands::get_library,
             commands::get_release,
+            commands::get_artist,
             commands::play,
             commands::pause,
             commands::resume,
@@ -70,6 +71,7 @@ pub fn run() {
     let bindings = bindings();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Shared(Mutex::new(node)))
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {

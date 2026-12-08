@@ -63,6 +63,18 @@ export function checkLimits(limits: SharingLimits): Problem[] {
   return problems;
 }
 
+/** An address an artist gave, if it is safe to open: `https` only.
+ * Artists choose these, so anything else (`javascript:`, `file:`, plain
+ * `http:`) is refused. */
+export function safeUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The problems about one field. */
 export const problemsFor = (problems: Problem[], field: string) =>
   problems.filter((problem) => problem.field === field);

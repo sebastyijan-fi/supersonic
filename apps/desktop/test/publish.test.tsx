@@ -54,12 +54,12 @@ it("publish: from files to a release, stage by stage", async () => {
   await app.user.click(screen.getByRole("link", { name: "Open the release" }));
   expect(await screen.findByRole("heading", { name: "Harbour" })).toBeVisible();
   const rows = screen.getAllByRole("row");
-  expect(rows[1]).toHaveTextContent("Breakwater");
-  expect(rows[2]).toHaveTextContent("Harbour");
+  expect(rows[0]).toHaveTextContent("01Breakwater");
+  expect(rows[1]).toHaveTextContent("02Harbour");
 
-  await app.user.click(screen.getByRole("link", { name: "← Library" }));
-  const own = (await screen.findByRole("heading", { name: "Your releases" })).parentElement!;
-  expect(within(own).getByRole("link", { name: "Harbour" })).toBeVisible();
+  await app.user.click(screen.getByRole("link", { name: "Library" }));
+  const own = await screen.findByRole("list", { name: "Your releases" });
+  expect(within(own).getByRole("link", { name: /Harbour/ })).toBeVisible();
 });
 
 it("publish: warns when the server is away before the release date, and survives a failed push", async () => {
@@ -67,7 +67,7 @@ it("publish: warns when the server is away before the release date, and survives
   await fillIn(app);
   await app.user.type(screen.getByLabelText("Title"), "Harbour");
   await app.user.type(
-    screen.getByLabelText("Release date (leave empty to release now)"),
+    screen.getByLabelText("Out on (leave empty to release now)"),
     "2030-06-01T09:00",
   );
 

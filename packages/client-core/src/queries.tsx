@@ -17,6 +17,7 @@ import type { NodeEvent, SharingLimits } from "./types";
 export const keys = {
   library: ["library"] as const,
   release: (id: string) => ["release", id] as const,
+  artist: (id: string) => ["artist", id] as const,
   origin: ["origin"] as const,
   limits: ["sharing", "limits"] as const,
   usage: ["sharing", "usage"] as const,
@@ -36,6 +37,7 @@ export function applyEvent(event: NodeEvent, store: NodeStore, queries: QueryCli
     case "libraryChanged":
       void queries.invalidateQueries({ queryKey: keys.library });
       void queries.invalidateQueries({ queryKey: ["release"] });
+      void queries.invalidateQueries({ queryKey: ["artist"] });
       void queries.invalidateQueries({ queryKey: keys.origin });
       break;
     default:
@@ -110,6 +112,22 @@ export function useNodeState<T>(select: (state: NodeState) => T): T {
   return useStore(useConnection().store, select);
 }
 
+/** The player's controls. Each shows its result at once, without
+ * waiting for the node to announce it. */
+export function usePlayer() {
+  const { client, store } = useConnection();
+  const show = store.getState().setPlayback;
+  return {
+    play: (releaseId: string, trackIndex: number) => client.play(releaseId, trackIndex).then(show),
+    pause: () => client.pause().then(show),
+    resume: () => client.resume().then(show),
+    seek: (positionMs: number) => client.seek(positionMs).then(show),
+    next: () => client.nextTrack().then(show),
+    previous: () => client.previousTrack().then(show),
+    setVolume: (volume: number) => client.setVolume(volume).then(show),
+  };
+}
+
 export function useLibrary() {
   const node = useNode();
   return useQuery({ queryKey: keys.library, queryFn: () => node.getLibrary() });
@@ -118,6 +136,11 @@ export function useLibrary() {
 export function useRelease(id: string) {
   const node = useNode();
   return useQuery({ queryKey: keys.release(id), queryFn: () => node.getRelease(id) });
+}
+
+export function useArtist(id: string) {
+  const node = useNode();
+  return useQuery({ queryKey: keys.artist(id), queryFn: () => node.getArtist(id) });
 }
 
 export function useOriginStatus() {
@@ -149,6 +172,7 @@ export function usePinArtist() {
     onSuccess: () => {
       void queries.invalidateQueries({ queryKey: keys.library });
       void queries.invalidateQueries({ queryKey: ["release"] });
+      void queries.invalidateQueries({ queryKey: ["artist"] });
     },
   });
 }

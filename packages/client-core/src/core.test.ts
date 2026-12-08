@@ -11,6 +11,7 @@ import {
   isNodeError,
   normalizePairingCode,
   parseMinuteOfDay,
+  safeUrl,
   titleFromPath,
 } from "./index";
 
@@ -49,6 +50,14 @@ describe("validation", () => {
     expect(normalizePairingCode(" abcd-1234 ")).toBe("ABCD-1234");
     expect(normalizePairingCode("abcd1234")).toBe("ABCD-1234");
     expect(normalizePairingCode("abc")).toBeNull();
+  });
+
+  it("opens only https addresses", () => {
+    expect(safeUrl("https://example.com/shop")).toBe("https://example.com/shop");
+    expect(safeUrl("http://example.com")).toBeNull();
+    expect(safeUrl("javascript:alert(1)")).toBeNull();
+    expect(safeUrl("file:///etc/passwd")).toBeNull();
+    expect(safeUrl("not an address")).toBeNull();
   });
 
   it("checks limits", () => {

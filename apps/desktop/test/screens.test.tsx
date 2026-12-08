@@ -1,22 +1,27 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { startApp } from "./app";
+import { opened, startApp } from "./app";
 
 describe("each screen, against the mock node", () => {
-  it("library: own releases, pinned artists and what is held", async () => {
+  it("library: own releases as covers, and what is on this computer", async () => {
     await startApp();
-    expect(await screen.findByRole("heading", { name: "Your releases" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Night Ferry" })).toBeVisible();
-    expect(screen.getByText("Kivi Kollektiv", { selector: "strong" })).toBeVisible();
-    const held = screen.getByRole("list", { name: "Music on this device" });
+    const own = await screen.findByRole("list", { name: "Your releases" });
+    expect(within(own).getByRole("link", { name: /Night Ferry/ })).toBeVisible();
+    // What is not out yet is not in the library.
+    expect(within(own).queryByRole("link", { name: /Landfall/ })).toBeNull();
+    const held = screen.getByRole("list", { name: "On this computer" });
     expect(await within(held).findByRole("link", { name: "Tidelines" })).toBeVisible();
-    // A pinned artist's release shows even before any of it is here.
+    // A backed-up artist's release shows even before any of it is here.
     expect(within(held).getByRole("button", { name: "Play First Frost" })).toBeDisabled();
+    // The mesh, kept quiet: one line and one small box.
+    expect(await screen.findByText("Online · sharing with listeners nearby")).toBeVisible();
+    const box = screen.getByRole("complementary", { name: "Sharing" });
+    expect(box).toHaveTextContent("3.2 GB of 50.0 GB this month · Wi-Fi only");
   });
 
-  it("library: stop backing an artist up", async () => {
-    const app = await startApp();
+  it("backed up: the artists, and stopping", async () => {
+    const app = await startApp({ route: { name: "backed-up" } });
     await app.user.click(await screen.findByRole("button", { name: "Stop backing up Aava" }));
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Stop backing up Aava" })).toBeNull(),
@@ -24,11 +29,38 @@ describe("each screen, against the mock node", () => {
     expect(screen.getByRole("button", { name: "Stop backing up Kivi Kollektiv" })).toBeVisible();
   });
 
-  it("release page and player: play, see the source, pin the artist", async () => {
+  it("out soon: what is announced, with its date", async () => {
+    await startApp({ route: { name: "out-soon" } });
+    expect(await screen.findByRole("link", { name: "Landfall" })).toBeVisible();
+    expect(screen.getByText(/^Out Jan 15, 2027$/)).toBeVisible();
+  });
+
+  it("artists, and an artist's own page with safe support links only", async () => {
+    const app = await startApp({ route: { name: "artists" } });
+    await app.user.click(await screen.findByRole("link", { name: "Aava" }));
+    expect(await screen.findByRole("heading", { name: "Aava" })).toBeVisible();
+    expect(screen.getByText(/slow songs about the sea/)).toBeVisible();
+    const releases = screen.getByRole("list", { name: "Releases by Aava" });
+    expect(within(releases).getAllByRole("listitem")).toHaveLength(2);
+
+    // Support links open in the browser, never inside the app.
+    await app.user.click(screen.getByRole("button", { name: "Merch ↗" }));
+    expect(opened).toEqual(["https://example.com/aava/merch"]);
+
+    // An artist can put anything in a link. Only https is offered.
+    window.location.hash = "#/artist/artist-static";
+    expect(await screen.findByRole("heading", { name: "Northern Static" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Tip jar/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Support/ })).toBeNull();
+  });
+
+  it("release page and player: play, see where it comes from, back the artist up", async () => {
     const app = await startApp({ route: { name: "release", id: "static-shortwave" } });
     expect(await screen.findByRole("heading", { name: "Shortwave" })).toBeVisible();
     expect(screen.getByRole("img", { name: "Cover of Shortwave" })).toBeVisible();
-    expect(screen.getAllByRole("row")).toHaveLength(4);
+    expect(screen.getByText("3 tracks · 11 min")).toBeVisible();
+    expect(screen.getByText("Out now")).toBeVisible();
+    expect(screen.getAllByRole("row")).toHaveLength(3);
 
     const pin = screen.getByRole("button", { name: "Back up this artist" });
     expect(pin).toHaveAttribute("aria-pressed", "false");
@@ -38,37 +70,54 @@ describe("each screen, against the mock node", () => {
       "true",
     );
 
-    // A track that is not here comes from the artist's server.
+    // A track that is not here comes from the artist's server, said in
+    // ordinary words; the numbers are behind "details".
     const player = screen.getByRole("contentinfo", { name: "Player" });
     expect(within(player).getByText("Nothing is playing")).toBeVisible();
     await app.user.click(screen.getByRole("button", { name: "Play Numbers Station" }));
+    await within(player).findByText("Numbers Station");
     await app.advance(1000);
     expect(within(player).getByText("Numbers Station")).toBeVisible();
-    const source = within(player).getByRole("status", { name: "Where the audio comes from" });
-    expect(source).toHaveTextContent("From the artist's server");
-    expect(source).toHaveTextContent(/of 4\.2 MB/);
+    expect(screen.getByText("Now playing")).toBeVisible();
+    const source = within(player).getByRole("status", { name: "Where the music comes from" });
+    expect(source).toHaveTextContent("From the artist’s own server");
+    expect(within(player).queryByText(/MB/)).toBeNull();
+    await app.user.click(within(player).getByRole("button", { name: "details" }));
+    expect(within(player).getByText(/of 4\.2 MB received/)).toBeVisible();
 
-    // Once it has all arrived it plays from this device.
+    // Once it has all arrived it plays from this computer.
     await app.advance(6000);
-    expect(source).toHaveTextContent("On this device");
+    expect(source).toHaveTextContent("From this computer");
     expect(within(player).getByText("0:06")).toBeVisible();
 
     await app.user.click(within(player).getByRole("button", { name: "Pause" }));
-    await app.pull();
-    expect(within(player).getByRole("button", { name: "Play" })).toBeVisible();
+    expect(await within(player).findByRole("button", { name: "Play" })).toBeVisible();
     await app.user.click(within(player).getByRole("button", { name: "Next track" }));
-    await app.pull();
-    expect(within(player).getByText("Sign-off")).toBeVisible();
+    expect(await within(player).findByText("Sign-off")).toBeVisible();
     expect(within(player).getByRole("button", { name: "Next track" })).toBeDisabled();
   });
 
-  it("player: a held track plays from this device; one from peers says so", async () => {
+  it("release page: liner notes, support links and more from the artist", async () => {
+    const app = await startApp({ route: { name: "release", id: "aava-tidelines" } });
+    expect(await screen.findByText(/Songs for low tide/)).toBeVisible();
+    expect(screen.getByText(/Recorded over one long winter/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Bandcamp ↗" })).toBeVisible();
+    const more = screen.getByRole("list", { name: "More from Aava" });
+    expect(within(more).getByRole("link", { name: /First Frost/ })).toBeVisible();
+    await app.user.click(screen.getByRole("link", { name: "Aava ↗" }));
+    expect(await screen.findByRole("heading", { name: "Aava" })).toBeVisible();
+  });
+
+  it("player: music from other listeners is 'from a fan nearby'", async () => {
     const app = await startApp({ route: { name: "release", id: "aava-first-frost" } });
     await app.user.click(await screen.findByRole("button", { name: "Play First Frost" }));
+    const player = screen.getByRole("contentinfo", { name: "Player" });
+    // The player answers the click at once; then time passes.
+    await within(player).findByText("First Frost");
     await app.advance(500);
-    expect(screen.getByRole("status", { name: "Where the audio comes from" })).toHaveTextContent(
-      "From 3 listeners' devices",
-    );
+    expect(within(player).getByRole("status")).toHaveTextContent("From a fan nearby");
+    await app.user.click(within(player).getByRole("button", { name: "details" }));
+    expect(within(player).getByText(/3 listeners’ devices are sending it/)).toBeVisible();
   });
 
   it("your server: status, going offline, unpairing and pairing again", async () => {
@@ -124,6 +173,7 @@ describe("each screen, against the mock node", () => {
     expect(await screen.findByText("Saved.")).toBeVisible();
     await app.pull();
     expect(screen.getByText("Paused: it is quiet hours.")).toBeVisible();
+    expect(screen.getByText("Sharing paused · quiet hours")).toBeVisible();
     expect(screen.getByText(/of 40\.0 GB/)).toBeVisible();
     expect(await app.node.getSharingLimits()).toEqual({
       storageCapBytes: 40e9,
@@ -133,10 +183,10 @@ describe("each screen, against the mock node", () => {
     });
   });
 
-  it("artist identity: an artist who has backed up sees no key", async () => {
+  it("backup words: an artist who has written them down is not shown them", async () => {
     await startApp({ route: { name: "identity" } });
     expect(await screen.findByText("Lumen Drift")).toBeVisible();
-    expect(screen.getByText("Backed up")).toBeVisible();
-    expect(screen.queryByRole("region", { name: "Recovery sheet" })).toBeNull();
+    expect(screen.getByText("Written down and checked")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Backup sheet" })).toBeNull();
   });
 });

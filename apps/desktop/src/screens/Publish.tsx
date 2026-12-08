@@ -146,8 +146,8 @@ export function Publish() {
   if (!identity.data.exists) {
     return (
       <div>
-        <h1>Publish</h1>
-        <p>To publish music you first need an artist identity.</p>
+        <h1>Publish a release</h1>
+        <p>To release your own music you first need an artist identity.</p>
         <a className="button primary" href={href({ name: "identity" })}>
           Create your artist identity
         </a>
@@ -244,7 +244,7 @@ export function Publish() {
           <dd>{input.title}</dd>
           <dt>Type</dt>
           <dd>{KINDS.find((entry) => entry.kind === input.kind)?.label}</dd>
-          <dt>Release date</dt>
+          <dt>Out on</dt>
           <dd>{built.releaseAt ? new Date(built.releaseAt * 1000).toLocaleString() : "As soon as it is published"}</dd>
           <dt>Cover art</dt>
           <dd>{input.artworkPath ? fileName(input.artworkPath) : "None"}</dd>
@@ -285,7 +285,7 @@ export function Publish() {
 
   return (
     <div>
-      <h1>Publish</h1>
+      <h1>Publish a release</h1>
       {originWarning}
       <div className="form">
         <div className="dropzone">
@@ -332,7 +332,7 @@ export function Publish() {
           ))}
         </select>
 
-        <label htmlFor="date">Release date (leave empty to release now)</label>
+        <label htmlFor="date">Out on (leave empty to release now)</label>
         <input id="date" type="datetime-local" value={date} onChange={(event) => setDate(event.target.value)} />
 
         <fieldset>

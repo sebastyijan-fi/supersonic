@@ -8,6 +8,9 @@ export interface Files {
   /** Calls `dropped` with the paths of files dropped on the window.
    * Returns a function that stops it. */
   onDrop(dropped: (paths: string[]) => void): () => void;
+  /** Opens a web address in the user's browser. Callers pass only
+   * addresses that went through `safeUrl`. */
+  openExternal(url: string): void;
 }
 
 export const tauriFiles: Files = {
@@ -25,6 +28,9 @@ export const tauriFiles: Files = {
       multiple: false,
       filters: [{ name: "Cover art", extensions: ["png", "jpg", "jpeg"] }],
     });
+  },
+  openExternal(url) {
+    void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(url));
   },
   onDrop(dropped) {
     let stop: (() => void) | undefined;
@@ -52,6 +58,7 @@ export const sampleFiles: Files = {
   chooseAudio: async () => ["/music/harbour/01 Harbour.wav", "/music/harbour/02 Breakwater.flac"],
   chooseImage: async () => "/music/harbour/cover.png",
   onDrop: () => () => {},
+  openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 };
 
 const FilesContext = createContext<Files>(sampleFiles);

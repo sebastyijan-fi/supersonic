@@ -3,50 +3,58 @@ import {
   formatBytes,
   formatDate,
   formatDuration,
-  useNode,
+  formatMinutes,
   useNodeState,
   usePinArtist,
+  usePlayer,
   useRelease,
 } from "@supersonic/client-core";
 import { useState } from "react";
 
-import { Artwork, Loading, Notice } from "../components/ui";
+import { Artwork, Crate, kindName, Loading, Notice, SupportLinks } from "../components/ui";
 import { href } from "../router";
 
-const KIND = { single: "Single", ep: "EP", album: "Album" } as const;
-
 export function Release(props: { id: string }) {
-  const node = useNode();
+  const player = usePlayer();
   const release = useRelease(props.id);
   const pin = usePinArtist();
   const playing = useNodeState((state) => state.playback.track);
   const [error, setError] = useState<string | null>(null);
   if (!release.data) return <Loading error={release.error} />;
   const { summary, tracks, credits, sizeBytes, artistPinned } = release.data;
+  const { description, linerNotes, supportLinks, moreFromArtist } = release.data;
+  const length = tracks.reduce((sum, track) => sum + track.durationMs, 0);
+  const held = tracks.filter((track) => track.held).length;
 
   const play = (index: number) => {
     setError(null);
-    node.play(summary.id, index).catch((thrown: unknown) => setError(describeError(thrown)));
+    player.play(summary.id, index).catch((thrown: unknown) => setError(describeError(thrown)));
   };
 
   return (
     <article className="release">
-      <p>
-        <a href={href({ name: "library" })}>← Library</a>
-      </p>
       <header className="release-head">
-        <Artwork src={summary.artwork} size={180} title={summary.title} />
+        <div className="cover-big">
+          <Artwork src={summary.artwork} size={300} title={summary.title} />
+        </div>
         <div>
+          <div className="tags">
+            <span className="tag">{kindName(summary.kind)}</span>
+            <span className="tag">
+              {tracks.length} {tracks.length === 1 ? "track" : "tracks"} · {formatMinutes(length)}
+            </span>
+            <span className="tag solid">
+              {summary.state === "scheduled" ? `Out ${formatDate(summary.releaseAt)}` : "Out now"}
+            </span>
+          </div>
           <h1>{summary.title}</h1>
-          <p>{summary.artistName}</p>
-          <p className="muted">
-            {KIND[summary.kind]} ·{" "}
-            {summary.state === "scheduled" ? "Out on " : "Released "}
-            {formatDate(summary.releaseAt)} · {formatBytes(sizeBytes)}
-          </p>
+          <a className="artist-link" href={href({ name: "artist", id: summary.artistId })}>
+            {summary.artistName} ↗
+          </a>
+          {description ? <p className="lede">{description}</p> : null}
           <div className="actions">
             <button type="button" className="primary" onClick={() => play(0)}>
-              ▶ Play
+              ▶ Play {kindName(summary.kind).toLowerCase()}
             </button>
             {summary.own ? null : (
               <button
@@ -60,8 +68,8 @@ export function Release(props: { id: string }) {
           </div>
           {summary.own ? null : (
             <p className="muted small">
-              Backing up keeps everything {summary.artistName} releases on this device and serves
-              it to other listeners, within your sharing limits.
+              Backing up keeps {summary.artistName} playable for everyone, even when their own
+              server is offline.
             </p>
           )}
         </div>
@@ -69,56 +77,71 @@ export function Release(props: { id: string }) {
 
       {error ? <Notice kind="error">{error}</Notice> : null}
 
-      <table className="tracks">
-        <caption className="visually-hidden">Tracks</caption>
-        <thead>
-          <tr>
-            <th scope="col">#</th>
-            <th scope="col">Title</th>
-            <th scope="col">Length</th>
-            <th scope="col">On this device</th>
-            <th scope="col">
-              <span className="visually-hidden">Play</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {tracks.map((track) => {
-            const current =
-              playing?.releaseId === summary.id && playing.trackIndex === track.index;
-            return (
-              <tr key={track.index} aria-current={current ? "true" : undefined}>
-                <td>{track.index + 1}</td>
-                <td>{track.title}</td>
-                <td>{formatDuration(track.durationMs)}</td>
-                <td>{track.held ? "Yes" : "No"}</td>
-                <td>
-                  <button
-                    type="button"
-                    aria-label={`Play ${track.title}`}
-                    onClick={() => play(track.index)}
-                  >
-                    ▶
-                  </button>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <div className="release-body">
+        <div>
+          <table className="tracks">
+            <caption className="visually-hidden">Tracks</caption>
+            <tbody>
+              {tracks.map((track) => {
+                const current =
+                  playing?.releaseId === summary.id && playing.trackIndex === track.index;
+                return (
+                  <tr key={track.index} aria-current={current ? "true" : undefined}>
+                    <td>
+                      <button
+                        type="button"
+                        aria-label={`Play ${track.title}`}
+                        onClick={() => play(track.index)}
+                      >
+                        <span className="no">{String(track.index + 1).padStart(2, "0")}</span>
+                        <span className="name">{track.title}</span>
+                        {current ? <span className="now">Now playing</span> : null}
+                        <span className="len">{formatDuration(track.durationMs)}</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
 
-      {credits.length > 0 ? (
-        <section aria-labelledby="credits">
-          <h2 id="credits">Credits</h2>
-          <ul>
-            {credits.map((credit, index) => (
-              <li key={index}>
-                {credit.name}: {credit.role}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+          <details className="details">
+            <summary>Details</summary>
+            <dl className="facts">
+              <dt>On this computer</dt>
+              <dd>
+                {held} of {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
+              </dd>
+              <dt>Size</dt>
+              <dd>{formatBytes(sizeBytes)}</dd>
+              <dt>Released</dt>
+              <dd>{formatDate(summary.releaseAt)}</dd>
+              {credits.length > 0 ? (
+                <>
+                  <dt>Credits</dt>
+                  <dd>{credits.map((credit) => `${credit.name}: ${credit.role}`).join("; ")}</dd>
+                </>
+              ) : null}
+            </dl>
+          </details>
+        </div>
+
+        <aside>
+          {linerNotes ? (
+            <div className="liner">
+              <span className="label">From the liner notes</span>
+              {linerNotes}
+            </div>
+          ) : null}
+          <SupportLinks links={supportLinks} name={summary.artistName} />
+          {moreFromArtist.length > 0 ? (
+            <section aria-labelledby="more">
+              <h2 id="more">More from {summary.artistName}</h2>
+              <Crate releases={moreFromArtist} label={`More from ${summary.artistName}`} />
+            </section>
+          ) : null}
+        </aside>
+      </div>
     </article>
   );
 }

@@ -25,8 +25,12 @@ reached the builder when they were made.
 
 1. Done: M3 pushed; the desktop app's review changes made and the
    branch merged.
-2. Implement ADR 0017 and ADR 0018 (identity, manifest additions).
-   Report after this step.
+2. Done (2026-12-08): ADR 0017 and ADR 0018 implemented in core, the
+   network crate, the node, ingest and the CLI, with spec
+   (`docs/spec/identity.md`, `manifest.md`) and test vectors. Open from
+   it: the questions in `docs/questions.md` (the artist's name as a real
+   field; the recovery key as SLIP-39 words), rotation and recovery
+   commands in the clients, and withholding protection, which is M4.
 3. M4: the decisions of ADR 0020, then `supersonic origin` with pairing
    (requirements in the table above). The aim is one working path end to
    end: an artist publishes from the desktop app or CLI to a paired VPS
@@ -146,8 +150,8 @@ The simulator models these. Building them into `net` and `node` is M4.
 
 These change what manifests refer to or carry, so they cannot be added
 after the freeze. Decided in ADR 0017 (identity and profile) and ADR 0018
-(the rest); to be implemented together, after the M3 report and before
-M4.
+(the rest). Implemented together on 2026-12-08; what each ADR's "As
+implemented" section lists as open is not.
 
 | Item | Notes |
 |---|---|

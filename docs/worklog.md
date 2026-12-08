@@ -31,3 +31,118 @@ architect goes at the top when a session ends.
 - **ADR 0020** written from the M3 protocol decisions (accepted).
 - Roadmap: order of work, follow-up runs, desktop section, the
   "Proposed" table brought up to ADR 0020.
+- CI on the desktop pull request (#1) green: `check` 2m07, `desktop`
+  7m44, `dco`. Merged `desktop-ui` into `main` by fast-forward and
+  pushed.
+- **Follow-up run (a)** started from `.worktrees/sim-followup` with a
+  frozen copy of the simulator built from `main` at the M3 results
+  commit; finished. Table in `followup/a/table.md` there; to be written
+  up under `docs/results/m3/`.
+- **ADR 0017 in core** (branch `identity`). Decisions of mine, all to be
+  checked (they are hard to change after the freeze):
+  - The genesis document is signed by **both** keys it names. The ADR
+    says "signed once"; a second signature costs 64 bytes and means an
+    identity cannot be created with a recovery key nobody holds.
+  - Signing key and recovery key must differ, in the genesis document
+    and in every profile; otherwise "recovery-signed" means nothing.
+  - A signed manifest, revocation and profile each carry a `signer`
+    field inside what is signed. Decoding proves "signed by the key it
+    names"; `ArtistRecord` decides whether that key may sign.
+  - Profiles got an `issued_at` (the ADR measures delegations from "the
+    profile's own date" but lists no such field).
+  - Chain length is bounded: `MAX_PROFILE_VERSION = 4096`. A chain is
+    verified from the genesis document, so it has to be bounded; a thief
+    burning versions does not hurt, because a recovery starts from the
+    artist's own last profile.
+  - **Endorsement covers any signer.** The ADR says something signed by
+    a previous key needs endorsement. It says nothing about a `publish`
+    delegate whose time ran out; read literally the label's releases
+    would vanish at expiry. I made the rule: a manifest counts if signed
+    by the current key, by an unexpired publish delegate, or if the
+    artist endorses that exact manifest, whoever signed it.
+  - Revocations: by the current key count; by a retired key count,
+    endorsed or not; by a compromised key only if endorsed. (The ADR's
+    rotation section and revocation section differ on retired keys; I
+    followed the revocation section, which fails safe.)
+  - Origins in a profile are text, at most 512 bytes; what the text is
+    (an address format) is M4's to define.
+  - Extensions are an array of `[key, value]` pairs on the wire, sorted
+    by key, not a CBOR map: ADR 0002's canonical subset has maps with
+    unsigned keys only.
+  - Found while testing, and worth knowing: when a thief publishes a
+    higher version of a release, nodes replace the genuine version with
+    it, as with any newer version. After the recovery the forgery is
+    dropped and those nodes hold nothing of that release until they
+    fetch the genuine manifest again.
+  - Not in the ADR's table and missing for the app: **the artist's
+    name** (and a bio). Put in `docs/questions.md`; for now they are
+    extension keys `name` and `about`, which needs no format change.
+- **ADR 0018 in core.** Decisions of mine:
+  - Renditions in unknown codecs are kept in a separate list
+    (`unknown_renditions`) so that nothing can fetch, serve or play them
+    by accident; on the wire there is one list, ordered by codec name
+    and bitrate.
+  - Seek table: entry n is for n × 10 s, offsets strictly increasing and
+    below the size, at most duration/10 s + 1 entries.
+  - `true_peak` and album fields limited to ±60 dB like gain.
+  - The manifest size limit stays 1 MiB (numbers in the spec).
+- **ADR 0017 in the network crate and the node.** A new request,
+  `supersonic/artist/0`: "what do you hold of this artist?", answered
+  with the genesis document and the profile chain. The node keeps an
+  artist record per artist (a file per artist in `artists/`), refuses any
+  manifest or revocation whose signer does not count by it, asks its
+  sources for the chain at every fetch and every refresh, fetches the
+  endorsement list when one is named, and rechecks everything it holds of
+  an artist when the profile changes. Tests on real nodes: learning an
+  artist from the source, a forged signer, rotation with an endorsement
+  list, a stolen key cut off by recovery (the thief's release removed,
+  the thief's revocation lifted), an empty list, all across restarts.
+  Decisions of mine, to check:
+  - A node that has never heard of an artist and whose sources cannot
+    say refuses the manifest (`UnknownArtist`). Fail-closed.
+  - "Authority" for an artist (its revocation check is always fresh)
+    now means: holds the key that is the artist's *current* signing key.
+    A stolen key stops making a node an authority once it has the
+    recovered profile.
+  - While a profile names an endorsement list the node does not have,
+    a release that needs it is held but shown as not playable and not
+    served. I reused the copy state `Verified` ("held, not played") for
+    that instead of adding a state.
+  - A chain is limited to 4096 profiles and 4 MiB (new limits, in ADR
+    0013).
+  - The empty endorsement list is never fetched or stored.
+  - **Bug found by the theft test and fixed:** a peer that handed over a
+    revocation which no longer counts (the thief's, from a node that had
+    not heard of the recovery) made the whole refresh fail. Such an
+    answer is now skipped and the next source asked; the peer is not
+    rejected, since it may be honest and behind.
+  - A lock held across a loop in the node's start-up made the first run
+    of the new tests hang. Fixed; found by the tests, never shipped.
+- **ADR 0018 in ingest and the CLI.** True peak (on the decoded 128k
+  rendition, as the ADR says), album gain (one measurement over all
+  masters joined; for one track the track's own gain), and the seek
+  table, read from the Ogg pages. Tested against the real ffmpeg here.
+  The ADR said ingest "already parses Ogg pages"; it did not. Corrected
+  in the ADR.
+- **CLI.** `keygen` now creates an identity: stores the signing key,
+  prints the recovery key once (as hex; the word format is ADR 0017's
+  open item) and stores it nowhere. `--key` became `--artist`. There are
+  no `rotate` or `recover` commands yet (question 4).
+- **Simulator.** Artists get real genesis documents so that ids are
+  real; nothing about identity is simulated. Its manifests are about 40
+  bytes larger each (the signer field), so a rerun of an M3 scenario with
+  this code is not byte-for-byte the M3 run. The published M3 numbers and
+  the follow-up runs use binaries frozen before this change.
+- **Spec and vectors.** `docs/spec/identity.md` (new), `manifest.md`,
+  `threats.md`, `transfer.md` updated; ADRs 0013, 0017, 0018 have "as
+  implemented" sections; `docs/spec/vectors-v0.txt` holds one of every
+  signed message from fixed test seeds, checked by a test that also
+  reads the file back as another implementation would. Fuzz targets
+  added for the genesis document, the profile and the chain message
+  (the fuzz workflow has still never been run).
+- **Recovery key format** evaluated as the review asked: SLIP-39, in
+  ADR 0017 and `docs/questions.md` (question 3). Not built.
+- **Disk.** `/mnt/dev` ran full during this work (the user noticed). I
+  deleted the build caches of the merged desktop worktree and of the
+  main checkout (45 GB together, all rebuildable) and now build in one
+  target directory.

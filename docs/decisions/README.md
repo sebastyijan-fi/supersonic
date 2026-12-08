@@ -27,3 +27,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0019](0019-desktop-app-on-a-contract.md) | The desktop app is built on a contract, against a mock | accepted |
 | [0020](0020-finding-holders-and-fetching.md) | Finding holders and fetching, after M3 | accepted |
 | [0021](0021-per-artist-device-identifiers.md) | Per-artist device identifiers: one device key, rotated weekly | accepted |
+| [0022](0022-origins-without-keys-and-pairing.md) | An origin holds no key; the artist's device pairs with it | proposed |

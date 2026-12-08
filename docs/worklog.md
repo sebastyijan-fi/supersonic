@@ -353,6 +353,34 @@ nothing tuned; lookup and hybrid start on unless stated.
     question 5. I stopped that line there.
   - Known gap, written into the spec: announcements are unchecked, so a
     blob's list can be filled with keys that serve nothing.
+- **Follow-up simulations done and merged** (PR #5):
+  `docs/results/m3/follow-ups.md`. Mirrors remove about 60% of the plays
+  lost to origin outages and remembered holders about 1%; lookup alone
+  took the 64k rendition from 1.5% to 46% from peers; an artist's
+  desktop helps in proportion to its uptime; device-computed genre
+  cohorts equal server ones and neither matters with lookup on; LRU
+  stays.
+- **PR #4 (holder lookup) is green and left unmerged**: it ships the
+  tracker without the per-artist identifiers ADR 0020 decided on.
+- **`supersonic origin` with pairing** (branch `origin-pairing`, on top
+  of `m4-lookup`; ADR 0022 proposed; question 6):
+  - The serve gate is told who is asking (the key the connection
+    proved).
+  - Core `pairing`: the code, the signed pairing statement (a new
+    signing domain, `supersonic/pairing/v0`), requests and answers.
+  - Node: an origin is a node a device has paired with; it holds no
+    key. The device pushes; the origin pulls, manifest first, and only
+    releases of an artist that device speaks for. Revocations and
+    profiles are pushed too (`revoke` tells the origins at once).
+  - **Flagged, a rule in the spec excepted:** the artist's device sends
+    audio before the release date to its own paired origin only.
+  - CLI: `origin`, `pair`, `push`. Run for real on this machine over
+    loopback with a throwaway identity: wrong and reused codes refused;
+    a future-dated and a current release pushed; with the device not
+    running, a listener got the current release from the origin and
+    only the manifest of the future one. Not deployed anywhere.
+  - Not built: installer, systemd unit, Docker image, updates, TLS,
+    health display, unpairing, the status delegate.
 
 ## 2026-12-08, second session
 

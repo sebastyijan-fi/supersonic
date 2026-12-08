@@ -14,6 +14,7 @@ use supersonic_core::extensions::Extensions;
 use supersonic_core::identity::Genesis;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
+use supersonic_core::pairing::PushState;
 use supersonic_core::release::Anomaly;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, ReleaseKey, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
@@ -107,6 +108,37 @@ enum Command {
         /// Seconds between refreshes. Each wait is varied by up to a tenth.
         #[arg(long, default_value_t = supersonic_node::DEFAULT_REFRESH_INTERVAL_SECS)]
         refresh_every: u64,
+    },
+    /// Run this node as an artist's origin: a server that holds none of
+    /// the artist's keys, takes releases from the artist's own machine
+    /// once paired with it, and serves them from their release date on.
+    /// Prints a one-time code to pair with.
+    Origin {
+        /// Show a pairing code even if an artist is already paired.
+        #[arg(long)]
+        pair: bool,
+    },
+    /// Pair this node, which holds an artist's signing key, with an
+    /// origin: the address and the code are what `supersonic origin`
+    /// printed on the server.
+    Pair {
+        /// The origin's address.
+        origin: PeerAddr,
+        /// The one-time code.
+        code: String,
+        /// The artist to pair for. Required when the data directory holds
+        /// the signing key of more than one artist.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+    },
+    /// Send a release to the origins paired for its artist, also ahead of
+    /// its release date, and wait until they hold it.
+    Push {
+        /// Hash of the signed manifest, as printed by `publish`.
+        manifest: Blake3Hash,
+        /// Seconds to wait for the origins before giving up.
+        #[arg(long, default_value_t = 600)]
+        wait: u64,
     },
     /// Fetch a release from one or more peers, verify it, and write playable
     /// Ogg files.
@@ -604,6 +636,85 @@ async fn main() -> Result<()> {
                         result = &mut stop => break result?,
                         () = tokio::time::sleep(jittered(*refresh_every)) => {}
                     }
+                }
+            }
+            Command::Origin { pair } => {
+                println!("origin at:");
+                println!("  {}", node.addr());
+                let paired = node.paired_artists();
+                for artist in &paired {
+                    println!("paired for artist {artist}");
+                }
+                if *pair || paired.is_empty() {
+                    let code = node.offer_pairing();
+                    println!("to pair, on the machine that holds the artist's key, run:");
+                    println!("  supersonic pair {} {code}", node.addr());
+                    println!("the code can be used once, within 15 minutes");
+                }
+                println!("press Ctrl-C to stop");
+                let stop = tokio::signal::ctrl_c();
+                tokio::pin!(stop);
+                let mut known = paired.len();
+                loop {
+                    if node.process_origin_work().await? > 0 {
+                        let paired = node.paired_artists();
+                        if paired.len() != known {
+                            known = paired.len();
+                            for artist in &paired {
+                                println!("paired for artist {artist}");
+                            }
+                        }
+                        print_release_lines(&node);
+                    }
+                    tokio::select! {
+                        result = &mut stop => break result?,
+                        () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    }
+                }
+            }
+            Command::Pair {
+                origin,
+                code,
+                artist,
+            } => {
+                let (artist, _) = own_artist(&node, *artist)?;
+                node.pair(origin, code, artist).await?;
+                println!("paired with the origin for artist {artist}");
+                println!("send it a release with: supersonic push <manifest hash>");
+            }
+            Command::Push { manifest, wait } => {
+                for (origin, result) in node.push(*manifest).await? {
+                    match result {
+                        Ok(()) => println!("asked {}", origin.short_id()),
+                        Err(why) => println!("{} did not take it: {why}", origin.short_id()),
+                    }
+                }
+                // The origins fetch from this node: stay until they are done.
+                let deadline = std::time::Instant::now() + Duration::from_secs(*wait);
+                loop {
+                    let states = node.push_status(*manifest).await?;
+                    let waiting = states
+                        .iter()
+                        .any(|(_, state)| *state == Some(PushState::Fetching));
+                    if !waiting || std::time::Instant::now() >= deadline {
+                        let mut held = 0;
+                        for (origin, state) in &states {
+                            let text = match state {
+                                Some(PushState::Held) => "holds the release".to_owned(),
+                                Some(PushState::Fetching) => "is still fetching".to_owned(),
+                                Some(PushState::Failed(why)) => format!("failed: {why}"),
+                                Some(PushState::Unknown) => "was not told".to_owned(),
+                                None => "does not answer".to_owned(),
+                            };
+                            held += usize::from(*state == Some(PushState::Held));
+                            println!("{} {text}", origin.short_id());
+                        }
+                        if held == 0 {
+                            bail!("no origin holds the release");
+                        }
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                 }
             }
             Command::Fetch {

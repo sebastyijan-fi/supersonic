@@ -82,6 +82,12 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   should have dropped. To evaluate in M4: a limit on view slots per
   network prefix, a preference for long-lived neighbours, and the signed
   server checkpoints as a channel the overlay cannot block.
+- **A compromised origin.** An origin paired with an artist's device
+  ([`origin.md`](origin.md)) holds unreleased audio and can withhold
+  revocations from listeners who ask only it. It holds no key. Listing
+  more than one origin, and the signed status statements of ADR 0014,
+  are the answer to the second; nothing answers the first but the
+  artist's choice of server.
 - **Filling a tracker's list.** Announcements to an artist's origin
   ([`holders.md`](holders.md)) are free and unchecked. An attacker can
   take all the places for a blob with keys that serve nothing; listeners

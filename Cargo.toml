@@ -12,6 +12,7 @@ members = [
     "crates/ffi",
     "apps/cli",
     "apps/desktop/backend",
+    "apps/desktop/player",
     "apps/desktop/src-tauri",
 ]
 
@@ -28,6 +29,7 @@ default-members = [
     "crates/ffi",
     "apps/cli",
     "apps/desktop/backend",
+    "apps/desktop/player",
 ]
 
 [workspace.package]

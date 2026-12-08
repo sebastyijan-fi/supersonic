@@ -1,0 +1,25 @@
+[package]
+name = "supersonic-player"
+description = "Plays Ogg Opus tracks as they arrive: decoding, gapless joins, seeking (ADR 0027)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "AGPL-3.0-only"
+
+[lints]
+workspace = true
+
+[features]
+# The sound device (cpal: ALSA on Linux, which needs libasound2-dev to
+# build). Off by default so that everything but the device builds and is
+# tested anywhere.
+device = ["dep:cpal", "dep:thiserror"]
+
+[dependencies]
+unsafe-libopus = "0.2.0"
+cpal = { version = "0.18.2", optional = true }
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

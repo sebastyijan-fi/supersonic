@@ -36,7 +36,10 @@ use supersonic_net::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_GC_INTERVAL, DEFAULT_IDLE_TIMEOUT,
 };
 
-pub use fetch::{FetchEvent, FetchReport, SourceOutcome, SourceReport};
+pub use fetch::{
+    FetchEvent, FetchReport, RefreshReport, SourceOutcome, SourceReport,
+    DEFAULT_REFRESH_INTERVAL_SECS,
+};
 use state::State;
 use storage::Signed;
 pub use storage::{random_seed, KEY_FILES_ARE_PRIVATE};

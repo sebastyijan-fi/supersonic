@@ -112,6 +112,10 @@ peers cannot renew a check by asking each other. "Cannot say", no answer, an inv
 the peer already holds MUST NOT count as a check, and a check whose age
 cannot be established (its timestamp is later than the present) is stale.
 
+A peer that serves SHOULD ask again for every release it holds at
+intervals well inside the grace period (the reference node: every 6 hours,
+with jitter), not only when it fetches.
+
 "None known" is a peer's word, not a signed fact. Signed status statements
 that replace it are proposed in ADR 0014. Pushing revocations to peers that
 do not ask is specified with gossip (M4).

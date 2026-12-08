@@ -253,6 +253,15 @@ impl State {
         self.records.get(release)?.latest().cloned()
     }
 
+    /// Every release this node holds a manifest of and no revocation.
+    pub(crate) fn standing_releases(&self) -> Vec<ReleaseKey> {
+        self.records
+            .values()
+            .filter(|record| !record.is_revoked() && !record.manifests().is_empty())
+            .map(|record| record.key())
+            .collect()
+    }
+
     pub(crate) fn manifest(&self, hash: &Blake3Hash) -> Option<SignedManifest> {
         self.records
             .values()

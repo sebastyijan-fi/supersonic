@@ -65,8 +65,16 @@ Anything the node cannot place in a release is refused.
   asking each other would stay fresh for ever with nobody having heard
   from the origin.
 - **Consequence:** a peer serves a release only for one grace period after
-  the origin's word last reached it, directly or through peers. Nothing
-  yet asks again on its own; a node refreshes only when it fetches.
+  the origin's word last reached it, directly or through peers. So a node
+  that seeds refreshes on a schedule, not only when it fetches:
+  `Node::refresh_revocation_checks` asks about every held release, and
+  `supersonic seed --refresh-from <peer>` runs it every 6 hours (a quarter
+  of the grace period), each wait shortened by up to a tenth so that nodes
+  do not ask in step. This is one question per release; the checkpoints
+  planned for M4 make one refresh cover every release.
+- Under ADR 0014 any status signer the artist lists may answer "as of now".
+  No profile and no signers exist yet, so in the code only a node holding
+  the artist's key does; every other node relays unchanged.
 - **Manifests are served without a check**, also for a revoked release. A
   manifest is metadata, whoever receives it asks about a revocation before
   playing or serving, and a node that holds the revocation hands it over.

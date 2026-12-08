@@ -89,7 +89,17 @@ enum Command {
     /// List the releases held by this node.
     List,
     /// Serve this node's releases until interrupted.
-    Seed,
+    Seed {
+        /// A peer to ask, on a schedule, whether the releases held here
+        /// have been revoked (normally the artist's origin). May be
+        /// repeated. A node that is not the origin of a release serves it
+        /// only for a day after it last heard that it is not revoked.
+        #[arg(long = "refresh-from")]
+        refresh_from: Vec<PeerAddr>,
+        /// Seconds between refreshes. Each wait is varied by up to a tenth.
+        #[arg(long, default_value_t = supersonic_node::DEFAULT_REFRESH_INTERVAL_SECS)]
+        refresh_every: u64,
+    },
     /// Fetch a release from one or more peers, verify it, and write playable
     /// Ogg files.
     Fetch {
@@ -177,6 +187,17 @@ fn artist_key(node: &Node, wanted: Option<PublicKey>) -> Result<SecretKey> {
 }
 
 /// Things about the node that its user should not have to go looking for.
+/// `seconds`, shortened by up to a tenth, so that nodes started together
+/// do not all ask at the same moment. (Shortened, never lengthened: the
+/// interval is a promise to stay inside the grace period.)
+fn jittered(seconds: u64) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_nanos()));
+    let seconds = seconds.max(1);
+    Duration::from_secs(seconds - (seconds / 10) * (nanos % 1000) / 1000)
+}
+
 fn print_warnings(node: &Node) {
     if !KEY_FILES_ARE_PRIVATE {
         eprintln!(
@@ -476,14 +497,31 @@ async fn main() -> Result<()> {
                 }
                 print_release_lines(&node);
             }
-            Command::Seed => {
+            Command::Seed {
+                refresh_from,
+                refresh_every,
+            } => {
                 println!("seeding as peer:");
                 println!("  {}", node.addr());
                 println!("releases (manifest hash, title, version, state, copies):");
                 print_release_lines(&node);
                 println!("fetch with: supersonic fetch <manifest hash> --from <peer>");
                 println!("press Ctrl-C to stop");
-                tokio::signal::ctrl_c().await?;
+                let stop = tokio::signal::ctrl_c();
+                tokio::pin!(stop);
+                loop {
+                    if !refresh_from.is_empty() {
+                        let report = node.refresh_revocation_checks(refresh_from).await?;
+                        println!(
+                            "revocation refresh: {} fresh, {} revoked, {} unanswered",
+                            report.refreshed, report.revoked, report.unanswered
+                        );
+                    }
+                    tokio::select! {
+                        result = &mut stop => break result?,
+                        () = tokio::time::sleep(jittered(*refresh_every)) => {}
+                    }
+                }
             }
             Command::Fetch {
                 manifest,

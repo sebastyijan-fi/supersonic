@@ -62,11 +62,11 @@ async fn revoking_stops_serving_deletes_the_blobs_and_sticks() {
     assert_eq!(c.releases()[0].state, ReleaseState::Revoked);
     assert_eq!(held(&c, audio).await, 0);
 
-    // A listener that already has a playable copy asks again: the takedown
-    // reaches it the same way, and its copy goes.
+    // A listener that already has a playable copy does its scheduled
+    // refresh: the takedown reaches it, and its copy goes.
     assert_eq!(b.copy_state(hash, 128_000), Some(CopyState::Playable));
-    let refused = b.fetch(hash, &[a.addr()], 128_000, &mut |_| {}).await;
-    assert!(matches!(refused, Err(NodeError::Revoked)), "{refused:?}");
+    let report = b.refresh_revocation_checks(&[a.addr()]).await.unwrap();
+    assert_eq!((report.refreshed, report.revoked), (0, 1));
     assert_eq!(b.copy_state(hash, 128_000), None);
     assert_eq!(b.releases()[0].state, ReleaseState::Revoked);
     wait_until_gone(&b, audio).await;

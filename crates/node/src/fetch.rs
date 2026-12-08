@@ -244,6 +244,68 @@ impl<T: BlobTransport> Session<'_, T> {
     }
 }
 
+/// What a [`Node::refresh_revocation_checks`] pass did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// Releases for which a source said no revocation was known.
+    pub refreshed: usize,
+    /// Releases a source handed a valid revocation for; now revoked here.
+    pub revoked: usize,
+    /// Releases nobody could say anything about.
+    pub unanswered: usize,
+}
+
+impl<T: BlobTransport> Node<T> {
+    /// Asks the sources, in order, about a revocation of every release
+    /// this node holds, without fetching anything. A node serves a release
+    /// only for one grace period after the origin's word last reached it,
+    /// so a node that seeds must do this on a schedule well inside the
+    /// grace period (every [`DEFAULT_REFRESH_INTERVAL_SECS`], with some
+    /// jitter), not only when it happens to fetch.
+    pub async fn refresh_revocation_checks(
+        &self,
+        sources: &[PeerAddr],
+    ) -> Result<RefreshReport, NodeError> {
+        let mut report = RefreshReport::default();
+        let releases = self.state().standing_releases();
+        for release in releases {
+            let mut ignore = |_: FetchEvent| {};
+            let mut session = Session {
+                transport: &self.transport,
+                sources: sources
+                    .iter()
+                    .map(|peer| SourceReport {
+                        peer: peer.clone(),
+                        bytes: 0,
+                        outcome: SourceOutcome::Unused,
+                    })
+                    .collect(),
+                hash_failures: 0,
+                started: Instant::now(),
+                first_audio: None,
+                on_event: &mut ignore,
+            };
+            match session.revocation_status(release).await {
+                Ok(Ok(as_of)) => {
+                    self.state()
+                        .note_revocation_check(release, as_of, self.now());
+                    report.refreshed += 1;
+                }
+                Ok(Err(revocation)) => {
+                    self.apply_revocation(&revocation).await?;
+                    report.revoked += 1;
+                }
+                Err(()) => report.unanswered += 1,
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// How often a seeding node should refresh its revocation checks: a
+/// quarter of the default grace period.
+pub const DEFAULT_REFRESH_INTERVAL_SECS: u64 = 6 * 60 * 60;
+
 impl<T: BlobTransport> Node<T> {
     /// Fetches the release with the given signed-manifest hash at `bitrate`
     /// from `sources`, tried in the order given.

@@ -596,13 +596,17 @@ async fn peers_cannot_renew_each_others_revocation_checks() {
     assert!(!report.revocation_checked);
     assert_eq!(report.state, CopyState::Playable);
 
-    // The origin can always say; once c has asked it, c serves again and
-    // passes the answer on.
+    // Asking each other on a schedule does not help either.
+    let report = c.refresh_revocation_checks(&[b.addr()]).await.unwrap();
+    assert_eq!((report.refreshed, report.unanswered), (0, 1));
+
+    // The origin can always say. Once c's scheduled refresh has asked it,
+    // without fetching anything, c serves again and passes the answer on.
     let report = c
-        .fetch(hash, &[a.addr()], 128_000, &mut |_| {})
+        .refresh_revocation_checks(&[b.addr(), a.addr()])
         .await
         .unwrap();
-    assert!(report.revocation_checked);
+    assert_eq!((report.refreshed, report.unanswered), (1, 0));
     let report = d
         .fetch(hash, &[c.addr()], 128_000, &mut |_| {})
         .await

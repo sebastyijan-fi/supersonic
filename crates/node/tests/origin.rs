@@ -127,12 +127,77 @@ async fn an_artist_pairs_and_pushes_a_release_ahead_of_its_date() {
     let gone = listener.read_track(hash, 128_000, 0, 0..10).await;
     assert!(gone.is_err(), "{gone:?}");
 
-    // The pairing survives a restart of the server.
+    // The pairing survives a restart of the server, and so does the
+    // server's identity, however old: it is what the device paired with.
+    let server_id = server.addr().id();
     server.shutdown().await;
+    clock.set(RELEASE_AT + 60 * 24 * 60 * 60);
     let server = open(&tmp.path().join("server"), &clock).await;
     assert_eq!(server.paired_artists(), vec![artist]);
+    assert_eq!(server.addr().id(), server_id);
     server.shutdown().await;
     listener.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_mirror_is_sent_a_release_early_like_the_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT - 1000);
+    let release = make_release(&tmp.path().join("src"), RELEASE_AT);
+    let hash = release.manifest.hash();
+    let artist = artist_id(ARTIST_SEED);
+    let device = origin(&tmp.path().join("device"), &clock, &release).await;
+    let first = open(&tmp.path().join("first"), &clock).await;
+    let mirror = open(&tmp.path().join("mirror"), &clock).await;
+    let stranger = open(&tmp.path().join("stranger"), &clock).await;
+    let root = release.audio_128k_root(0);
+    let size = release.audio_128k[0].len() as u64;
+
+    for server in [&first, &mirror] {
+        let code = server.offer_pairing();
+        device.pair(&server.addr(), &code, artist).await.unwrap();
+        server.process_origin_work().await.unwrap();
+    }
+    assert_eq!(device.paired_origins(&artist).len(), 2);
+
+    // One push reaches both, ahead of the date.
+    let pushed = device.push(hash).await.unwrap();
+    assert!(
+        pushed.iter().all(|(_, result)| result.is_ok()),
+        "{pushed:?}"
+    );
+    for server in [&first, &mirror] {
+        server.process_origin_work().await.unwrap();
+        assert_eq!(held(server, root).await, size);
+    }
+
+    // A server that showed a code but was never paired with gets nothing
+    // early.
+    stranger.offer_pairing();
+    let early = stranger
+        .transport()
+        .fetch(&device.addr(), root, ANY, &mut |_| {})
+        .await;
+    assert!(early.is_err(), "{early:?}");
+    // Nor does a mirror hand it on before the date.
+    let early = stranger
+        .transport()
+        .fetch(&mirror.addr(), root, ANY, &mut |_| {})
+        .await;
+    assert!(early.is_err(), "{early:?}");
+
+    // From the date on, with the device and the first origin both off,
+    // the mirror serves.
+    device.shutdown().await;
+    first.shutdown().await;
+    clock.set(RELEASE_AT + 10);
+    let report = stranger
+        .fetch(hash, &[mirror.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.state, CopyState::Playable);
+    mirror.shutdown().await;
+    stranger.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

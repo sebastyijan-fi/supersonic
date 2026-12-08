@@ -1,13 +1,16 @@
 # Origins and pairing
 
 Protocol version 0. Implemented in `crates/core` (`pairing`),
-`crates/net` and `crates/node`; **proposed** in ADR 0022 and not yet
-accepted. Encoding is the canonical CBOR of [`manifest.md`](manifest.md),
+`crates/net` and `crates/node`; decided in ADR 0022. Encoding is the canonical CBOR of [`manifest.md`](manifest.md),
 section 1.
 
 An **origin** for an artist is a node that the artist's device has paired
 with, or the node that holds the artist's signing key. An origin paired
-with holds no key of the artist's.
+with holds no key of the artist's. A device may pair with several
+servers for one artist; the others are **mirrors**, and nothing below
+distinguishes a mirror from the origin. A paired node, and a node that
+holds an artist's key, keeps its network key and does not rotate it
+([`holders.md`](holders.md)).
 
 ## 1. The code
 
@@ -80,17 +83,30 @@ the connection. The origin answers at once and works in the background:
 **Revocation, Profile.** Checked like one received from any peer, then
 applied.
 
-## 4. Audio before the release date
+## 4. Delivery before the release date
 
-[`transfer.md`](transfer.md) says no audio is served before `release_at`.
-One case is excepted:
+The rule of [`transfer.md`](transfer.md), "Serving", that no audio is
+served before `release_at` is about the network: what a peer gives a peer
+that asks. Delivery by an artist's own node to the servers it has paired
+with is not serving in that sense, and is allowed before `release_at`,
+within exactly these limits:
 
-- The node that holds an artist's current signing key MAY serve the audio
-  of that artist's release before `release_at` to a peer whose
-  authenticated key is that of an origin it has paired with for that
-  artist, if the release is not revoked and counts for the artist.
-- To anyone else, and by anyone else, the rule stands. An origin holds
-  what it fetched early and serves none of it before `release_at`.
+- **Who sends.** A node that holds the current signing key of the
+  release's artist. No other node sends audio before `release_at` to
+  anyone: not a paired server to another paired server, not a holder of
+  a `publish` delegate key.
+- **To whom.** A peer whose key, as the transport authenticated it for
+  this connection, is that of a server the sending node has itself paired
+  with (section 3, Pair) **for that artist**. A pairing for one artist
+  gives nothing of another's.
+- **What.** Audio of a release of that artist that is not revoked and
+  counts for the artist ([`identity.md`](identity.md), section 4), from
+  a copy the sending node holds.
+- **The receiving server** MUST NOT serve any of it before `release_at`.
+  For it the rule of `transfer.md` holds without exception.
+
+A request that fails any of these is treated as any request for audio
+before `release_at`: refused.
 
 ## 5. What an origin is trusted with
 

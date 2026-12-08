@@ -393,3 +393,8 @@ session").
   an artist's key keep theirs. `docs/privacy.md` says in plain words what
   stays linkable. Flagged: a node that never restarts never rotates.
 - **64 kbit/s:** no measures; recorded in ADR 0020.
+- **ADR 0022 accepted.** Spec reworded (`origin.md`, section 4): delivery
+  by the artist's own node to servers it has paired with is not
+  "serving"; who, to whom and what are spelled out. Mirrors are servers
+  paired the same way; tested with two. A paired node keeps its network
+  key (no rotation).

@@ -80,8 +80,9 @@ pub struct NodeConfig {
     pub gc_interval: Duration,
     /// After how many seconds the node replaces its network identity with
     /// a new one, when it next starts (ADR 0021). 0: never. A node that
-    /// holds an artist's key keeps its identity whatever this says: it
-    /// is an origin, and its address is in the artist's profile.
+    /// holds an artist's key, or is paired (ADR 0022), keeps its identity
+    /// whatever this says: it is an origin, or speaks to one, and its
+    /// key is what the artist's profile or the pairing names.
     pub key_rotation_secs: u64,
 }
 
@@ -259,7 +260,9 @@ impl Node<IrohBlobs> {
             storage::load_or_create_seed(&config.data_dir, &key_path, &mut quarantined)?;
         // A listener's identity is replaced when it is old (ADR 0021). An
         // origin's is what its artist's profile names, and stays.
-        let rotates = !storage::holds_artist_keys(&config.data_dir)?;
+        // So does a paired node's: the pairing was made with this key.
+        let rotates = !storage::holds_artist_keys(&config.data_dir)?
+            && !storage::holds_pairings(&config.data_dir)?;
         let period = if rotates { config.key_rotation_secs } else { 0 };
         if storage::rotate_seed_if_due(&key_path, period, (config.clock)().0)? {
             node_key_seed =

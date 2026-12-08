@@ -1,8 +1,7 @@
 # 0022 — An origin holds no key; the artist's device pairs with it
 
-- **Status:** proposed (the engineer's design for a product decision
-  already taken; the wire format and one exception to a serving rule need
-  the architect)
+- **Status:** accepted (2026-12-08), as proposed, with point 4 reworded
+  by the architect and applied to paired mirrors
 - **Date:** 2026-12-08
 - **Milestone:** M4
 
@@ -49,15 +48,21 @@ signing key". That is the artist's laptop, not a server.
    queues what it is asked and answers at once; the device asks how far
    it is.
 
-4. **One exception to "no audio before the release date".** The spec
-   says no audio is served before `release_at`, by anyone. A release that
-   must be on the server when its date comes has to get there earlier.
-   So: *the node that holds an artist's signing key serves that artist's
-   audio before the date to a node it has paired with as an origin for
-   that artist, and to nobody else.* The origin holds it and serves none
-   of it until the date. Core's rule for a copy
-   (`LocalCopy::may_serve_chunk`) is unchanged; the exception is in the
-   node's gate, which now knows who is asking.
+4. **Delivery to the artist's own servers is not serving.** "No peer
+   serves audio before `release_at`" is a rule about the network: what
+   one peer gives another that asks. The artist's own machine putting a
+   release on the servers it has paired with, over a connection in which
+   both ends are authenticated, is outside that rule: it is the artist
+   moving their own files. So *the node that holds an artist's signing
+   key sends that artist's audio before the date to a node it has paired
+   with for that artist, and to nobody else.* That holds for every
+   server paired with, the origin and mirrors alike: M3 showed mirrors
+   halve the plays that fail while an origin is down, so a mirror must
+   have the release when its date comes too. A paired server serves
+   none of it until the date, to anyone, another paired server
+   included. Core's rule for a copy (`LocalCopy::may_serve_chunk`) is
+   unchanged; the node's gate, which knows who is asking, lets the
+   delivery through.
 
 ## What this costs
 
@@ -87,7 +92,15 @@ signing key". That is the artist's laptop, not a server.
 - The origin fetching what it lacks on its own after a restart: it is
   told again by `supersonic push`.
 
-## Alternatives
+## Mirrors
+
+A mirror is a second server the artist's device has paired with. Nothing
+distinguishes it from the origin in the protocol: it is paired the same
+way, pushed to the same way, and keeps a list of holders if the profile's
+`origins` names it. `supersonic push` sends to every server paired for
+the artist.
+
+## Alternatives considered
 
 - **Give the origin a `publish` delegate key.** Rejected: a server
   compromise would then let the attacker publish in the artist's name

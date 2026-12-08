@@ -84,27 +84,9 @@ publish before this exists.
 Decided 2026-12-08: one device key, replaced weekly; no per-artist
 endpoints for now. ADR 0021 (accepted). Built.
 
-## 6. `supersonic origin`: the pairing design, and audio leaving the device early
+## 6. Pairing and audio leaving the device early: decided
 
-**Context.** The roadmap's product decisions describe the origin and
-pairing; no ADR specified them. I built them (branch `origin-pairing`,
-ADR 0022 proposed, `docs/spec/origin.md`). Two things in it are yours to
-decide:
-
-- *The wire format and the two proofs.* Pairing needs the one-time code
-  **and** a statement signed by the artist's signing key. The roadmap
-  mentions only the code. Without the signature, whoever sees the code
-  can make the server an origin for any artist.
-- *An exception to a rule in the spec.* "No audio is served before
-  `release_at`, by anyone" cannot hold if a release is to be on the
-  server when its date comes. The exception: the node holding the
-  artist's key sends early to an origin it has paired with for that
-  artist, and to nobody else. Core's rule is untouched; the node's gate
-  makes the exception.
-
-**Recommendation.** Accept both. The alternative to the exception is
-encrypting pre-release audio, which is a larger design.
-
-**Blocked.** Merging `origin-pairing`. Everything after it in the
-roadmap's row: installer, systemd unit, Docker image, updates, TLS,
-health in the app. None of that is built.
+Decided 2026-12-08: accepted as proposed (ADR 0022). Pairing takes the
+code and the artist's signature. Delivery to paired servers, mirrors
+included, is outside the rule against serving before `release_at`;
+`docs/spec/origin.md`, section 4, says exactly when.

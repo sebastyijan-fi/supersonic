@@ -118,8 +118,9 @@ release the peer knows gives it, and only if that release allows it now:
 - **Audio** of a release, if the peer holds it in a local copy of that
   release and the chunk rules in [`states.md`](states.md) allow serving it
   now. In particular no audio is served before `release_at`, by anyone, the
-  origin included. (ADR 0022, proposed, excepts one case: the artist's
-  own device sending a release to an origin it has paired with;
+  origin included. (This is a rule about what a peer gives a peer that
+  asks. An artist's own node delivering a release to the servers it has
+  paired with is outside it, within the limits of
   [`origin.md`](origin.md), section 4.)
 
 Further:

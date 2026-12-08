@@ -217,6 +217,17 @@ pub(crate) fn rotate_seed_if_due(path: &Path, period_secs: u64, now: u64) -> io:
     Ok(true)
 }
 
+/// Whether the data directory records any pairing, as an origin or as an
+/// artist's device.
+pub(crate) fn holds_pairings(data_dir: &Path) -> io::Result<bool> {
+    for kind in [Pairing::Device, Pairing::Origins] {
+        if !files_in(&data_dir.join(kind.dir()), "txt")?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the data directory holds any artist's key.
 pub(crate) fn holds_artist_keys(data_dir: &Path) -> io::Result<bool> {
     Ok(!files_in(&data_dir.join("artist-keys"), "key")?.is_empty())

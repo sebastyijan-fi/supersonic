@@ -1,16 +1,18 @@
 import {
+  describeLinkError,
   formatBytes,
   formatDate,
   useLibrary,
+  useOpenLink,
   usePinArtist,
   usePlayer,
   type ReleaseSummary,
 } from "@supersonic/client-core";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useRef } from "react";
+import { useRef, useState, type FormEvent } from "react";
 
-import { Artwork, Crate, kindName, Loading } from "../components/ui";
-import { href } from "../router";
+import { Artwork, Crate, kindName, Loading, Notice } from "../components/ui";
+import { go, href } from "../router";
 
 const HELD = { none: "Not here yet", partial: "Partly here", complete: "" };
 const ROW = 76;
@@ -70,19 +72,97 @@ function ReleaseList(props: { releases: ReleaseSummary[]; label: string }) {
   );
 }
 
+/** Where a link somebody was given goes in: to a release, or to a
+ * server and what it lists. */
+function OpenLink() {
+  const open = useOpenLink();
+  const [link, setLink] = useState("");
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (link.trim() === "") return;
+    open.mutate(link, {
+      onSuccess: (opened) => {
+        setLink("");
+        go(
+          opened.type === "release"
+            ? { name: "release", id: opened.data }
+            : { name: "music-server", link: opened.data.summary.link },
+        );
+      },
+    });
+  };
+
+  return (
+    <section aria-label="Open a link">
+      <form onSubmit={submit} className="inline-form">
+        <label htmlFor="link">Paste a link</label>
+        <input
+          id="link"
+          className="wide"
+          value={link}
+          onChange={(event) => setLink(event.target.value)}
+          placeholder="https://…"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button type="submit" className="primary" disabled={open.isPending}>
+          Open
+        </button>
+      </form>
+      <p className="muted small">A link to a release, or to a server that lists music.</p>
+      {open.error ? <Notice kind="error">{describeLinkError(open.error)}</Notice> : null}
+    </section>
+  );
+}
+
 export function Library() {
   const library = useLibrary();
   if (!library.data) return <Loading error={library.error} />;
   const own = library.data.ownReleases.filter((release) => release.state !== "scheduled");
   const here = library.data.heldReleases.filter((release) => release.state !== "scheduled");
+  const { servers, listedReleases } = library.data;
 
   return (
     <div className="library">
       <h1>Library</h1>
+      <OpenLink />
       {own.length > 0 ? (
         <section aria-labelledby="own">
           <h2 id="own">Your releases</h2>
           <Crate releases={own} label="Your releases" />
+        </section>
+      ) : null}
+      <section aria-labelledby="servers">
+        <h2 id="servers">Servers</h2>
+        {servers.length === 0 ? (
+          <p className="muted">
+            No servers yet. Paste a server’s link above and choose “Add this server”: what it
+            lists will show here.
+          </p>
+        ) : (
+          <ul className="crate" aria-label="Servers">
+            {servers.map((server) => (
+              <li key={server.id} className="artist-card">
+                <a href={href({ name: "music-server", link: server.link })}>
+                  <strong>{server.name}</strong>
+                </a>
+                <span className="muted small">
+                  {server.releaseCount} {server.releaseCount === 1 ? "release" : "releases"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {servers.length > 0 ? (
+        <section aria-labelledby="listed">
+          <h2 id="listed">From your servers</h2>
+          {listedReleases.length === 0 ? (
+            <p className="muted">Your servers list nothing yet.</p>
+          ) : (
+            <Crate releases={listedReleases} label="From your servers" showArtist />
+          )}
         </section>
       ) : null}
       <section aria-labelledby="held" className="library-held">

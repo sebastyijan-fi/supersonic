@@ -11,10 +11,14 @@ export type Route =
   | { name: "release"; id: string }
   | { name: "publish" }
   | { name: "server" }
+  // Somebody's server that lists music, by its link. "server" above is
+  // the artist's own.
+  | { name: "music-server"; link: string }
   | { name: "sharing" }
   | { name: "identity" };
 
 export function href(route: Route): string {
+  if (route.name === "music-server") return `#/${route.name}/${encodeURIComponent(route.link)}`;
   return route.name === "release" || route.name === "artist"
     ? `#/${route.name}/${encodeURIComponent(route.id)}`
     : `#/${route.name}`;
@@ -26,6 +30,8 @@ export function parse(hash: string): Route {
     case "release":
     case "artist":
       return param ? { name, id: decodeURIComponent(param) } : { name: "library" };
+    case "music-server":
+      return param ? { name, link: decodeURIComponent(param) } : { name: "library" };
     case "artists":
     case "backed-up":
     case "out-soon":

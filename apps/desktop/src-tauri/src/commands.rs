@@ -246,6 +246,58 @@ pub fn get_sharing_usage(app: AppHandle, shared: State<'_, Shared>) -> SharingUs
     with(&app, &shared, |node| node.sharing_usage())
 }
 
+/// Reads a link a person pasted: a release, or a server and what it
+/// lists.
+#[tauri::command]
+#[specta::specta]
+pub fn open_link(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    link: String,
+) -> Result<Opened, NodeError> {
+    with(&app, &shared, |node| node.open_link(&link))
+}
+
+/// Follows a server: what it lists appears in the library.
+#[tauri::command]
+#[specta::specta]
+pub fn add_server(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    link: String,
+) -> Result<ServerDetails, NodeError> {
+    with(&app, &shared, |node| node.add_server(&link))
+}
+
+/// The servers this device follows.
+#[tauri::command]
+#[specta::specta]
+pub fn get_servers(app: AppHandle, shared: State<'_, Shared>) -> Vec<ServerSummary> {
+    with(&app, &shared, |node| node.servers())
+}
+
+/// A followed server's page.
+#[tauri::command]
+#[specta::specta]
+pub fn get_server(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    id: String,
+) -> Result<ServerDetails, NodeError> {
+    with(&app, &shared, |node| node.server(&id))
+}
+
+/// Stops following a server.
+#[tauri::command]
+#[specta::specta]
+pub fn remove_server(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    id: String,
+) -> Result<(), NodeError> {
+    with(&app, &shared, |node| node.remove_server(&id))
+}
+
 /// The artist identity, if any.
 #[tauri::command]
 #[specta::specta]

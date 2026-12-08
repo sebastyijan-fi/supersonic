@@ -1,8 +1,8 @@
 # Links
 
-Protocol version 0. Parsing is implemented in `crates/core` (`link`).
-What an app does with a link is described here and **not built yet**;
-neither is anything an origin serves over HTTPS.
+Protocol version 0. Parsing is implemented in `crates/core` (`link`);
+the desktop app opens links (`apps/desktop/backend`, `real`). Nothing
+an origin serves over HTTPS is built.
 
 There is no central index (ADR 0024). A person gets to music by being
 given a link, or by knowing a server.
@@ -73,14 +73,14 @@ as "listed by" that origin, not as the artist's home (ADR 0024).
 
 ## 4. In the desktop contract
 
-To be added to `apps/desktop/backend` (ADR 0019) with the first slice
-of the app on the real node:
+In `apps/desktop/backend` (ADR 0019; commands in
+`desktop-contract.md`):
 
 | Method | What it does |
 |---|---|
 | `open_link(link)` | Reads a link. A release link gives the release's page. An origin link gives the origin and what it lists, without keeping it. Errors: not a link; the server does not answer; nothing there by that name. |
 | `add_server(link)` | Subscribes to an origin's catalogue. Its artists and releases appear in the library. |
-| `servers()` | The servers subscribed to, each with its name (host), how many artists and releases it lists, and when it last answered. |
+| `servers()`, `server(id)` | The servers subscribed to, each with its name (host), how many artists and releases it lists, and when it last answered; and one server's page. |
 | `remove_server(id)` | Unsubscribes. What this device holds of that server's music stays, like any held release. |
 
 In the app: a field to paste a link into, and "Add this server" on an
@@ -88,9 +88,11 @@ origin's page.
 
 ## 5. Open
 
-- **Looking a release up by artist id and release id** needs the
-  catalogue protocol of ADR 0024 on the origin, which is not built. It
-  is the first thing the first slice builds.
+- A release is looked up in the origin's catalogue (`feeds.md`), which
+  the app fetches whole. Fine for an origin of one artist or thirty; a
+  lookup of one release is to be added before origins grow large.
+- The app asks DNS for `<host>`. A resolver therefore learns which
+  origin's host a device looks up, as with any address.
 - A `supersonic:` scheme for operating systems that hand links to
   apps: not needed while the link is `https`, and a page can offer
   "open in app" by whatever each platform provides. Left for the

@@ -295,6 +295,140 @@ fn pinning_and_limits() {
     );
 }
 
+/// A link to the mock's first server, `music.example`, and to something
+/// on it. The keys and ids are the made-up ones the mock answers to.
+fn music_example(path: &str) -> String {
+    format!("https://music.example/s/{}{path}", "a".repeat(64))
+}
+
+#[test]
+fn a_link_opens_a_release_or_a_server() {
+    let mut node = Mock::new(Start::Listener);
+    let aava = "a0".repeat(32);
+    let tidelines = "e0".repeat(16);
+
+    // A release link gives the release, whose page `release` shows.
+    let link = music_example(&format!("/{aava}/{tidelines}"));
+    assert_eq!(
+        node.open_link(&link),
+        Ok(Opened::Release("aava-tidelines".into()))
+    );
+    // As a person pastes it: spaces around, capitals, a trailing slash.
+    let pasted = format!(
+        "  HTTPS://Music.Example/s/{}/{}/{}/ ",
+        "A".repeat(64),
+        aava.to_uppercase(),
+        tidelines.to_uppercase()
+    );
+    assert_eq!(
+        node.open_link(&pasted),
+        Ok(Opened::Release("aava-tidelines".into()))
+    );
+
+    // A server's link gives the server and what it lists, newest first,
+    // and keeps nothing.
+    let Ok(Opened::Server(server)) = node.open_link(&music_example("")) else {
+        panic!("not a server");
+    };
+    assert_eq!(server.summary.name, "music.example");
+    assert_eq!(server.summary.link, music_example(""));
+    assert!(!server.summary.added);
+    assert_eq!(
+        (server.summary.artist_count, server.summary.release_count),
+        (2, 3)
+    );
+    assert!(server.summary.last_answered.is_some());
+    let titles: Vec<&str> = server.releases.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(titles, ["First Frost", "Granite Sessions", "Tidelines"]);
+    assert!(node.servers().is_empty());
+    assert!(node.take_events().is_empty());
+
+    // Not a link at all: the reason is the link parser's own.
+    assert_eq!(
+        node.open_link("music.example"),
+        Err(NodeError::NotALink {
+            message: "a link begins with https://".into()
+        })
+    );
+    assert!(matches!(
+        node.open_link("https://music.example/about"),
+        Err(NodeError::NotALink { .. })
+    ));
+    // A server nobody knows, and the right key at the wrong host, do
+    // not answer.
+    let unknown = format!("https://music.example/s/{}", "c".repeat(64));
+    assert_eq!(node.open_link(&unknown), Err(NodeError::OriginOffline));
+    let elsewhere = format!("https://other.example/s/{}", "a".repeat(64));
+    assert_eq!(node.open_link(&elsewhere), Err(NodeError::OriginOffline));
+    // A release this server does not list: Shortwave is on the other.
+    let shortwave = format!("/{}/{}", "a2".repeat(32), "e3".repeat(16));
+    assert!(matches!(
+        node.open_link(&music_example(&shortwave)),
+        Err(NodeError::NotFound { .. })
+    ));
+    let radio = format!("https://radio.example/s/{}{shortwave}", "b".repeat(64));
+    assert_eq!(
+        node.open_link(&radio),
+        Ok(Opened::Release("static-shortwave".into()))
+    );
+}
+
+#[test]
+fn a_server_is_added_and_removed() {
+    let mut node = Mock::new(Start::Listener);
+    let library = node.library();
+    assert!(library.servers.is_empty() && library.listed_releases.is_empty());
+    assert!(matches!(
+        node.add_server("nope"),
+        Err(NodeError::NotALink { .. })
+    ));
+
+    let added = node.add_server(&music_example("")).unwrap();
+    assert!(added.summary.added);
+    assert_eq!(node.take_events(), [NodeEvent::LibraryChanged]);
+    // Adding one twice is adding it once.
+    assert_eq!(node.add_server(&music_example("")), Ok(added.clone()));
+    assert!(node.take_events().is_empty());
+
+    let library = node.library();
+    assert_eq!(library.servers, std::slice::from_ref(&added.summary));
+    assert_eq!(library.listed_releases, added.releases);
+    assert_eq!(node.servers(), library.servers);
+    assert_eq!(node.server(&added.summary.id), Ok(added.clone()));
+    // Opening its link again says that it is followed.
+    assert_eq!(
+        node.open_link(&music_example("")),
+        Ok(Opened::Server(added.clone()))
+    );
+
+    // A second server: what both list, newest first.
+    let radio = format!("https://radio.example/s/{}", "b".repeat(64));
+    node.add_server(&radio).unwrap();
+    let library = node.library();
+    assert_eq!(library.servers.len(), 2);
+    assert_eq!(library.listed_releases.len(), 4);
+    assert_eq!(library.listed_releases[0].title, "Shortwave");
+    node.take_events();
+
+    // Removing one takes what it lists out of the library, and nothing
+    // off this device.
+    let held = library.held_releases;
+    node.remove_server(&added.summary.id).unwrap();
+    assert_eq!(node.take_events(), [NodeEvent::LibraryChanged]);
+    let library = node.library();
+    assert_eq!(library.servers.len(), 1);
+    assert_eq!(library.listed_releases.len(), 1);
+    assert_eq!(library.held_releases, held);
+    assert!(matches!(
+        node.server(&added.summary.id),
+        Err(NodeError::NotFound { .. })
+    ));
+    assert!(matches!(
+        node.remove_server(&added.summary.id),
+        Err(NodeError::NotFound { .. })
+    ));
+}
+
 #[test]
 fn every_command_can_be_called_by_name() {
     let mut node = Mock::new(Start::Artist);
@@ -316,4 +450,27 @@ fn every_command_can_be_called_by_name() {
     .unwrap();
     assert_eq!(state["track"]["title"], "Tidelines");
     assert_eq!(state["status"], "playing");
+
+    let link = json!({"link": music_example("")});
+    let opened = dispatch(&mut node, "open_link", &link).unwrap();
+    assert_eq!(opened["type"], "server");
+    assert_eq!(opened["data"]["summary"]["name"], "music.example");
+    let added = dispatch(&mut node, "add_server", &link).unwrap();
+    let id = json!({"id": added["summary"]["id"]});
+    assert_eq!(
+        dispatch(&mut node, "get_servers", &json!({})).unwrap()[0],
+        added["summary"]
+    );
+    assert_eq!(dispatch(&mut node, "get_server", &id).unwrap(), added);
+    dispatch(&mut node, "remove_server", &id).unwrap();
+    assert_eq!(
+        dispatch(&mut node, "get_servers", &json!({})).unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        dispatch(&mut node, "open_link", &json!({"link": "nope"})).unwrap_err(),
+        NodeError::NotALink {
+            message: "a link begins with https://".into()
+        }
+    );
 }

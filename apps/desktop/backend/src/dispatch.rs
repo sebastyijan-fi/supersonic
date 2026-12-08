@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contract::{Node, NodeError, Problem, Severity};
 
 /// Every command, by name.
-pub const COMMANDS: [&str; 28] = [
+pub const COMMANDS: [&str; 33] = [
     "get_library",
     "get_release",
     "get_artist",
@@ -37,6 +37,11 @@ pub const COMMANDS: [&str; 28] = [
     "get_sharing_limits",
     "set_sharing_limits",
     "get_sharing_usage",
+    "open_link",
+    "add_server",
+    "get_servers",
+    "get_server",
+    "remove_server",
     "get_identity",
     "create_identity",
     "export_recovery_backup",
@@ -87,6 +92,11 @@ pub fn dispatch(node: &mut dyn Node, command: &str, args: &Value) -> Result<Valu
         "get_sharing_limits" => out(node.sharing_limits()),
         "set_sharing_limits" => out(node.set_sharing_limits(arg(args, "limits")?)?),
         "get_sharing_usage" => out(node.sharing_usage()),
+        "open_link" => out(node.open_link(&arg::<String>(args, "link")?)?),
+        "add_server" => out(node.add_server(&arg::<String>(args, "link")?)?),
+        "get_servers" => out(node.servers()),
+        "get_server" => out(node.server(&arg::<String>(args, "id")?)?),
+        "remove_server" => out(node.remove_server(&arg::<String>(args, "id")?)?),
         "get_identity" => out(node.identity()),
         "create_identity" => out(node.create_identity(&arg::<String>(args, "name")?)?),
         "export_recovery_backup" => out(node.export_recovery_backup()?),

@@ -15,6 +15,7 @@ import { href, useRoute, type Route } from "./router";
 import { Artist, Artists } from "./screens/Artists";
 import { Identity } from "./screens/Identity";
 import { BackedUp, Library, OutSoon } from "./screens/Library";
+import { MusicServer } from "./screens/MusicServer";
 import { Publish } from "./screens/Publish";
 import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
@@ -56,6 +57,8 @@ function Screen(props: { route: Route }) {
       return <Publish />;
     case "server":
       return <Server />;
+    case "music-server":
+      return <MusicServer link={props.route.link} />;
     case "sharing":
       return <Sharing />;
     case "identity":
@@ -64,7 +67,8 @@ function Screen(props: { route: Route }) {
 }
 
 function Links(props: { items: Item[]; current: Route }) {
-  // A release or an artist's page belongs to no menu entry.
+  // A release, an artist's page or a music server belongs to no menu
+  // entry.
   return props.items.map(({ route, label }) => (
     <a
       key={route.name}

@@ -10,10 +10,13 @@ import type {
   Library,
   NodeError,
   NodeEvent,
+  Opened,
   OriginStatus,
   PlaybackState,
   RecoveryBackup,
   ReleaseDetails,
+  ServerDetails,
+  ServerSummary,
   SharingLimits,
   SharingUsage,
   Validation,
@@ -50,6 +53,12 @@ export interface NodeClient {
   setSharingLimits(limits: SharingLimits): Promise<SharingLimits>;
   getSharingUsage(): Promise<SharingUsage>;
 
+  openLink(link: string): Promise<Opened>;
+  addServer(link: string): Promise<ServerDetails>;
+  getServers(): Promise<ServerSummary[]>;
+  getServer(id: string): Promise<ServerDetails>;
+  removeServer(id: string): Promise<null>;
+
   getIdentity(): Promise<IdentityStatus>;
   createIdentity(name: string): Promise<IdentityStatus>;
   exportRecoveryBackup(): Promise<RecoveryBackup>;
@@ -72,6 +81,7 @@ const KINDS = new Set<NodeError["kind"]>([
   "pairingRejected",
   "busy",
   "unavailable",
+  "notALink",
 ]);
 
 /** Whether something thrown by a command is one of the node's own errors
@@ -113,5 +123,20 @@ export function describeError(thrown: unknown): string {
       return `Not now: ${thrown.what}.`;
     case "unavailable":
       return "Nobody has that track right now.";
+    case "notALink":
+      // The node says why, in words: "a link begins with https://".
+      return `${thrown.message.charAt(0).toUpperCase()}${thrown.message.slice(1)}.`;
   }
+}
+
+/** The same for a link somebody pasted. There, the server that does not
+ * answer is somebody else's, and what is not found is a release. */
+export function describeLinkError(thrown: unknown): string {
+  if (isNodeError(thrown)) {
+    if (thrown.kind === "originOffline") {
+      return "That server is not answering. Check the link, or try again later.";
+    }
+    if (thrown.kind === "notFound") return "That server does not list this release.";
+  }
+  return describeError(thrown);
 }

@@ -1,0 +1,187 @@
+//! The contract on a real node, against a real server on this machine:
+//! a link is pasted, the server is followed, its release shows with its
+//! cover, and playing it fetches it. Sound itself is the player's
+//! tests' business; the audio here is not audio.
+//!
+//! All keys here are TEST-ONLY, derived from fixed public seeds.
+#![cfg(feature = "real")]
+
+#[path = "../../../../crates/node/tests/common/mod.rs"]
+mod common;
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use common::*;
+use supersonic_core::keys::SecretKey;
+use supersonic_core::types::Timestamp;
+use supersonic_desktop_backend::contract::{Held, Node as _, NodeError, NodeEvent, Opened};
+use supersonic_desktop_backend::real::RealNode;
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = TestClock::at(now);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // Out since yesterday.
+    let release = make_release_with(&tmp.path().join("src"), ARTIST_SEED, |manifest| {
+        manifest.release_at = Timestamp(now - 86_400);
+    });
+    let artist = artist_id(ARTIST_SEED);
+
+    // An artist's device publishes to a server it is paired with, and
+    // goes away.
+    let server = runtime.block_on(async {
+        let device = open(&tmp.path().join("device"), &clock).await;
+        add_artist(&device, ARTIST_SEED).await;
+        let mut record = device.artist(&artist).unwrap();
+        advance(
+            &mut record,
+            &SecretKey::from_seed(ARTIST_SEED),
+            now - 90_000,
+            |_| {},
+        );
+        device.adopt_artist(&record).await.unwrap();
+        device
+            .publish(&release.manifest, &release.files, &release.artwork)
+            .await
+            .unwrap();
+        let server = open(&tmp.path().join("server"), &clock).await;
+        let code = server.offer_pairing();
+        device.pair(&server.addr(), &code, artist).await.unwrap();
+        server.process_origin_work().await.unwrap();
+        device.push(release.manifest.hash()).await.unwrap();
+        server.process_origin_work().await.unwrap();
+        device.shutdown().await;
+        server
+    });
+    let port = server.addr().direct()[0].port();
+    let key = server.addr().id();
+    let link = format!("https://127.0.0.1/s/{key}?udp={port}");
+
+    let app_dir = tmp.path().join("app");
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    assert!(app.library().servers.is_empty());
+
+    // What is not a link, and a server that is not there.
+    let bad = app.open_link("http://127.0.0.1/");
+    assert!(matches!(bad, Err(NodeError::NotALink { .. })), "{bad:?}");
+
+    // Looking at a server keeps nothing.
+    let Ok(Opened::Server(seen)) = app.open_link(&link) else {
+        panic!("the server's link did not open");
+    };
+    assert_eq!(seen.summary.name, "127.0.0.1");
+    assert_eq!(seen.summary.link, link);
+    assert!(!seen.summary.added);
+    assert_eq!(
+        (seen.summary.artist_count, seen.summary.release_count),
+        (1, 1)
+    );
+    assert_eq!(seen.releases.len(), 1);
+    assert!(app.library().servers.is_empty());
+    assert!(app.library().listed_releases.is_empty());
+
+    // Following it puts what it lists in the library.
+    let added = app.add_server(&link).unwrap();
+    assert!(added.summary.added);
+    assert!(app.take_events().contains(&NodeEvent::LibraryChanged));
+    let library = app.library();
+    assert_eq!(library.servers.len(), 1);
+    let [listed] = library.listed_releases.as_slice() else {
+        panic!("{:?}", library.listed_releases);
+    };
+    assert_eq!(listed.title, release.manifest.manifest().title);
+    assert_eq!(listed.artist_name, "Test Artist");
+    assert_eq!(listed.held, Held::None);
+    assert!(!listed.own);
+    // The cover is a file the webview is pointed at.
+    let cover = listed.artwork.as_ref().expect("a cover");
+    assert!(cover.starts_with("asset://localhost/") || cover.starts_with("http://asset."));
+    let covers: Vec<_> = std::fs::read_dir(app_dir.join("covers"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    assert_eq!(covers.len(), 1);
+    assert_eq!(std::fs::read(&covers[0]).unwrap(), release.artwork_bytes);
+
+    // Its page.
+    let details = app.release(&listed.id).unwrap();
+    assert_eq!(details.tracks.len(), 2);
+    assert_eq!(details.tracks[0].title, "Song 1");
+    assert!(!details.tracks[0].held);
+    assert_eq!(details.credits.len(), 1);
+    assert_eq!(app.artist(&listed.artist_id).unwrap().releases.len(), 1);
+
+    // A link to the release itself leads to the same page; one to a
+    // release the server does not list leads nowhere.
+    let release_link = format!(
+        "https://127.0.0.1/s/{key}/{artist}/{}?udp={port}",
+        release.manifest.key().release_id
+    );
+    assert_eq!(
+        app.open_link(&release_link),
+        Ok(Opened::Release(listed.id.clone()))
+    );
+    let other = format!(
+        "https://127.0.0.1/s/{key}/{artist}/{}?udp={port}",
+        "0".repeat(32)
+    );
+    assert!(matches!(
+        app.open_link(&other),
+        Err(NodeError::NotFound { .. })
+    ));
+
+    // Playing fetches the track from the server. (These bytes are not
+    // audio, so nothing is heard; what the player does with audio is
+    // tested where the player is.)
+    let id = listed.id.clone();
+    let state = app.play(&id, 0).unwrap();
+    assert_eq!(state.track.as_ref().map(|track| track.track_index), Some(0));
+    until("the track is on this device", || {
+        app.tick(250);
+        app.release(&id).unwrap().tracks[0].held
+    });
+    assert_ne!(app.library().listed_releases[0].held, Held::None);
+    assert!(app
+        .take_events()
+        .iter()
+        .any(|event| matches!(event, NodeEvent::Playback(_))));
+
+    // After a restart the server is still followed, and what it lists
+    // shows again once it has been asked.
+    drop(app);
+    let mut app = RealNode::open_with(app_dir, false).unwrap();
+    assert_eq!(app.servers().len(), 1);
+    until("the server answered again", || {
+        app.tick(250);
+        app.servers()[0].last_answered.is_some()
+    });
+    assert_eq!(app.library().listed_releases.len(), 1);
+    assert_eq!(app.library().held_releases.len(), 1);
+
+    // Unfollowed: gone from the library; what is held stays.
+    let server_id = app.servers()[0].id.clone();
+    app.remove_server(&server_id).unwrap();
+    assert!(app.library().servers.is_empty());
+    assert!(app.library().listed_releases.is_empty());
+    assert_eq!(app.library().held_releases.len(), 1);
+    assert!(matches!(
+        app.remove_server(&server_id),
+        Err(NodeError::NotFound { .. })
+    ));
+
+    drop(app);
+    runtime.block_on(server.shutdown());
+}

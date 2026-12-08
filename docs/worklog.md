@@ -1070,3 +1070,42 @@ command line (the desktop app still runs on the mock).
   origin to answer "what is this release's manifest", which is the
   catalogue protocol of ADR 0024; that comes first in the next slice,
   and needs a new build on the server.
+
+## 2026-12-08, thirteenth session: the app on the real node, for listening
+
+The architect asked to play the trial albums in the app, and to build
+it with the protocol instead of a shortcut.
+
+- **Catalogue protocol** (ADR 0024; `docs/spec/feeds.md`): a signed
+  head (`core::feed`, signing domain `supersonic/feed/v0`), the
+  catalogue body, ALPN `supersonic/feed/0`. An origin lists, per
+  paired artist with a profile, the releases it holds whole and that
+  are not revoked; it signs with its network key, keeps the sequence
+  across restarts, and makes the list again when anything in it
+  changes. A listener reads it with `Node::catalogue_of`. New wire and
+  signed formats: flagged.
+- **Metadata without audio:** `Node::fetch_metadata` (manifest, artist,
+  revocation, cover) and `Node::artwork`.
+- **The player** (`apps/desktop/player`, ADR 0027): Ogg pages and
+  packets from bytes that arrive in pieces; Opus decoding; pre-skip
+  and end trimming, so two tracks join with no sample between; seeking
+  by the manifest's seek table with a run-up for the decoder; a queue
+  to the sound device that holds back instead of stuttering when it
+  runs dry. Tested without a device against what ffmpeg decodes from
+  the same files: equal in count, within 1e-4 in value. Departures
+  from the ADR are listed in it ("As built"); the main one is the
+  decoder (libopus translated to Rust, no C build).
+- **The contract on a real node** (`backend/src/real.rs`,
+  `SUPERSONIC_NODE=real`): servers by link, catalogues in the library,
+  release and artist pages, covers as files through Tauri's asset
+  protocol, playback with fetching that follows the playhead. An
+  end-to-end test runs it against a real server on loopback.
+- **In the app:** a field to paste a link, a page for a server with
+  "Add this server", "Servers" and "From your servers" in the library.
+- **Honest limits:** nobody has heard it yet (I cannot); the sharing
+  figures are zeros and pinning, pairing, publishing and identity
+  answer "not connected yet" on the real node; a server's whole
+  catalogue is fetched to find one release; covers are shown at full
+  size (the trial's are 2 to 9 MB each); only Linux has been built.
+- **New dependencies:** `unsafe-libopus` (BSD-3-Clause), `cpal`
+  (Apache-2.0; needs `libasound2-dev` to build on Linux, added to CI).

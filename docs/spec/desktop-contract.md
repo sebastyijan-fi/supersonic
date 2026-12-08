@@ -45,7 +45,7 @@ repository is not what the Rust would generate; regenerate it with
 
 | Area | Command | Arguments | Answers |
 |---|---|---|---|
-| Library | `get_library` | | `Library`: own releases, pinned artists, other releases held, every known artist |
+| Library | `get_library` | | `Library`: own releases, pinned artists, other releases held, every known artist, followed servers and what they list |
 | | `get_release` | `releaseId` | `ReleaseDetails`: tracks, credits, the artist's description and liner notes, support links, the artist's other releases |
 | | `get_artist` | `artistId` | `ArtistDetails`: bio, support links, every known release, newest first |
 | Playback | `play` | `releaseId`, `trackIndex` | `PlaybackState` |
@@ -54,6 +54,11 @@ repository is not what the Rust would generate; regenerate it with
 | | `next_track`, `previous_track` | | `PlaybackState` |
 | | `set_volume` | `volume` (0 to 100) | `PlaybackState` |
 | | `get_playback` | | `PlaybackState` |
+| Links and servers (`links.md`) | `open_link` | `link` | `Opened`: a release's id, or a server and what it lists |
+| | `add_server` | `link` | `ServerDetails` |
+| | `get_servers` | | every followed server, as `ServerSummary` |
+| | `get_server` | `id` | `ServerDetails` |
+| | `remove_server` | `id` | nothing |
 | Pinning | `pin_artist`, `unpin_artist` | `artistId` | `ArtistSummary` |
 | Publishing | `create_draft` | `input` (`DraftInput`) | `Draft` |
 | | `update_draft` | `draftId`, `input` | `Draft` |
@@ -128,7 +133,20 @@ says where the audio of the playing track is coming from right now.
 ## The mock, and the switch to the real node
 
 `SUPERSONIC_NODE` chooses the node the app runs on: `mock` (the default)
-or `real`, which is not built yet and refuses to start.
+or `real`.
+
+**The real node is for listening** (`backend/src/real.rs`). It keeps
+its data in `SUPERSONIC_DATA_DIR`, or `supersonic` in the user's data
+directory. Built: following servers by link, their catalogues in the
+library, release and artist pages with covers, and playback (fetched
+as it plays, decoded by `apps/desktop/player`, ADR 0027). Not built,
+and answered with an error that says so: publishing and identity (the
+command line does those), pairing, pinning, and the sharing limits;
+the sharing figures are zeros. Covers reach the webview as files
+through Tauri's asset protocol, limited to the covers folder; nothing
+listens on a port.
+
+
 `SUPERSONIC_MOCK_START` is `artist` (an identity, a paired origin, two
 releases out; the default) or `listener` (none of those).
 

@@ -208,7 +208,25 @@ impl Player {
     /// Plays `queue` in order, starting `at_ms` into its first track, in
     /// place of whatever was playing.
     pub fn play(&self, queue: Vec<Item>, at_ms: u64) {
-        self.shared.paused.store(false, Ordering::Release);
+        let shared = &self.shared;
+        shared.paused.store(false, Ordering::Release);
+        // What is asked for shows at once, before the decoding thread
+        // has got to it: it does the same again when it does.
+        {
+            let mut marks = locked(&shared.marks);
+            marks.clear();
+            if let Some(first) = queue.first() {
+                marks.push_back(Mark {
+                    frame: 0,
+                    token: first.token,
+                    at: at_ms * u64::from(RATE) / 1000,
+                });
+            }
+        }
+        shared.queued.store(0, Ordering::Release);
+        shared.holding.store(true, Ordering::Release);
+        shared.flush.store(true, Ordering::Release);
+        shared.finished.store(queue.is_empty(), Ordering::Release);
         self.commands.send(Command::Play(queue, at_ms)).ok();
     }
 

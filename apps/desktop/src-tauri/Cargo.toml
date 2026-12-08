@@ -22,14 +22,14 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["protocol-asset"] }
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "0.0.15"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-supersonic-desktop-backend = { path = "../backend" }
+supersonic-desktop-backend = { path = "../backend", features = ["sound"] }
 
 [dev-dependencies]
 tempfile.workspace = true

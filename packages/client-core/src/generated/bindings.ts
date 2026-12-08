@@ -54,6 +54,19 @@ export const commands = {
 	setSharingLimits: (limits: SharingLimits_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SharingLimits_Serialize>("set_sharing_limits", { limits }, options),
 	/**  What this device gives. */
 	getSharingUsage: (options?: InvokeOptions) => __TAURI_INVOKE<SharingUsage_Serialize>("get_sharing_usage", undefined, options),
+	/**
+	 *  Reads a link a person pasted: a release, or a server and what it
+	 *  lists.
+	 */
+	openLink: (link: string, options?: InvokeOptions) => __TAURI_INVOKE<Opened_Serialize>("open_link", { link }, options),
+	/**  Follows a server: what it lists appears in the library. */
+	addServer: (link: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerDetails_Serialize>("add_server", { link }, options),
+	/**  The servers this device follows. */
+	getServers: (options?: InvokeOptions) => __TAURI_INVOKE<ServerSummary_Serialize[]>("get_servers", undefined, options),
+	/**  A followed server's page. */
+	getServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerDetails_Serialize>("get_server", { id }, options),
+	/**  Stops following a server. */
+	removeServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_server", { id }, options),
 	/**  The artist identity, if any. */
 	getIdentity: (options?: InvokeOptions) => __TAURI_INVOKE<IdentityStatus_Serialize>("get_identity", undefined, options),
 	/**  Creates an artist identity; its keys stay on this machine. */
@@ -270,6 +283,13 @@ export type Library_Deserialize = {
 	heldReleases: ReleaseSummary_Deserialize[],
 	/**  Every artist this device knows of, by name. */
 	artists: ArtistSummary[],
+	/**  The servers this device follows (`docs/spec/links.md`). */
+	servers: ServerSummary_Deserialize[],
+	/**
+	 *  What those servers list, newest first, whether or not anything
+	 *  of it is on this device.
+	 */
+	listedReleases: ReleaseSummary_Deserialize[],
 };
 
 /**  What the library screen shows. */
@@ -282,6 +302,13 @@ export type Library_Serialize = {
 	heldReleases: ReleaseSummary_Serialize[],
 	/**  Every artist this device knows of, by name. */
 	artists: ArtistSummary[],
+	/**  The servers this device follows (`docs/spec/links.md`). */
+	servers: ServerSummary_Serialize[],
+	/**
+	 *  What those servers list, newest first, whether or not anything
+	 *  of it is on this device.
+	 */
+	listedReleases: ReleaseSummary_Serialize[],
 };
 
 /**  Why a command failed. */
@@ -313,7 +340,11 @@ problems: Problem[] } |
 /**  With what. */
 what: string } | 
 /**  The track is not on this device and nobody would send it. */
-{ kind: "unavailable" };
+{ kind: "unavailable" } | 
+/**  The text is not a link to music (`docs/spec/links.md`). */
+{ kind: "notALink"; 
+/**  Why, in words for the person who pasted it. */
+message: string };
 
 /**  Everything the node tells the UI without being asked. */
 export type NodeEvent = NodeEvent_Serialize | NodeEvent_Deserialize;
@@ -390,6 +421,23 @@ export type NowPlaying_Serialize = {
 	/**  The release's artwork. */
 	artwork: string | null,
 };
+
+/**  What a link led to. */
+export type Opened = Opened_Serialize | Opened_Deserialize;
+
+/**  What a link led to. */
+export type Opened_Deserialize = 
+/**  One release: show its page (`release`). */
+{ type: "release"; data: string } | 
+/**  A server and what it lists. Nothing is kept until `add_server`. */
+{ type: "server"; data: ServerDetails_Deserialize };
+
+/**  What a link led to. */
+export type Opened_Serialize = 
+/**  One release: show its page (`release`). */
+{ type: "release"; data: string } | 
+/**  A server and what it lists. Nothing is kept until `add_server`. */
+{ type: "server"; data: ServerDetails_Serialize };
 
 /**  The artist's own server. */
 export type OriginStatus = OriginStatus_Serialize | OriginStatus_Deserialize;
@@ -699,6 +747,70 @@ export type ReleaseSummary_Serialize = {
 	state: ReleaseState,
 	/**  How much of it is on this device. */
 	held: Held,
+};
+
+/**  A server's page. */
+export type ServerDetails = ServerDetails_Serialize | ServerDetails_Deserialize;
+
+/**  A server's page. */
+export type ServerDetails_Deserialize = {
+	/**  The server. */
+	summary: ServerSummary_Deserialize,
+	/**
+	 *  What it lists, newest first. Each is verified against its
+	 *  artist's signature before it is shown.
+	 */
+	releases: ReleaseSummary_Deserialize[],
+};
+
+/**  A server's page. */
+export type ServerDetails_Serialize = {
+	/**  The server. */
+	summary: ServerSummary_Serialize,
+	/**
+	 *  What it lists, newest first. Each is verified against its
+	 *  artist's signature before it is shown.
+	 */
+	releases: ReleaseSummary_Serialize[],
+};
+
+/**  A server (an origin) and what it lists, in short. */
+export type ServerSummary = ServerSummary_Serialize | ServerSummary_Deserialize;
+
+/**  A server (an origin) and what it lists, in short. */
+export type ServerSummary_Deserialize = {
+	/**  Its network key. */
+	id: string,
+	/**  What to call it: the host its link names. */
+	name: string,
+	/**  Its link, in canonical form: what a person copies to share it. */
+	link: string,
+	/**  Whether this device follows it ("add this server"). */
+	added: boolean,
+	/**  How many artists it lists. */
+	artistCount: number,
+	/**  How many releases it lists. */
+	releaseCount: number,
+	/**  When it last answered, in seconds since 1970. `None`: never yet. */
+	lastAnswered?: number | null,
+};
+
+/**  A server (an origin) and what it lists, in short. */
+export type ServerSummary_Serialize = {
+	/**  Its network key. */
+	id: string,
+	/**  What to call it: the host its link names. */
+	name: string,
+	/**  Its link, in canonical form: what a person copies to share it. */
+	link: string,
+	/**  Whether this device follows it ("add this server"). */
+	added: boolean,
+	/**  How many artists it lists. */
+	artistCount: number,
+	/**  How many releases it lists. */
+	releaseCount: number,
+	/**  When it last answered, in seconds since 1970. `None`: never yet. */
+	lastAnswered: number | null,
 };
 
 /**  How bad a problem is. */

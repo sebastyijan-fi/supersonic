@@ -41,6 +41,8 @@ played nor served.
 | Test vectors for every signed message | [`vectors-v0.txt`](vectors-v0.txt) | checked by `crates/core/tests/vectors.rs` |
 | Content states (release, local copy), chunk verification | [`states.md`](states.md) | M1, implemented |
 | Transfer and verified streaming | [`transfer.md`](transfer.md) | M2, implemented |
+| Signed feeds; an origin's catalogue | [`feeds.md`](feeds.md) | head and catalogue implemented (ADR 0024); picks lists and HTTPS not |
+| Links to an origin and to a release | [`links.md`](links.md) | implemented in the desktop app |
 | Finding holders: announcements and lookups at an artist's origin | [`holders.md`](holders.md) | implemented (ADR 0020); per-artist identifiers open (ADR 0021) |
 | Origins that hold no key, and pairing | [`origin.md`](origin.md) | implemented (ADR 0022) |
 | Taste-topology mesh and fetch order | `mesh.md` | M3–M4 |

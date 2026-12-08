@@ -22,6 +22,8 @@ export const keys = {
   limits: ["sharing", "limits"] as const,
   usage: ["sharing", "usage"] as const,
   identity: ["identity"] as const,
+  /** A music server, by its link. */
+  server: (link: string) => ["server", link] as const,
 };
 
 /** Puts an event where the screens will see it. */
@@ -39,6 +41,7 @@ export function applyEvent(event: NodeEvent, store: NodeStore, queries: QueryCli
       void queries.invalidateQueries({ queryKey: ["release"] });
       void queries.invalidateQueries({ queryKey: ["artist"] });
       void queries.invalidateQueries({ queryKey: keys.origin });
+      void queries.invalidateQueries({ queryKey: ["server"] });
       break;
     default:
       break;
@@ -173,6 +176,52 @@ export function usePinArtist() {
       void queries.invalidateQueries({ queryKey: keys.library });
       void queries.invalidateQueries({ queryKey: ["release"] });
       void queries.invalidateQueries({ queryKey: ["artist"] });
+    },
+  });
+}
+
+/** Reads a link somebody pasted. */
+export function useOpenLink() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (link: string) => node.openLink(link),
+    onSuccess: (opened) => {
+      // The server's page is next: it need not ask again.
+      if (opened.type === "server") {
+        queries.setQueryData(keys.server(opened.data.summary.link), opened.data);
+      }
+    },
+  });
+}
+
+/** A music server's page, by the server's link. */
+export function useServer(link: string) {
+  const node = useNode();
+  return useQuery({
+    queryKey: keys.server(link),
+    queryFn: async () => {
+      // A server this device follows is shown from what the node knows
+      // of it; any other has to be asked.
+      const followed = (await node.getServers()).find((server) => server.link === link);
+      if (followed) return node.getServer(followed.id);
+      const opened = await node.openLink(link);
+      if (opened.type !== "server") throw new Error("That link is to a release, not a server.");
+      return opened.data;
+    },
+  });
+}
+
+/** Adds a server to the ones this device follows, or removes it. */
+export function useFollowServer() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { id: string; link: string; added: boolean }) =>
+      change.added ? node.addServer(change.link) : node.removeServer(change.id),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["server"] });
     },
   });
 }

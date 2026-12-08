@@ -1,7 +1,12 @@
 # 0024 — Catalogues and picks lists instead of a central index
 
 - **Status:** accepted by the architect, 2026-12-08, with the answers
-  to its four questions written in below. Not built.
+  to its four questions written in below. **Built (2026-12-08):** the
+  feed head, the catalogue, the iroh path, reading one in the desktop
+  app (`docs/spec/feeds.md`). **Not built:** picks lists, HTTPS, the
+  artist's opt-out, starter feeds, the search index. One departure:
+  a subscription is the link of `docs/spec/links.md`, not the
+  `supersonic:feed/…` form of section 1.
 - **Date:** 2026-12-08
 - **Milestone:** M5 (in place of the index)
 

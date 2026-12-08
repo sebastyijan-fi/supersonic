@@ -147,6 +147,10 @@ load is to be measured and documented.
      server" so that a server's catalogue appears in the library. The
      catalogue protocol of ADR 0024 is therefore the first thing this
      step builds, on the origin and in the node.
+     *Built (2026-12-08):* the catalogue protocol, links and servers
+     in the app, covers, playback through the native player. *Left of
+     2b:* pinning, the sharing settings and figures, origin status,
+     media keys, a search of what servers list.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).

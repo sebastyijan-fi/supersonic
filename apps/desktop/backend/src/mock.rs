@@ -6,6 +6,8 @@
 //! only passes when [`Node::tick`] is called, which makes it exact to
 //! test.
 
+use supersonic_core::link::{Link, LinkError, OriginLink};
+
 use crate::contract::*;
 
 const GB: u64 = 1_000_000_000;
@@ -32,6 +34,17 @@ const WORDS: [&str; 12] = [
     "juniper", "kelp",
 ];
 const CHECK_POSITIONS: [u32; 3] = [3, 7, 11];
+/// The servers the mock can reach: a host, the digit its made-up key
+/// repeats, and the releases it lists (ids of the mock's own). Not real
+/// hosts, not real keys.
+const SERVERS: [(&str, &str, &[&str]); 2] = [
+    (
+        "music.example",
+        "a",
+        &["aava-tidelines", "aava-first-frost", "kivi-granite"],
+    ),
+    ("radio.example", "b", &["static-shortwave"]),
+];
 
 /// How the mock starts out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +85,17 @@ struct Artist {
     links: &'static [(&'static str, &'static str)],
 }
 
+/// A server somebody else runs, which lists music.
+struct Server {
+    host: &'static str,
+    /// Its network key as a link gives it: 64 hex digits.
+    key: String,
+    /// What it lists, as indexes into the mock's releases.
+    releases: Vec<usize>,
+    added: bool,
+    last_answered: Option<u64>,
+}
+
 struct Fetch {
     release: usize,
     track: usize,
@@ -107,6 +131,7 @@ pub struct Mock {
     uploaded: u64,
     since_sharing_ms: u64,
     identity: Option<(String, bool)>,
+    servers: Vec<Server>,
     events: Vec<NodeEvent>,
 }
 
@@ -282,8 +307,22 @@ impl Mock {
             uploaded: 3_200_000_000,
             since_sharing_ms: 0,
             identity: None,
+            servers: Vec::new(),
             events: Vec::new(),
         };
+        mock.servers = SERVERS
+            .iter()
+            .map(|&(host, digit, listed)| Server {
+                host,
+                key: digit.repeat(64),
+                releases: listed
+                    .iter()
+                    .filter_map(|id| mock.find_release(id).ok())
+                    .collect(),
+                added: false,
+                last_answered: None,
+            })
+            .collect();
         // One track of the newest Shortwave is here already: a partly held
         // release.
         mock.releases[3].tracks[0].held = true;
@@ -384,6 +423,76 @@ impl Mock {
             .ok_or_else(|| NodeError::NotFound {
                 what: format!("draft {id}"),
             })
+    }
+
+    /// The artist id a link to one of the mock's releases carries. The
+    /// mock's own ids are words, and a link wants hex: artist 0 is
+    /// `a0a0…`, artist 1 `a1a1…`.
+    fn link_artist_id(artist: usize) -> String {
+        format!("{:02x}", 0xa0 + artist).repeat(32)
+    }
+
+    /// The same for a release: release 0 is `e0e0…`.
+    fn link_release_id(release: usize) -> String {
+        format!("{:02x}", 0xe0 + release).repeat(16)
+    }
+
+    fn find_server(&self, id: &str) -> Result<usize, NodeError> {
+        self.servers
+            .iter()
+            .position(|server| server.added && server.key == id)
+            .ok_or_else(|| NodeError::NotFound {
+                what: format!("server {id}"),
+            })
+    }
+
+    /// The server a link points at, if it is one that answers: the
+    /// right key at the right host.
+    fn reach(&mut self, origin: &OriginLink) -> Result<usize, NodeError> {
+        let key = origin.key.to_string();
+        let index = self
+            .servers
+            .iter()
+            .position(|server| server.key == key && server.host == origin.host)
+            .ok_or(NodeError::OriginOffline)?;
+        self.servers[index].last_answered = Some(self.now_secs());
+        Ok(index)
+    }
+
+    fn server_summary(&self, index: usize) -> ServerSummary {
+        let server = &self.servers[index];
+        let mut artists: Vec<usize> = server
+            .releases
+            .iter()
+            .map(|&release| self.releases[release].artist)
+            .collect();
+        artists.sort_unstable();
+        artists.dedup();
+        ServerSummary {
+            id: server.key.clone(),
+            name: server.host.into(),
+            link: format!("https://{}/s/{}", server.host, server.key),
+            added: server.added,
+            artist_count: artists.len() as u32,
+            release_count: server.releases.len() as u32,
+            last_answered: server.last_answered,
+        }
+    }
+
+    /// Releases as summaries, newest first.
+    fn newest_first(&self, mut releases: Vec<usize>) -> Vec<ReleaseSummary> {
+        releases.sort_by_key(|&index| std::cmp::Reverse(self.releases[index].release_at));
+        releases
+            .into_iter()
+            .map(|index| self.summary(index))
+            .collect()
+    }
+
+    fn server_details(&self, index: usize) -> ServerDetails {
+        ServerDetails {
+            summary: self.server_summary(index),
+            releases: self.newest_first(self.servers[index].releases.clone()),
+        }
     }
 
     fn summary(&self, index: usize) -> ReleaseSummary {
@@ -822,6 +931,22 @@ impl Node for Mock {
                 artists.sort_by(|a, b| a.name.cmp(&b.name));
                 artists
             },
+            servers: (0..self.servers.len())
+                .filter(|&index| self.servers[index].added)
+                .map(|index| self.server_summary(index))
+                .collect(),
+            listed_releases: {
+                // Two servers may list the same release: it shows once.
+                let mut listed: Vec<usize> = self
+                    .servers
+                    .iter()
+                    .filter(|server| server.added)
+                    .flat_map(|server| server.releases.iter().copied())
+                    .collect();
+                listed.sort_unstable();
+                listed.dedup();
+                self.newest_first(listed)
+            },
         }
     }
 
@@ -1160,6 +1285,65 @@ impl Node for Mock {
             },
             paused,
         }
+    }
+
+    fn open_link(&mut self, link: &str) -> Result<Opened, NodeError> {
+        let link: Link = link
+            .parse()
+            .map_err(|error: LinkError| NodeError::NotALink {
+                message: error.to_string(),
+            })?;
+        let server = self.reach(link.origin())?;
+        match link {
+            Link::Origin(_) => Ok(Opened::Server(self.server_details(server))),
+            Link::Release {
+                artist, release, ..
+            } => {
+                let (artist, release) = (artist.to_string(), release.to_string());
+                self.servers[server]
+                    .releases
+                    .iter()
+                    .copied()
+                    .find(|&index| {
+                        Mock::link_release_id(index) == release
+                            && Mock::link_artist_id(self.releases[index].artist) == artist
+                    })
+                    .map(|index| Opened::Release(self.releases[index].id.clone()))
+                    .ok_or_else(|| NodeError::NotFound {
+                        what: format!("that release on {}", self.servers[server].host),
+                    })
+            }
+        }
+    }
+
+    fn add_server(&mut self, link: &str) -> Result<ServerDetails, NodeError> {
+        let link: Link = link
+            .parse()
+            .map_err(|error: LinkError| NodeError::NotALink {
+                message: error.to_string(),
+            })?;
+        // A link to a release names its server too: that one is added.
+        let server = self.reach(link.origin())?;
+        if !self.servers[server].added {
+            self.servers[server].added = true;
+            self.events.push(NodeEvent::LibraryChanged);
+        }
+        Ok(self.server_details(server))
+    }
+
+    fn servers(&self) -> Vec<ServerSummary> {
+        self.library().servers
+    }
+
+    fn server(&self, id: &str) -> Result<ServerDetails, NodeError> {
+        Ok(self.server_details(self.find_server(id)?))
+    }
+
+    fn remove_server(&mut self, id: &str) -> Result<(), NodeError> {
+        let server = self.find_server(id)?;
+        self.servers[server].added = false;
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(())
     }
 
     fn identity(&self) -> IdentityStatus {

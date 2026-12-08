@@ -1,6 +1,8 @@
 # 0027 — Playback in the desktop app: native, in Rust
 
-- **Status:** accepted by the architect, 2026-12-08. Not built.
+- **Status:** accepted by the architect, 2026-12-08. **Built**
+  (`apps/desktop/player`), with the departures listed under "As
+  built". Nobody has listened to it yet.
 - **Date:** 2026-12-08
 - **Milestone:** the desktop app on the real node (roadmap, step 2b)
 - **Builds on:** ADR 0019 (the app on a contract), ADR 0020 (fetching a
@@ -91,6 +93,29 @@ platform.
   comparison with what ffmpeg decodes from the same file. That a
   device makes sound, and that it sounds right, is for a person to
   check.
+
+## As built (2026-12-08)
+
+Departures from the decision above, the builder's, for the architect
+to check:
+
+- **The decoder is `unsafe-libopus`**: libopus 1.3.1 translated to
+  Rust by c2rust, not the C library through the `opus` crate. The C
+  library needs CMake or the system's development package to build,
+  on every developer's machine and every platform; this needs
+  nothing. It is the same code, so the same output, and the tests
+  compare it with ffmpeg's libopus sample by sample. It is one
+  person's translation and holds a great deal of `unsafe`; the
+  decoder sits behind one small file (`opus.rs`), and going to the C
+  library is a change to that file.
+- **The Ogg reader is our own** (`ogg.rs`, about 150 lines), not the
+  `ogg` crate: it has to take bytes that arrive in pieces and start
+  in the middle of a file, which is most of what it does.
+- **No resampling.** A sound output that cannot do 48 kHz is refused
+  with a message. Not met so far.
+- **No media keys** (`souvlaki`) yet.
+- The queue between decoder and device is a small lock-free ring of
+  our own instead of a crate.
 
 ## What a person has to listen for
 

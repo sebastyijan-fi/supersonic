@@ -5,6 +5,7 @@ import {
   checkLimits,
   createNodeStore,
   describeError,
+  describeLinkError,
   formatBytes,
   formatDuration,
   formatMinuteOfDay,
@@ -77,6 +78,12 @@ describe("errors", () => {
     expect(isNodeError(new Error("ipc"))).toBe(false);
     expect(describeError({ kind: "busy", what: "publishing" })).toBe("Not now: publishing.");
     expect(describeError(new Error("ipc"))).toBe("ipc");
+    const notALink = { kind: "notALink", message: "a link begins with https://" };
+    expect(isNodeError(notALink)).toBe(true);
+    expect(describeError(notALink)).toBe("A link begins with https://.");
+    // Pasting a link, the server that is silent is not the user's own.
+    expect(describeError({ kind: "originOffline" })).toBe("Your server is not answering.");
+    expect(describeLinkError({ kind: "originOffline" })).toMatch(/^That server is not answering/);
   });
 });
 

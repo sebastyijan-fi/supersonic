@@ -185,6 +185,55 @@ pub struct Library {
     pub held_releases: Vec<ReleaseSummary>,
     /// Every artist this device knows of, by name.
     pub artists: Vec<ArtistSummary>,
+    /// The servers this device follows (`docs/spec/links.md`).
+    pub servers: Vec<ServerSummary>,
+    /// What those servers list, newest first, whether or not anything
+    /// of it is on this device.
+    pub listed_releases: Vec<ReleaseSummary>,
+}
+
+/// A server's id: its network key, 64 hex digits.
+pub type ServerId = String;
+
+/// A server (an origin) and what it lists, in short.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSummary {
+    /// Its network key.
+    pub id: ServerId,
+    /// What to call it: the host its link names.
+    pub name: String,
+    /// Its link, in canonical form: what a person copies to share it.
+    pub link: String,
+    /// Whether this device follows it ("add this server").
+    pub added: bool,
+    /// How many artists it lists.
+    pub artist_count: u32,
+    /// How many releases it lists.
+    pub release_count: u32,
+    /// When it last answered, in seconds since 1970. `None`: never yet.
+    pub last_answered: Option<u64>,
+}
+
+/// A server's page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDetails {
+    /// The server.
+    pub summary: ServerSummary,
+    /// What it lists, newest first. Each is verified against its
+    /// artist's signature before it is shown.
+    pub releases: Vec<ReleaseSummary>,
+}
+
+/// What a link led to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub enum Opened {
+    /// One release: show its page (`release`).
+    Release(ReleaseId),
+    /// A server and what it lists. Nothing is kept until `add_server`.
+    Server(ServerDetails),
 }
 
 /// Whether anything is playing.
@@ -492,6 +541,12 @@ pub enum NodeError {
     /// The track is not on this device and nobody would send it.
     #[error("nobody has that track right now")]
     Unavailable,
+    /// The text is not a link to music (`docs/spec/links.md`).
+    #[error("that is not a Supersonic link: {message}")]
+    NotALink {
+        /// Why, in words for the person who pasted it.
+        message: String,
+    },
 }
 
 /// Progress of a fetch.
@@ -616,6 +671,24 @@ pub trait Node: Send {
     fn set_sharing_limits(&mut self, limits: SharingLimits) -> Result<SharingLimits, NodeError>;
     /// What this device gives.
     fn sharing_usage(&self) -> SharingUsage;
+
+    /// Reads a link a person pasted (`docs/spec/links.md`). A release
+    /// link gives the release, whose page `release` then shows; a
+    /// server's link gives the server and what it lists, and keeps
+    /// nothing. Errors: `NotALink`; `OriginOffline` if the server does
+    /// not answer; `NotFound` if it does not list that release.
+    fn open_link(&mut self, link: &str) -> Result<Opened, NodeError>;
+    /// Follows a server: what it lists appears in the library, and is
+    /// looked at again from time to time. Adding one twice is adding it
+    /// once.
+    fn add_server(&mut self, link: &str) -> Result<ServerDetails, NodeError>;
+    /// The servers this device follows.
+    fn servers(&self) -> Vec<ServerSummary>;
+    /// A followed server's page.
+    fn server(&self, id: &str) -> Result<ServerDetails, NodeError>;
+    /// Stops following a server. What this device holds of its music
+    /// stays, like anything held.
+    fn remove_server(&mut self, id: &str) -> Result<(), NodeError>;
 
     /// The artist identity, if any.
     fn identity(&self) -> IdentityStatus;

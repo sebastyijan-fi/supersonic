@@ -47,6 +47,11 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::get_sharing_limits,
             commands::set_sharing_limits,
             commands::get_sharing_usage,
+            commands::open_link,
+            commands::add_server,
+            commands::get_servers,
+            commands::get_server,
+            commands::remove_server,
             commands::get_identity,
             commands::create_identity,
             commands::export_recovery_backup,
@@ -76,6 +81,13 @@ pub fn run() {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app);
+            // Covers are files the real node writes; the webview may
+            // show those and no other file.
+            if let Some(dir) = supersonic_desktop_backend::data_dir() {
+                app.asset_protocol_scope()
+                    .allow_directory(dir.join("covers"), false)
+                    .ok();
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(TICK_MS));

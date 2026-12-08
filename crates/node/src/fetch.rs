@@ -1289,6 +1289,29 @@ impl<T: BlobTransport> Node<T> {
         Ok(kept.unwrap_or(copy))
     }
 
+    /// Fetches what a release is, and nothing of its audio: the manifest,
+    /// verified; its artist's profile; whether it is revoked; and the
+    /// artwork. For showing a release before anybody plays it.
+    pub async fn fetch_metadata(
+        &self,
+        manifest_hash: Blake3Hash,
+        sources: &[PeerAddr],
+    ) -> Result<SignedManifest, NodeError> {
+        let mut on_event = |_| {};
+        let mut session = self.session(sources, &mut on_event);
+        let (manifest, _, _, _) = self.settle(&mut session, manifest_hash).await?;
+        let artwork = manifest.manifest().artwork;
+        session
+            .blob(
+                artwork.blake3_root,
+                SizeLimit::Exactly(artwork.size),
+                "the artwork",
+                false,
+            )
+            .await?;
+        Ok(manifest)
+    }
+
     /// What is settled before any audio of a release is fetched: the
     /// manifest, who its artist is, whether the release is revoked, and
     /// the local copy to fill.
@@ -1298,6 +1321,28 @@ impl<T: BlobTransport> Node<T> {
         manifest_hash: Blake3Hash,
         bitrate: u32,
     ) -> Result<Begun, NodeError> {
+        let (manifest, anomalies, revocation_checked, time_to_manifest) =
+            self.settle(session, manifest_hash).await?;
+        // 3. The copy: the one already kept, or a new one that carries over
+        //    whatever is held of other versions of the release. It is
+        //    remembered from here on, however little it holds.
+        let copy = self.copy_for(&manifest, bitrate).await?;
+        Ok(Begun {
+            manifest,
+            anomalies,
+            copy,
+            revocation_checked,
+            time_to_manifest,
+        })
+    }
+
+    /// Steps 1 and 2 of [`Node::begin`]: the manifest and its artist,
+    /// and the revocation check.
+    async fn settle(
+        &self,
+        session: &mut Session<'_, T>,
+        manifest_hash: Blake3Hash,
+    ) -> Result<(SignedManifest, Vec<Anomaly>, bool, Duration), NodeError> {
         // 1. The manifest: named by its hash, at most MAX_MANIFEST_BYTES,
         //    then fully verified (encoding, limits, signature). It names
         //    its artist and says which key signed; whether that key may
@@ -1351,17 +1396,6 @@ impl<T: BlobTransport> Node<T> {
             self.state()
                 .note_revocation_check(manifest.key(), as_of, self.now());
         }
-
-        // 3. The copy: the one already kept, or a new one that carries over
-        //    whatever is held of other versions of the release. It is
-        //    remembered from here on, however little it holds.
-        let copy = self.copy_for(&manifest, bitrate).await?;
-        Ok(Begun {
-            manifest,
-            anomalies,
-            copy,
-            revocation_checked,
-            time_to_manifest,
-        })
+        Ok((manifest, anomalies, revocation_checked, time_to_manifest))
     }
 }

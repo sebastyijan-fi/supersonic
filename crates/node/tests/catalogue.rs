@@ -77,6 +77,20 @@ async fn a_listener_finds_a_release_in_a_servers_catalogue_and_plays_it() {
     // The body is not left in the listener's store.
     assert_eq!(held(&listener, head.body_root).await, 0);
 
+    // What the release is can be had without any of its audio: the
+    // manifest, verified, and the cover.
+    let manifest = listener
+        .fetch_metadata(listed.manifest_hash, &[server.addr()])
+        .await
+        .unwrap();
+    assert_eq!(manifest, release.manifest);
+    assert_eq!(
+        listener.artwork(hash).await.unwrap(),
+        std::fs::read(&release.artwork).unwrap()
+    );
+    assert!(!listener.track_held(hash, 128_000, 0));
+    assert_eq!(held(&listener, release.audio_128k_root(0)).await, 0);
+
     // With the artist's machine off, the listener plays what the
     // catalogue named, from the server alone.
     device.shutdown().await;

@@ -1543,6 +1543,43 @@ impl<T: BlobTransport> Node<T> {
         state.holders_listed()
     }
 
+    /// The artwork of a release, if it is here: the image file as the
+    /// artist published it. It may be shown whether or not the release
+    /// is out yet; not for a revoked release.
+    pub async fn artwork(&self, manifest_hash: Blake3Hash) -> Result<Vec<u8>, NodeError> {
+        let artwork = {
+            let state = self.state();
+            let manifest = state
+                .manifest(&manifest_hash)
+                .ok_or(NodeError::UnknownManifest(manifest_hash))?;
+            if state.is_revoked(&manifest.key()) {
+                return Err(NodeError::Revoked);
+            }
+            manifest.manifest().artwork
+        };
+        let bytes = self
+            .transport
+            .read(artwork.blake3_root)
+            .await
+            .map_err(|_| NodeError::NotHeld)?;
+        if bytes.len() as u64 != artwork.size {
+            return Err(NodeError::NotHeld);
+        }
+        Ok(bytes)
+    }
+
+    /// Whether the whole of a track is here in that bitrate.
+    pub fn track_held(&self, manifest_hash: Blake3Hash, bitrate: u32, track: usize) -> bool {
+        self.state()
+            .copy(manifest_hash, bitrate)
+            .is_some_and(|copy| copy.is_track_complete(track))
+    }
+
+    /// The signed manifest with that hash, if this node holds it.
+    pub fn manifest(&self, manifest_hash: Blake3Hash) -> Option<SignedManifest> {
+        self.state().manifest(&manifest_hash)
+    }
+
     /// Reads the bytes in `range` of a track, for a player. The range is
     /// cut off at the end of the track. Refuses unless every byte of it is
     /// here and verified and core says it may be played right now: the

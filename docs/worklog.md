@@ -965,3 +965,34 @@ command line (the desktop app still runs on the mock).
   and the real-network tests still to do.
 - **The wipe** is in the runbook and was tried on a local test server:
   same address afterwards, nothing held, nobody paired.
+
+## 2026-12-08, tenth session: the transfer layer, step 1 (the store)
+
+- **`crates/net/src/store.rs`: blobs as plain files**, as ADR 0025
+  proposes. Not used by the node yet; `IrohBlobs` is still the
+  transport. Import (bytes, file), what is held, read (whole, range),
+  export, encode an answer for group ranges, take one in (verified
+  group by group), delete, keep-only, and clearing up at start.
+- **bao-tree does more of this than I feared.** Its synchronous API
+  has an outboard over any file, including a sparse one, and a decoder
+  that hands over each hash pair and group after checking it. The
+  store is about 600 lines without tests. The estimate's largest
+  uncertainty (step 1) is gone; the total stays 7 to 9 sessions until
+  the protocol is done.
+- **Tests:** round trips at awkward sizes; partial copies passed on
+  between three stores; a lying stream, a wrong size, a stream cut
+  short; delete and what a crash can leave; rot on disk found when
+  serving; a property test that after any sequence of requests, whole
+  or cut short, the store claims exactly the groups that arrived and
+  every claimed byte is right.
+- **Not tested yet:** that the order of syncing holds through a real
+  kill (step 4 of the plan; the tests here cut streams, they do not
+  kill processes); concurrent writers to one blob beyond the lock;
+  Windows.
+- **Decided, flagged:** `bao-tree` is now a direct dependency of
+  `net` (it was one behind the test feature, and is `core`'s already);
+  `proptest` for `net`'s tests; the on-disk layout `store/v1` as in the
+  ADR, which is still proposed, so the format is not promised to
+  anyone.
+- CI: one job hung in the runner's package installation before any of
+  our steps; cancelled and rerun. Nothing of ours.

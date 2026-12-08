@@ -13,11 +13,11 @@ workspace = true
 [features]
 # Misbehaving peers that speak the wire protocol, for integration tests here
 # and in crates built on this one. Never enabled in a release build.
-test-util = ["dep:bao-tree"]
+test-util = []
 
 [dependencies]
 supersonic-core.workspace = true
-bao-tree = { workspace = true, optional = true }
+bao-tree.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
 n0-future.workspace = true
@@ -27,3 +27,4 @@ tokio.workspace = true
 [dev-dependencies]
 supersonic-net = { path = ".", features = ["test-util"] }
 tempfile.workspace = true
+proptest.workspace = true

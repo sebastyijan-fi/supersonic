@@ -15,6 +15,7 @@
 //! ADR 0010.
 
 mod iroh_backend;
+pub mod store;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;

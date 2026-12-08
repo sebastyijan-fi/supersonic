@@ -5542,6 +5542,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "n0-future",
+ "proptest",
  "supersonic-core",
  "supersonic-net",
  "tempfile",

@@ -15,6 +15,7 @@ pub mod chunk;
 pub mod copy;
 pub mod domain;
 pub mod fetch;
+pub mod fixed;
 pub mod keys;
 pub mod manifest;
 pub mod release;

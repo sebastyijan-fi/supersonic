@@ -124,6 +124,8 @@ pub(crate) enum OriginWork {
     },
     /// Apply a revocation.
     Revocation(SignedRevocation),
+    /// Take in the endorsement list an artist's profile names.
+    Endorsements(ArtistId, EndorsementList),
 }
 
 /// Most artists one origin serves.
@@ -402,6 +404,19 @@ impl State {
                     return refuse(Refusal::Busy);
                 }
                 self.work.push_back(OriginWork::Revocation(revocation));
+                Some(Answer::Ok.encode())
+            }
+            pairing::Request::Endorsements { artist, list } => {
+                if !self.speaks_for(asker, &artist) {
+                    return refuse(Refusal::NotPaired);
+                }
+                let Ok(list) = EndorsementList::decode(&list) else {
+                    return refuse(Refusal::Invalid);
+                };
+                if full {
+                    return refuse(Refusal::Busy);
+                }
+                self.work.push_back(OriginWork::Endorsements(artist, list));
                 Some(Answer::Ok.encode())
             }
             pairing::Request::Health => {

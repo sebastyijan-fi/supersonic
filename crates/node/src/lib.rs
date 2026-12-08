@@ -992,6 +992,14 @@ impl<T: BlobTransport> Node<T> {
             let mut requests = vec![pairing::Request::Profile {
                 chain: record.to_message(),
             }];
+            // The list the profile names goes with it: the origin has
+            // nobody else to ask for it once this device is off.
+            if let Some(list) = record.endorsements() {
+                requests.push(pairing::Request::Endorsements {
+                    artist,
+                    list: list.as_bytes().to_vec(),
+                });
+            }
             requests.extend(
                 revocations
                     .iter()
@@ -1110,6 +1118,11 @@ impl<T: BlobTransport> Node<T> {
                 }
                 OriginWork::Revocation(revocation) => {
                     self.apply_revocation(&revocation).await.ok();
+                }
+                // A list that is not the one the profile names is refused
+                // by core, and changes nothing.
+                OriginWork::Endorsements(artist, list) => {
+                    self.set_endorsements(artist, list).await.ok();
                 }
                 OriginWork::Fetch {
                     manifest,

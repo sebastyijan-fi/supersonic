@@ -49,12 +49,15 @@ at most 1 KiB. A request that is not a request gets an empty answer.
 | Status | `[2, manifest hash (32 bytes)]` |
 | Revocation | `[3, signed revocation (bytes)]` |
 | Profile | `[4, chain message (bytes)]` |
+| Health | `[5]` |
+| Endorsements | `[6, artist id (32 bytes), endorsement list (bytes, at most 524 288)]` |
 
 | Answer | Encoding |
 |---|---|
 | Done, or accepted | `[0]` |
 | Refused | `[1, reason]`: 0 not paired, 1 bad code, 2 invalid, 3 busy |
 | Status | `[2, state, text]`: 0 unknown, 1 fetching, 2 held, 3 failed (text, at most 256 bytes, says why; empty otherwise) |
+| Health | `[3, version (text, 1 to 64 bytes), now, started at, releases, complete, holders, checks waiting]`, all uint |
 
 A chain message is that of [`identity.md`](identity.md), section 6. An
 address is a peer address, 1 to 2048 bytes.
@@ -82,6 +85,20 @@ the connection. The origin answers at once and works in the background:
 
 **Revocation, Profile.** Checked like one received from any peer, then
 applied.
+
+**Endorsements.** The endorsement list the artist's current profile
+names ([`identity.md`](identity.md), section 5). A device MUST send it
+after a Profile whose profile names a list: a paired server has nobody
+else to ask for it when the device is off, and without it serves nothing
+that an earlier key signed. A list that is not the one the profile names
+changes nothing.
+
+**Health.** How the origin is doing, for the device's app to show: the
+version of its software; its clock (`now`, Unix seconds) and when it
+started; how many unrevoked releases it holds of the artists this device
+speaks for, and how many of those it holds every rendition of, complete;
+how many holders it lists ([`holders.md`](holders.md)) and how many
+announcements wait to be checked.
 
 ## 4. Delivery before the release date
 

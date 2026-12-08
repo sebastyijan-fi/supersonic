@@ -80,12 +80,10 @@ impl<T: BlobTransport> Node<T> {
             (None, _) => Ok(Vec::new()),
             (Some(_), Some(list)) => Ok(list
                 .as_bytes()
-                .chunks_exact(32)
-                .map(|hash| {
-                    let mut bytes = [0u8; 32];
-                    bytes.copy_from_slice(hash);
-                    Blake3Hash::from_bytes(bytes)
-                })
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .map(|hash| Blake3Hash::from_bytes(*hash))
                 .collect()),
             (Some(_), None) => Err(NodeError::NeedsEndorsements),
         }

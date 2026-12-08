@@ -355,3 +355,53 @@ async fn pairing_takes_the_code_and_the_artists_own_signature() {
         node.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_origin_keeps_serving_after_the_artist_rotates_the_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = TestClock::at(RELEASE_AT + 10);
+    let release = make_release(&tmp.path().join("src"), RELEASE_AT);
+    let hash = release.manifest.hash();
+    let artist = artist_id(ARTIST_SEED);
+    let device = origin(&tmp.path().join("device"), &clock, &release).await;
+    let server = open(&tmp.path().join("server"), &clock).await;
+    let listener = open(&tmp.path().join("listener"), &clock).await;
+    let code = server.offer_pairing();
+    device.pair(&server.addr(), &code, artist).await.unwrap();
+    device.push(hash).await.unwrap();
+    server.process_origin_work().await.unwrap();
+
+    // The artist rotates. The release was signed by the old key, so it
+    // counts only by the endorsement list, which the server must be given:
+    // with the device off there is nobody it could ask.
+    let old = SecretKey::from_seed(ARTIST_SEED);
+    let new = device
+        .change_signing_key(
+            artist,
+            &old,
+            supersonic_core::identity::KeyState::Retired,
+            &[hash],
+        )
+        .await
+        .unwrap();
+    server.process_origin_work().await.unwrap();
+    device.shutdown().await;
+    assert_eq!(server.artist(&artist).unwrap().signing_key(), new);
+    assert!(server.artist(&artist).unwrap().endorsements().is_some());
+    let report = listener
+        .fetch(hash, &[server.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.state, CopyState::Playable);
+    assert_eq!(listener.artist(&artist).unwrap().signing_key(), new);
+
+    // A list for an artist the device does not speak for is refused.
+    let other = Request::Endorsements {
+        artist: artist_id([77; 32]),
+        list: Vec::new(),
+    };
+    let stranger = ask(&listener, &server, other).await;
+    assert_eq!(stranger, Answer::Refused(Refusal::NotPaired));
+    server.shutdown().await;
+    listener.shutdown().await;
+}

@@ -409,3 +409,23 @@ session").
   last 16 KiB of each track passes).
 - **Fuzz targets** for the holders and pairing codecs added to the
   nightly workflow.
+- **The fuzz workflow ran for the first time** (by hand, on the
+  `hardening` branch): all seven targets, five minutes each, no finding.
+- **Towards a real network** (branch `real-network`):
+  - `--port` and `--public-address`: a server listens on a fixed UDP
+    port and gives out the address it is told, not its interfaces'.
+  - `supersonic rotate` and `supersonic recover` (question 4), on
+    `Node::change_signing_key`. `recover` shows what would be endorsed
+    and changes nothing without `--yes`; the recovery key comes on
+    standard input and is not stored.
+  - `supersonic pair` adds the server to the `origins` of the artist's
+    profile.
+  - `supersonic server` (`--json` for the app): the paired server's
+    version, clock, uptime, releases held and holders listed. New
+    request `Health` on the origin protocol.
+  - **Bug found by running it:** after a rotation the paired server had
+    the new profile but not the endorsement list, and stopped serving
+    everything the old key had signed. New request `Endorsements`; the
+    device sends the list with the profile. Regression test.
+  - Flagged: two more messages on the origin protocol (`Health`,
+    `Endorsements`).

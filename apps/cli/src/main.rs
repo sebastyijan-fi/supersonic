@@ -11,14 +11,16 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use supersonic_core::extensions::Extensions;
-use supersonic_core::identity::Genesis;
+use supersonic_core::identity::{Genesis, KeyState};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
 use supersonic_core::pairing::PushState;
 use supersonic_core::release::Anomaly;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, ReleaseKey, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
-use supersonic_node::{FetchEvent, Node, NodeConfig, SourceOutcome, KEY_FILES_ARE_PRIVATE};
+use supersonic_node::{
+    EndorsableKind, FetchEvent, Node, NodeConfig, SourceOutcome, KEY_FILES_ARE_PRIVATE,
+};
 
 #[derive(Parser)]
 #[command(name = "supersonic", version, about = "Supersonic developer tool")]
@@ -126,6 +128,47 @@ enum Command {
         /// Show a pairing code even if an artist is already paired.
         #[arg(long)]
         pair: bool,
+    },
+    /// Give an artist a new signing key, signed for by the current one.
+    /// Everything this node holds of the artist is endorsed, so that it
+    /// keeps counting. Do this from time to time, and whenever the
+    /// machine that held the key changes hands.
+    Rotate {
+        /// The artist. Required when the data directory holds the signing
+        /// key of more than one artist.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+    },
+    /// Take an artist's identity back with the recovery key, when the
+    /// signing key is lost or stolen: a new signing key is made here.
+    /// Without --yes it only shows what would be endorsed. With --yes it
+    /// reads the recovery key (64 hex characters) from standard input.
+    Recover {
+        /// The artist. Required when this node knows more than one.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+        /// The old signing key was stolen, not only lost: what it signed
+        /// counts from now on only if it is endorsed here, revocations
+        /// included.
+        #[arg(long)]
+        stolen: bool,
+        /// A manifest or revocation, by hash, NOT to endorse: something
+        /// the thief signed. May be repeated.
+        #[arg(long = "except")]
+        except: Vec<Blake3Hash>,
+        /// Do it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Ask the servers paired for an artist how they are doing.
+    Server {
+        /// The artist. Required when the data directory holds the signing
+        /// key of more than one artist.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+        /// Print one JSON object per server, for a program to read.
+        #[arg(long)]
+        json: bool,
     },
     /// Pair this node, which holds an artist's signing key, with an
     /// origin: the address and the code are what `supersonic origin`
@@ -299,6 +342,34 @@ async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
 /// `seconds`, shortened by up to a tenth, so that nodes started together
 /// do not all ask at the same moment. (Shortened, never lengthened: the
 /// interval is a promise to stay inside the grace period.)
+/// A 32-byte seed from 64 hex characters.
+fn seed_from_hex(text: &str) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+    for (n, byte) in seed.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(2 * n..2 * n + 2)?, 16).ok()?;
+    }
+    Some(seed)
+}
+
+/// Says which paired servers took the artist's new profile.
+async fn print_origin_sync(node: &Node, artist: ArtistId) {
+    let paired = node.paired_origins(&artist).len();
+    if paired == 0 {
+        return;
+    }
+    match node.sync_origins(artist).await {
+        Ok(reached) if reached == paired => println!("  told {reached} paired server(s)"),
+        Ok(reached) => println!(
+            "  told {reached} of {paired} paired servers; run `supersonic push` later to catch \
+             the others up"
+        ),
+        Err(error) => println!("  could not tell the paired servers: {error}"),
+    }
+}
+
 fn jittered(seconds: u64) -> Duration {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -617,6 +688,147 @@ async fn main() -> Result<()> {
                      learn of it when they next ask this node about the release."
                 );
             }
+            Command::Rotate { artist } => {
+                let (artist, key) = own_artist(&node, *artist)?;
+                let mut endorse = node.endorsed(&artist)?;
+                endorse.extend(node.endorsable(&artist).iter().map(|item| item.hash));
+                let new = node
+                    .change_signing_key(artist, &key, KeyState::Retired, &endorse)
+                    .await?;
+                println!("artist {artist}");
+                println!("  new signing key  {new}");
+                println!("  old signing key  {} (retired)", key.public());
+                println!("  endorsed         {} manifests and revocations", endorse.len());
+                println!(
+                    "  the old key's file stays in {}/artist-keys/; delete it once you are \
+                     sure nothing else uses it.",
+                    cli.data_dir.display()
+                );
+                print_origin_sync(&node, artist).await;
+            }
+            Command::Recover {
+                artist,
+                stolen,
+                except,
+                yes,
+            } => {
+                let artist = match artist {
+                    Some(artist) => *artist,
+                    None => match node.artists().as_slice() {
+                        [only] => only.artist_id(),
+                        [] => bail!("this node knows no artist; fetch one of the artist's releases first"),
+                        _ => bail!("this node knows several artists; say which with --artist"),
+                    },
+                };
+                let held = node.endorsable(&artist);
+                println!("artist {artist}");
+                println!("to be endorsed (everything else signed by earlier keys stops counting):");
+                let mut endorse = Vec::new();
+                for item in &held {
+                    let what = match &item.kind {
+                        EndorsableKind::Manifest { title, version } => {
+                            format!("manifest   \"{title}\" v{version}")
+                        }
+                        EndorsableKind::Revocation => {
+                            format!("revocation of release {}", item.release.release_id)
+                        }
+                    };
+                    let keep = !except.contains(&item.hash);
+                    println!(
+                        "  {} {}  {what}  signed by {}",
+                        if keep { "+" } else { "-" },
+                        item.hash,
+                        item.signer
+                    );
+                    if keep {
+                        endorse.push(item.hash);
+                    }
+                }
+                if held.is_empty() {
+                    println!("  (this node holds nothing of the artist)");
+                }
+                if !*yes {
+                    println!("nothing was changed. Check the list; leave out what is not yours with");
+                    println!("--except <hash>; then run again with --yes and the recovery key on");
+                    println!("standard input.");
+                } else {
+                    let mut line = zeroize::Zeroizing::new(String::new());
+                    std::io::stdin().read_line(&mut line)?;
+                    let seed = seed_from_hex(line.trim())
+                        .context("the recovery key is 64 hex characters")?;
+                    let recovery = SecretKey::from_seed(*seed);
+                    let state = if *stolen {
+                        KeyState::Compromised
+                    } else {
+                        KeyState::Retired
+                    };
+                    let new = node
+                        .change_signing_key(artist, &recovery, state, &endorse)
+                        .await
+                        .context("recovery failed (is that the artist's recovery key?)")?;
+                    println!("recovered. new signing key  {new}");
+                    println!(
+                        "  stored in {}/artist-keys/. This node is now the artist's.",
+                        cli.data_dir.display()
+                    );
+                    println!("  put the recovery key back where it was, off this machine.");
+                    print_origin_sync(&node, artist).await;
+                }
+            }
+            Command::Server { artist, json } => {
+                let (artist, _) = own_artist(&node, *artist)?;
+                let all = node.origin_health(&artist).await;
+                if all.is_empty() && !*json {
+                    println!("no server is paired for artist {artist}");
+                }
+                let now = node.now().0;
+                for (origin, health) in all {
+                    match (health, *json) {
+                        (Some(h), true) => println!(
+                            "{{\"server\":\"{}\",\"reachable\":true,\"version\":\"{}\",\
+                             \"clock_offset_secs\":{},\"up_secs\":{},\"releases\":{},\
+                             \"complete\":{},\"holders\":{},\"checks_waiting\":{}}}",
+                            origin.id(),
+                            h.version.replace(['"', '\\'], ""),
+                            i128::from(h.now.0) - i128::from(now),
+                            h.now.0.saturating_sub(h.started_at.0),
+                            h.releases,
+                            h.complete,
+                            h.holders,
+                            h.checks_waiting
+                        ),
+                        (None, true) => {
+                            println!("{{\"server\":\"{}\",\"reachable\":false}}", origin.id());
+                        }
+                        (Some(h), false) => {
+                            let offset = i128::from(h.now.0) - i128::from(now);
+                            println!("server {}", origin.short_id());
+                            println!("  reachable, version {}", h.version);
+                            println!("  up for {} s", h.now.0.saturating_sub(h.started_at.0));
+                            println!(
+                                "  clock {}",
+                                if offset.abs() <= 30 {
+                                    "agrees with this machine's".to_owned()
+                                } else {
+                                    format!("is {offset} s off this machine's: releases will start at the wrong time")
+                                }
+                            );
+                            println!(
+                                "  holds {} of the artist's releases, {} of them complete",
+                                h.releases, h.complete
+                            );
+                            println!(
+                                "  lists {} holders; {} announcements wait to be checked",
+                                h.holders, h.checks_waiting
+                            );
+                        }
+                        (None, false) => {
+                            println!("server {}", origin.short_id());
+                            println!("  NOT REACHABLE, or it no longer knows this machine");
+                        }
+                    }
+                }
+            }
             Command::List => {
                 if node.releases().is_empty() {
                     println!("no releases on this node");
@@ -703,6 +915,25 @@ async fn main() -> Result<()> {
                 let (artist, _) = own_artist(&node, *artist)?;
                 node.pair(origin, code, artist).await?;
                 println!("paired with the origin for artist {artist}");
+                // Listeners find the server through the artist's profile.
+                let listed = node
+                    .artist(&artist)
+                    .and_then(|record| record.head().map(|head| head.profile().origins.clone()))
+                    .unwrap_or_default();
+                let known = listed.iter().any(|text| {
+                    text.parse::<PeerAddr>()
+                        .is_ok_and(|peer| peer.id() == origin.id())
+                });
+                if known {
+                    println!("the artist's profile already lists it");
+                } else if listed.len() >= 8 {
+                    println!("the artist's profile lists 8 origins already; this one was not added");
+                } else {
+                    let mut origins = listed;
+                    origins.push(origin.to_string());
+                    node.set_origins(artist, origins).await?;
+                    println!("added to the origins in the artist's profile");
+                }
                 println!("send it a release with: supersonic push <manifest hash>");
             }
             Command::Push { manifest, wait } => {

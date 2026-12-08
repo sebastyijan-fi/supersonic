@@ -24,6 +24,9 @@
 use crate::cbor::Value;
 use crate::domain::Domain;
 use crate::identity::MAX_CHAIN_MESSAGE_BYTES;
+
+/// Largest endorsement list in a request, in bytes.
+const MAX_ENDORSEMENT_LIST_BYTES: usize = crate::identity::MAX_ENDORSEMENT_LIST_BYTES as usize;
 use crate::keys::{self, SecretKey};
 use crate::revocation::MAX_REVOCATION_BYTES;
 use crate::types::{ArtistId, Blake3Hash, PublicKey, Signature, Timestamp};
@@ -223,6 +226,15 @@ pub enum Request {
     },
     /// "How are you doing?"
     Health,
+    /// "This is the endorsement list the artist's profile names." Sent
+    /// after a profile that names one: without it the origin cannot tell
+    /// which of the things signed by earlier keys still count.
+    Endorsements {
+        /// The artist.
+        artist: ArtistId,
+        /// The list, as in the identity spec. May be empty.
+        list: Vec<u8>,
+    },
 }
 
 /// How far an origin is with a release it was told to fetch.
@@ -338,6 +350,11 @@ impl Request {
                 Value::Array(vec![Value::Uint(4), Value::Bytes(chain.clone())])
             }
             Request::Health => Value::Array(vec![Value::Uint(5)]),
+            Request::Endorsements { artist, list } => Value::Array(vec![
+                Value::Uint(6),
+                Value::Bytes(artist.as_bytes().to_vec()),
+                Value::Bytes(list.clone()),
+            ]),
         };
         let bytes = value.encode();
         (Request::decode(&bytes).as_ref() == Ok(self)).then_some(bytes)
@@ -387,6 +404,16 @@ impl Request {
                 chain: chain.clone(),
             }),
             [Value::Uint(5)] => Ok(Request::Health),
+            [Value::Uint(6), Value::Bytes(artist), Value::Bytes(list)]
+                if list.len() <= MAX_ENDORSEMENT_LIST_BYTES =>
+            {
+                let artist =
+                    <[u8; 32]>::try_from(artist.as_slice()).map_err(|_| PairingError::Malformed)?;
+                Ok(Request::Endorsements {
+                    artist: ArtistId::from_bytes(artist),
+                    list: list.clone(),
+                })
+            }
             _ => Err(PairingError::Malformed),
         }
     }
@@ -701,6 +728,19 @@ mod tests {
             Request::decode(&Request::Health.encode().unwrap()),
             Ok(Request::Health)
         );
+        for list in [vec![], vec![7; 64]] {
+            let request = Request::Endorsements {
+                artist: ArtistId::from_bytes([3; 32]),
+                list,
+            };
+            let bytes = request.encode().unwrap();
+            assert_eq!(Request::decode(&bytes), Ok(request));
+        }
+        let too_long = Request::Endorsements {
+            artist: ArtistId::from_bytes([3; 32]),
+            list: vec![0; MAX_ENDORSEMENT_LIST_BYTES + 1],
+        };
+        assert_eq!(too_long.encode(), None);
         for answer in answers {
             let bytes = answer.encode();
             assert!(bytes.len() <= MAX_ANSWER_BYTES);

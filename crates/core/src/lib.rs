@@ -21,6 +21,7 @@ pub mod holders;
 pub mod identity;
 pub mod keys;
 pub mod manifest;
+pub mod pairing;
 pub mod playback;
 pub mod release;
 pub mod revocation;

@@ -21,3 +21,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0013](0013-untrusted-manifests-and-hard-limits.md) | Manifests are untrusted input: hard limits and `artwork.size` | accepted |
 | [0014](0014-signed-revocation-status.md) | Signed revocation status statements from several signers | proposed |
 | [0015](0015-keys-on-disk-and-in-memory.md) | Keys on disk and in memory | accepted |
+| [0016](0016-simulator-model.md) | The simulator: what it runs, what it assumes | accepted |

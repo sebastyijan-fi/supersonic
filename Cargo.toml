@@ -53,3 +53,18 @@ clap = { version = "4.6.10", features = ["derive"] }
 anyhow = "1.0.105"
 tempfile = "3.27.0"
 zeroize = "1.9.2"
+
+# The simulator's tests run whole scenarios, which sign and verify real
+# manifests; unoptimised they take minutes. Debug assertions stay on.
+[profile.dev.package.supersonic-sim]
+opt-level = 2
+[profile.dev.package.supersonic-core]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3

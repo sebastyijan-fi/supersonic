@@ -12,3 +12,7 @@ workspace = true
 
 [dependencies]
 supersonic-core.workspace = true
+
+[[bin]]
+name = "supersonic-sim"
+path = "src/main.rs"

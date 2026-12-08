@@ -79,6 +79,25 @@ artist's machine behind a home router is untried.
 (an HTTPS address in the profile; ranges fetched over HTTPS and verified
 against the manifest's BLAKE3 roots).
 
+### After the external review (architect, 2026-12-08)
+
+**Shared origins are a first-class case.** The service hosts nothing, so
+most artists will be on an origin that a label, a collective or a friend
+runs for 20 to 50 of them. Isolation between artists, limits and
+performance have to hold for that server, not only for an artist alone
+on one. Rules: `docs/spec/origin.md`, "One origin, many artists";
+ADR 0022, "Many artists on one origin".
+
+The review's findings came before the deployment work. **Status: all
+fixed and merged** (see the report at the top of `docs/worklog.md` for
+each finding: confirmed, wrong, or already fixed). A simulator scenario
+with 30 artists on one origin was added and run.
+
+Open from it: a storage quota and a serving cap per artist on a shared
+origin; more than one device per artist; unpairing; an operator's view
+of who is paired; dropping the redundant address fields from Announce
+and Push before the freeze (`docs/questions.md`).
+
 ### Follow-up simulation runs (accepted 2026-12-08; run beside the work above)
 
 From a separate worktree and target directory, so that code changes do

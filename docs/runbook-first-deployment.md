@@ -199,11 +199,26 @@ public addresses); two listeners finding each other through the server;
 the Docker image on a server (it was run locally); an actual update from
 a published release; IPv6.
 
+## Several artists on one server
+
+The server takes up to 64 artists. Each pairs from their own machine as
+in step 4: on the server, `supersonic-pairing-code` gives a new code
+each time; the artist runs `supersonic pair` with it. An artist's
+machine can then push, take down and re-profile that artist's releases
+and nobody else's, and sees nothing of the others' uploads
+(`docs/spec/origin.md`, "One origin, many artists"). What the artists
+share is you, the disk and the uplink: there is no quota per artist yet.
+
+A server that only keeps copies for artists who list it in their
+profile, without pairing, is a mirror: run it once with `supersonic
+seed --mirror` so that it keeps its key for good.
+
 ## What this deployment does not have
 
-- Listeners behind a home router are not reachable by the server, so the
-  server cannot check them and does not list them as holders: they get
-  their music from the server itself. Peer-to-peer between listeners
+- Listeners behind a home router are listed as holders at the address
+  the server saw them at, which other listeners often cannot get
+  through to; such a holder costs a listener a short wait (0.3 s) before
+  the server is used instead. Peer-to-peer between listeners
   across the internet needs relays (`--public-relays` on every node,
   which uses the relay servers of the transport library's makers), and
   that has not been tried yet.

@@ -85,3 +85,40 @@ Decided 2026-12-08: accepted as proposed (ADR 0022). Pairing takes the
 code and the artist's signature. Delivery to paired servers, mirrors
 included, is outside the rule against serving before `release_at`;
 `docs/spec/origin.md`, section 4, says exactly when.
+
+## 7. The address fields of Announce and Push say nothing any more
+
+Since the review fixes an origin uses only the address it saw a request
+come from. `address` in Announce (`holders.md`) and in Push
+(`origin.md`) must still name the sender's key and is otherwise
+ignored.
+
+- a. Leave them until the freeze, then remove them. *(Recommended: one
+  format change instead of two; nothing depends on them.)*
+- b. Remove them now.
+
+Blocks nothing.
+
+## 8. What one artist may take of a shared origin
+
+A device has a limit on pushes under way and nothing else. On a server
+with 30 artists, one artist can fill the disk, and one popular release
+takes the uplink from the others (the simulator run says how much:
+`docs/results/m4/shared-origin.md`).
+
+- a. A storage quota per artist that the operator sets (default: none),
+  and serving shared out between artists when the uplink is busy.
+  *(Recommended, after the first real deployment: both need an
+  operator's configuration, which does not exist yet.)*
+- b. Nothing in the protocol; the operator's problem.
+
+Blocks nothing now; matters before a label runs one.
+
+## 9. Your VPS runs the build from before the review
+
+The origin installed on your server on 2026-12-08 is unpaired and
+holds nothing, and it is the build this review was about. I have not
+touched it since. Updating it is one command from this machine
+(`deploy/install.sh --binary`, as before); say if I should, or run it
+yourself by the runbook.
+

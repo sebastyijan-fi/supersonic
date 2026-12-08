@@ -590,3 +590,60 @@ session").
   rerun, and it has not failed locally. It looks like a blob being read
   while the store drops it (the tests collect garbage every 100 ms). Not
   found; to be looked at.
+
+## 2026-12-08, third session: the external review
+
+The architect passed on an external review of `64a06ac..08ebdd5` with
+his triage. Each finding was checked against `main` (`6066fc5`) before
+anything was changed; the verdicts are in the report at the top.
+
+- **The review is of older code.** Since `08ebdd5`: announcers are
+  checked before they are listed (PR #11), limits per key (PR #11), a
+  fixed port (PR #12), the name as a profile field (PR #13). Those
+  findings are "already fixed"; the rest stood.
+- **Transport** (`crates/net`): a handler is given the peer as the
+  transport saw it (key and the remote ends of the connection's
+  validated paths), not a key alone; `reach` opens a connection without
+  asking for anything; starting with relays on waits 3 s for a relay
+  and then starts anyway; relay servers can be named (and then no other
+  third-party service is contacted), which is also how the offline
+  start is tested without touching anybody's servers.
+- **Origins** (`crates/node`): pushes are per device; the table of
+  pushes forgets by age and never refuses; 16 pushes under way per
+  device; pushed releases are fetched four at a time and in turn
+  between devices, quick work beside them; a pairing is written before
+  it is confirmed; a push is fetched from where it came from.
+- **Trackers:** holders are checked and listed at the address seen;
+  limits per network address; a full table, budget or queue makes room.
+  First I also paused a whole address after one failed check. The
+  existing tests (all nodes on one address) showed what that does to
+  people behind one router, so the pause stayed per key and an address
+  got a limit on checks running at once instead.
+- **Playback:** connections to sources and trackers are raced 300 ms
+  apart; announcing and reporting moved out of `play` into
+  `Node::tell_trackers`. Racing changed one thing a test caught: a
+  holder that never answers is no longer "failed" by a timeout, so it
+  was no longer reported to the origin. A source that was asked and
+  overtaken is now recorded as not having answered, and is reported.
+- **Mistake caught by a test:** I first marked a source unreachable
+  when it could not answer the artist or revocation question. A peer
+  that serves blobs and does not speak those protocols was then never
+  fetched from. Only failing to connect for data counts now.
+- **Role** (`NodeConfig::role`, file `role` in the data directory):
+  listener, origin, mirror. Only listeners rotate.
+- **Index** from blob to the releases that name it, kept in step where
+  records change and checked against a rebuild in every debug build.
+- **CI caught a test of mine** that passed only on a machine with one
+  network interface (it compared a listed address with everything the
+  node says about itself). Fixed.
+- **Run as real processes on this machine** (one server, two artists'
+  desks, one listener; test tones): both paired, each pushed its own
+  release, each sees one release on the server, the listener fetched
+  one with both desks idle. `supersonic push` refuses a manifest the
+  desk does not hold, so pushing another artist's release cannot be
+  tried from the CLI; the integration test does it on the wire.
+- **Not done on the VPS.** The server there still runs the build from
+  before the review. I did not update it: the go-ahead I was given was
+  for the first installation. Question 9 in `docs/questions.md`.
+- **Simulator:** `artists_per_origin`; figures per server and per
+  artist. Runs: `docs/results/m4/shared-origin.md`.

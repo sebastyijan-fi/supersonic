@@ -1,6 +1,10 @@
 # 0010 — iroh-blobs as a replaceable transport
 
-- **Status:** accepted; revised 2026-12-07 after the external M2 review
+- **Status:** accepted; revised 2026-12-07 after the external M2 review.
+  **The replacement this ADR provides for has been decided**
+  (2026-12-08, roadmap A2): iroh-blobs goes before any public launch,
+  the `BlobTransport` boundary stays. How: ADR 0025 (proposed). Until
+  that is built, this ADR describes the code.
 - **Date:** 2026-12-07
 - **Milestone:** M2
 

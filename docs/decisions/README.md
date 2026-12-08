@@ -29,3 +29,6 @@ accepted; a later ADR supersedes an earlier one.
 | [0021](0021-per-artist-device-identifiers.md) | Per-artist device identifiers: one device key, rotated weekly | accepted |
 | [0022](0022-origins-without-keys-and-pairing.md) | An origin holds no key; the artist's device pairs with it | accepted |
 | [0023](0023-static-web-origins.md) | Static web origins | proposed |
+| [0024](0024-catalogues-and-picks-lists.md) | Catalogues and picks lists instead of a central index | proposed |
+| [0025](0025-our-own-transfer-layer.md) | Our own transfer layer in place of iroh-blobs | proposed |
+| [0026](0026-fair-sharing-on-shared-origins.md) | Fair sharing on an origin that serves many artists | proposed |

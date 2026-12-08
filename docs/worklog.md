@@ -865,3 +865,25 @@ anything was changed; the verdicts are in the report at the top.
   figure meant nothing and was not used.
 - **Flagged:** `NodeError::NoSource` has a new field, `why` (a public
   type of the node crate).
+
+## 2026-12-08, sixth session: step 2, the proposed ADRs
+
+- Question 10 answered and recorded. The design direction (zine,
+  plain words, Listen and Studio) and the static web origin (ADR 0023,
+  low priority) were asked after: both were in the roadmap already.
+- **ADR 0024, 0025, 0026 written, all proposed.** What I decided in
+  them and flag: one signed "feed" mechanism for catalogues, picks
+  lists and later the compliance feed; catalogues signed by the
+  origin's key alone, artists listed unless they opt out; the store as
+  plain files with `.data` for every blob (the roadmap says `.opus`;
+  question 12); a rule that the bitfield never says more than the disk
+  holds; refusals as explicit reset codes; no conversion of old stores
+  (question 11); for fair sharing, that the release-night simulation
+  comes before the scheduler is built, and that its ceilings are
+  placeholders until memory is measured.
+- **Checked, not assumed:** upstream issue #254 is open and says what
+  the decision says (a kill during a fetch loses the partial copy); the
+  README of the pinned iroh-blobs still says "not yet considered
+  production quality".
+- **Estimate for the transfer layer: 7 to 9 sessions**, least sure
+  about the store itself. Not started.

@@ -106,23 +106,34 @@ question 3 above. Not built. What goes with SLIP-39: its built-in way
 to split a key into shares. If splitting is wanted later it needs
 another mechanism.
 
-## 10. May a client show an artist's support links?
+## 10. Support links: decided 2026-12-08
 
-"Never a Donate button in Supersonic" (rahankeräyslaki). The profile
-has `support_links` (ADR 0017): labelled links to places the artist
-chooses, such as a shop. The protocol cannot know what is behind a
-link, and an artist can label one "Donate".
+Shown in the official apps as plain outgoing links under the artist's
+own label ("Bandcamp ↗", "Merch ↗"). Supersonic never asks for money
+for itself; what an artist links to is the artist's responsibility.
+Clicks are counted in aggregate only (roadmap, C15).
 
-- a. Keep the field; the official apps show the links as plain
-  outgoing links under the artist's own label, with no button or
-  wording of Supersonic's own that asks for money. *(My reading of
-  what you decided; I am not a lawyer, and this is a question for
-  one.)*
-- b. The official apps do not show them until a lawyer has looked.
-- c. Remove the field before the freeze.
+## 11. Is there anything in an existing store that must be kept?
 
-Blocks nothing in the node. The desktop mock shows them today.
+ADR 0025 replaces the blob store. I propose no conversion of old
+stores, because every release so far is a test and the VPS is empty:
+the new build would refuse an old data directory and say so.
 
-*Later the same day:* the third batch counts clicks on support links
-(roadmap, C15), so the links are shown. I read that as (a). Please
-confirm.
+An artist's encoded audio exists only in the store, and encoding the
+same source again need not give the same bytes. **If you have
+published anything you mean to keep, say so before the switch** (step
+5 of ADR 0025's plan); a conversion tool is then part of the work.
+
+## 12. Tracks as `<hash>.data` or `<hash>.opus` on disk?
+
+The roadmap says `<hash>.opus`. ADR 0025 proposes `.data` for every
+blob, since the store also holds manifests and artwork and does not
+know which is which; a web server names the content type. `.opus` for
+tracks is possible at the cost of telling the store the kind at
+import. I will build `.data` unless you say otherwise.
+
+## 13. The four questions at the end of ADR 0024
+
+The starter feeds and who chooses them; whether an origin's signature
+on its catalogue is enough; SQLite in the desktop app; whether
+upcoming releases are listed. None blocks the transfer layer.

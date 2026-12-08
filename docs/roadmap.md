@@ -104,6 +104,17 @@ of work below.
 | C16 | Distribution: the Tauri updater key in CI secrets only, HTTPS only, no downgrades, the updater disabled for .deb and Flatpak; CI targets for macOS (signing ready but off until there is an Apple account), Windows (ready for SignPath Foundation), Linux .deb and Flatpak. Licensing stays OSI-only, with no commercial dual licensing. | Last |
 | C17 | Mobile, later: standard uniffi Swift and Kotlin bindings wrapped in an Expo module; the native players (AVPlayer, ExoPlayer) play from a loopback HTTP server in the Rust core, which needs the protections of the desktop test bridge: a random port, a per-session token in the URL, a check of the Host header. | Later |
 
+The proposed ADRs for step 2 are written: **0024** (A1, catalogues and
+picks lists), **0025** (A2, the transfer layer, with a migration plan
+and an estimate of 7 to 9 sessions), **0026** (A5, fair sharing). Each
+ends with what the architect is asked.
+
+Question 10 is answered (2026-12-08): support links are the artist's
+own, shown in the official apps as plain outgoing links under the
+artist's label ("Bandcamp ↗", "Merch ↗"). Supersonic never asks for
+money for itself; what an artist links to is the artist's
+responsibility. Clicks are counted in aggregate only (C15).
+
 **D. Infrastructure.** The current VPS (512 MB) is enough for the
 architect's own music; he may move to a larger one (for example 4 GB in
 Helsinki) before inviting other artists. **Nothing may need more than

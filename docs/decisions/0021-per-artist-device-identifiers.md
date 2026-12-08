@@ -1,6 +1,6 @@
 # 0021 — Per-artist device identifiers
 
-- **Status:** proposed (the engineer's; needs the architect)
+- **Status:** accepted (2026-12-08), option 3: one key, rotated
 - **Date:** 2026-12-08
 - **Milestone:** M4
 
@@ -48,15 +48,43 @@ links a device across artists about as well as a key does. Only relayed
 connections hide it, at the cost of the relay's bandwidth. This limits
 what any of the options is worth.
 
-## Recommendation
+## Decision (the architect, 2026-12-08)
 
-Option 2 with K = 4 on phones and option 1 on desktops is the most the
-transport lets us do at a bounded cost, but I would not build either
-before deciding what we claim about IP addresses, since the claim "artists
-cannot link a listener across each other" is not true of any option while
-connections are direct. If the honest claim is "artists cannot link by
-key, and can by address unless the listener uses relays", option 3 is
-nearly as good as option 2 and far simpler.
+**Option 3: one device key, replaced periodically.** No per-artist
+endpoints for now.
+
+- A device has one network key at a time. It is replaced when it is
+  7 days old (the default; configurable, and 0 turns it off).
+- A node that holds an artist's signing key, or is paired with an
+  artist's device as an origin or mirror, keeps its key: its address is
+  what the artist's profile names, and what the pairing was made with.
+- Reasoning: IP addresses link a device's connections anyway unless they
+  are relayed, so per-artist keys give weak protection for high
+  complexity. Rotation stops any origin from building a long-term
+  profile of a device.
+- What stays linkable is stated in `docs/spec/threats.md` and in
+  [`docs/privacy.md`](../privacy.md).
+- Per-artist endpoints (option 1) and a privacy mode in which every
+  connection is relayed stay as later options.
+
+This replaces the sentence in ADR 0020, point 1, that a device shows
+each artist a different identifier.
+
+## As implemented
+
+- The key is replaced **when the node starts** and finds its key a week
+  old or older (`NodeConfig::key_rotation_secs`, `supersonic
+  --key-rotation-days`). A node that runs for months without a restart
+  keeps its key for as long: replacing the key of a running transport is
+  not built. Phones and desktop apps restart often; a long-running
+  `supersonic seed` does not.
+- The time the key was made is kept beside it (`node.key.since`). A key
+  of unknown age, or one dated in the future, counts as made now.
+- Announcements made under the old key are not withdrawn. They run out
+  within 24 hours; until then a lookup may name a holder nobody answers
+  for, and the asker goes to the next.
+- A device paired with an origin (ADR 0022) is an artist's device and
+  holds the artist's key, so it does not rotate.
 
 ## What does not change
 

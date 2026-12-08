@@ -79,21 +79,7 @@ work.
 **Blocked.** Nothing in the protocol. The first real artist should not
 publish before this exists.
 
-## 5. Per-artist device identifiers cost a network identity each
+## 5. Per-artist device identifiers: decided
 
-**Context.** ADR 0020 decided that a device shows each artist a
-different identifier. A holder has to be dialable, and our transport
-dials a public key; so a different identifier per artist means running a
-separate network endpoint per artist whose music the device holds. That
-is hundreds on a phone. The tracker is built and works with the node's
-one key; origins that compare lists can link a device. IP addresses link
-devices regardless, unless connections are relayed.
-
-**Recommendation.** ADR 0021 (proposed) lists four options. Mine: decide
-first what we claim about IP addresses. If the claim is "not linkable by
-key; linkable by address unless relayed", rotate one key every N days
-(simple). If more is wanted, a small fixed number of keys per device.
-
-**Blocked.** Nothing is blocked from working. What is blocked is saying
-that artists cannot link listeners: today they can. The wire format does
-not change whichever option is taken.
+Decided 2026-12-08: one device key, replaced weekly; no per-artist
+endpoints for now. ADR 0021 (accepted). Built.

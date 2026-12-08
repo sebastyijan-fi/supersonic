@@ -88,9 +88,21 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   then fall back on the origin. Nothing wrong is played, but the mesh is
   off for that blob. Bounded per blob, per holder and in all; not
   otherwise defended.
-- **One key per device.** A device announces to every artist's origin
-  under the same key, so origins that compare lists can link it across
-  artists. ADR 0020 decided otherwise; see ADR 0021 (proposed).
+- **One key per device, replaced weekly** (ADR 0021). A device announces
+  to every artist's origin under the same key. What remains linkable:
+  - Origins that compare lists can tell that one device holds music by
+    each of their artists, for as long as the key lasts (a week by
+    default; longer if the node is not restarted, since the key is
+    replaced at start).
+  - Across a rotation, a device can still be followed by its **IP
+    address**, which every tracker and every peer it connects to
+    directly sees, and by *what it holds*: a device that announces the
+    same unusual set of tracks under a new key is probably the same
+    device.
+  - An origin, and any node that holds an artist's key, never rotates.
+  Not linkable: a device's key in one week to its key in another, by the
+  key alone. Hiding the address needs relayed connections; a mode that
+  relays everything, and a key per artist, are later options.
 - **Withholding an artist's newer profile.** A stolen signing key can
   publish and revoke until the artist publishes a recovery-signed profile;
   what the thief signed then stops counting on every node that has the new

@@ -353,3 +353,15 @@ nothing tuned; lookup and hybrid start on unless stated.
     question 5. I stopped that line there.
   - Known gap, written into the spec: announcements are unchecked, so a
     blob's list can be filled with keys that serve nothing.
+
+## 2026-12-08, second session
+
+Decisions received (roadmap, "Decisions after the first autonomous
+session").
+
+- **CI runs on every push and every pull request** (PR #8, merged).
+- **ADR 0021 accepted as option 3 and built:** a listener's node replaces
+  its network key when it starts and finds it a week old. Nodes that hold
+  an artist's key keep theirs. `docs/privacy.md` says in plain words what
+  stays linkable. Flagged: a node that never restarts never rotates.
+- **64 kbit/s:** no measures; recorded in ADR 0020.

@@ -129,9 +129,10 @@ does not say which ranges a holder has.
 - An asker learns the keys and addresses of up to 8 holders per lookup.
 - The key is the node's one network key. Two artists' trackers that
   compare lists can therefore tell that the same device holds music by
-  both. ADR 0020 decides that a device shows each artist a different
-  identifier; that is **not built**, and how to build it is open
-  (ADR 0021, proposed).
+  both. A device that is not an origin SHOULD replace its key at least
+  every 7 days (ADR 0021), so that no tracker follows it for longer by
+  the key; its address and what it holds can still give it away
+  ([`threats.md`](threats.md)).
 - Announcements cost nothing to make and keys are free. An attacker can
   fill a blob's 64 places with keys of its own. Lookups for that blob then
   name sources that give nothing, and listeners fall back on the origin:

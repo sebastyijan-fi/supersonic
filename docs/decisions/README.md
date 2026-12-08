@@ -26,4 +26,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0018](0018-manifest-additions-before-freeze.md) | Manifest additions before the v0 freeze | accepted |
 | [0019](0019-desktop-app-on-a-contract.md) | The desktop app is built on a contract, against a mock | accepted |
 | [0020](0020-finding-holders-and-fetching.md) | Finding holders and fetching, after M3 | accepted |
-| [0021](0021-per-artist-device-identifiers.md) | Per-artist device identifiers | proposed |
+| [0021](0021-per-artist-device-identifiers.md) | Per-artist device identifiers: one device key, rotated weekly | accepted |

@@ -77,7 +77,8 @@ signed format:
   goes to the next source on failure. Knowing in advance belongs to the
   holder announcement (point 1).
 
-Point 1 is built except for per-artist identifiers
+Point 1 is built (per-artist identifiers were replaced by one key
+rotated weekly: ADR 0021)
 (`supersonic_core::holders`, `BlobTransport::holders`, `Node::play` and
 `Node::announce`); `docs/spec/holders.md`. Choices made in building it:
 
@@ -91,12 +92,11 @@ Point 1 is built except for per-artist identifiers
 - **Hybrid start: the first 32 KiB of the range from a tracker**, with
   the lookup in parallel.
 - **Remembered holders: 4 per blob, in memory.**
-- **Per-artist device identifiers are not built.** A holder must be
-  dialable, and the transport dials a key, so a different identifier per
-  artist is a different network identity per artist. ADR 0021 (proposed)
-  sets out the options. Until it is decided a device uses one key, and
-  origins that compare lists can link it. This is a deviation from the
-  decision above, flagged in `docs/questions.md`.
+- **Per-artist device identifiers were not built, and the decision was
+  changed** (ADR 0021, accepted 2026-12-08). A holder must be dialable,
+  and the transport dials a key, so a different identifier per artist is
+  a different network identity per artist. Instead a device has one key
+  and replaces it weekly.
 - Not built: withdrawing on deletion (announcements run out instead),
   renewing on the refresh schedule without a play (`Node::announce`
   exists; nothing calls it on a timer yet), and any check that an
@@ -109,8 +109,10 @@ Point 1 is built except for per-artist identifiers
   is derived. These are M4 design, and get their section in `docs/spec`
   with the code.
 - The second rendition. In M3 the 64 kbit/s rendition was served 1.5%
-  from peers. Two options are being simulated (see the roadmap); the
-  architect decides after.
+  from peers. **Decided 2026-12-08, after follow-up run (c): no extra
+  measures.** Lookup alone took it to 46%. Both renditions are kept;
+  supporters do not store both and 64k is not made origin-only. To be
+  looked at again with real usage data.
 
 ## Consequences
 

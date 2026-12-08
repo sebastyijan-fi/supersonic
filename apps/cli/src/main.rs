@@ -30,6 +30,11 @@ struct Cli {
     /// is reachable on the local machine or network only.
     #[arg(long, global = true)]
     public_relays: bool,
+    /// Days after which this node replaces its network identity with a
+    /// new one, when it next starts. 0: never. A node that holds an
+    /// artist's key keeps its identity whatever this says.
+    #[arg(long, global = true, default_value_t = 7)]
+    key_rotation_days: u64,
     #[command(subcommand)]
     command: Command,
 }
@@ -138,6 +143,7 @@ fn millis(duration: Duration) -> String {
 
 async fn open(cli: &Cli) -> Result<Node> {
     let mut config = NodeConfig::new(&cli.data_dir);
+    config.key_rotation_secs = cli.key_rotation_days.saturating_mul(24 * 60 * 60);
     if cli.public_relays {
         config.reachability = Reachability::PublicRelays;
     }

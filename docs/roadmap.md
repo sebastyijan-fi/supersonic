@@ -48,6 +48,31 @@ reached the builder when they were made.
    music.
 4. Then the rest of M4 to M6.
 
+### Decisions after the first autonomous session (accepted, 2026-12-08)
+
+| Decision | What it means here |
+|---|---|
+| Device identifiers (ADR 0021) | One device key, rotated every 7 days by default (configurable); no per-artist endpoints for now. Remaining linkability stated in `spec/threats.md` and `privacy.md`. |
+| Pairing and early audio (ADR 0022) | Accepted as proposed: the one-time code and the artist's signature. "No peer serves audio before `release_at`" is a rule about the network; the artist's own machine pushing to its paired origins over an authenticated channel is outside it. The same for paired mirrors. |
+| 64 kbit/s | No extra measures. Both renditions are kept; revisit with real usage data. |
+| Remaining questions | The engineer's recommendations stand unless they change a product decision. |
+
+**Fix first:** CI on every pull request and branch push (done); the fuzz
+workflow run once, with targets for the two new codecs; an origin lists
+no holder it has not checked.
+
+**Next goal: Supersonic over a real network.** The architect's VPS runs
+`supersonic origin`, paired with his desktop, serving his own music to a
+second machine across the internet. Towards it: an installer for a
+fresh Debian or Ubuntu VPS (system user, systemd unit, firewall rules,
+updates of supersonic itself) and a Docker image; a public-address mode
+for origins; a runbook for the first deployment; CLI commands to rotate
+and recover an artist key; health output the desktop app can show.
+
+**Design only, low priority:** a proposed ADR for a static web origin
+(an HTTPS address in the profile; ranges fetched over HTTPS and verified
+against the manifest's BLAKE3 roots).
+
 ### Follow-up simulation runs (accepted 2026-12-08; run beside the work above)
 
 From a separate worktree and target directory, so that code changes do
@@ -139,8 +164,8 @@ The simulator models these. Building them into `net` and `node` is M4.
 | Deferred | Hedged head fetch | The start of a track from two peers at once. Deferred by ADR 0020, with taste sketches and cohorts. |
 | M4 (accepted, ADR 0020), done | Queue prefetch | The first chunks of the next queued track. |
 | M4 | Revocation set reconciliation between peers | Range-based set reconciliation (as in Negentropy and Willow): sorted items, a fingerprint per range, recursion into ranges that differ. ADR before coding, on the fingerprint: XOR of hashes is broken by linear algebra; a sum mod 2^256 is open to generalised-birthday (Wagner) attacks when an attacker can add many elements, and here anyone can mint keys and revoke their own fake releases; an elliptic-curve multiset hash (Ristretto255) rests on discrete log but costs CPU. To evaluate as well: hashing elements with a nonce fresh to each session before summing, so that a collision cannot be prepared in advance. A collision hides a revocation between one pair of peers; gossip and checkpoints limit the damage. Read Meyer's RBSR paper and the Negentropy design notes first. |
-| M4 (accepted, ADR 0020), **open: ADR 0021 proposed** | Per-artist device identifiers | The artist's origin answers holder lookups, so a device shows each artist a different identifier: artists cannot link a listener across each other. |
-| M4 (accepted, ADR 0020), built, PR #4 unmerged | Holder lookup | The artist's origin is the tracker for its artist's releases, with the start of the track from the origin while the lookup runs. Origin unreachable: the profile's other origins and mirrors, then holders remembered from recent lookups. No hash table for now. |
+| M4, done (ADR 0021, accepted) | Device key rotation | One device key, replaced weekly, instead of per-artist device identifiers. Per-artist endpoints and an all-relayed privacy mode stay as later options. |
+| M4 (accepted, ADR 0020), done | Holder lookup | The artist's origin is the tracker for its artist's releases, with the start of the track from the origin while the lookup runs. Origin unreachable: the profile's other origins and mirrors, then holders remembered from recent lookups. No hash table for now. |
 | M4 (accepted, ADR 0020), done | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
 | M4 | Peer selection against free identities | Rejecting a peer after one bad chunk does not keep an attacker away: keys are free. Prefer established, long-lived, same-cohort peers; cap how many unknown peers one fetch uses; drop a peer whose throughput stays under twice the bitrate for 1 to 2 seconds. |
 | M4 | Eclipse resistance of the gossip overlay | See `spec/threats.md`. |

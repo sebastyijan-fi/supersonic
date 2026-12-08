@@ -1,0 +1,596 @@
+//! The contract between the desktop UI and the node behind it.
+//!
+//! Every type here crosses the boundary as JSON and has a generated
+//! TypeScript twin (`packages/client-core/src/generated/bindings.ts`). This is not
+//! the protocol: it may change whenever the app needs it to. It is
+//! described in `docs/spec/desktop-contract.md`.
+//!
+//! Byte counts and times are whole numbers (`u64`) and cross as JSON
+//! numbers, which are exact up to 2^53: about 9,000 terabytes, and
+//! dates far beyond any that matter.
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// An artist's identifier, as text.
+pub type ArtistId = String;
+/// A release's identifier, as text: unique across artists.
+pub type ReleaseId = String;
+/// A draft's identifier.
+pub type DraftId = String;
+
+/// What kind of release it is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReleaseKind {
+    /// One to three tracks.
+    Single,
+    /// A short release.
+    Ep,
+    /// A long one.
+    Album,
+}
+
+/// Where a release stands.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReleaseState {
+    /// Published, with a release date still ahead.
+    Scheduled,
+    /// Out.
+    Live,
+    /// Taken down by the artist.
+    Revoked,
+}
+
+/// How much of a release this device holds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Held {
+    /// Nothing.
+    None,
+    /// Some tracks.
+    Partial,
+    /// All of it.
+    Complete,
+}
+
+/// A release, as a list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseSummary {
+    /// Its identifier.
+    pub id: ReleaseId,
+    /// Whose it is.
+    pub artist_id: ArtistId,
+    /// The artist's name.
+    pub artist_name: String,
+    /// Its title.
+    pub title: String,
+    /// Its kind.
+    pub kind: ReleaseKind,
+    /// The release date, in seconds since 1970.
+    pub release_at: u64,
+    /// Something an `<img>` can show, if there is artwork.
+    pub artwork: Option<String>,
+    /// How many tracks it has.
+    pub track_count: u32,
+    /// Whether the user published it from this device.
+    pub own: bool,
+    /// Where it stands.
+    pub state: ReleaseState,
+    /// How much of it is on this device.
+    pub held: Held,
+}
+
+/// One track of a release.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackInfo {
+    /// Its place in the release, from 0.
+    pub index: u32,
+    /// Its title.
+    pub title: String,
+    /// Its length.
+    pub duration_ms: u32,
+    /// Whether all of it is on this device.
+    pub held: bool,
+}
+
+/// A name and what the person did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Credit {
+    /// Who.
+    pub name: String,
+    /// Did what.
+    pub role: String,
+}
+
+/// A release, as its own page shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseDetails {
+    /// What a list shows.
+    pub summary: ReleaseSummary,
+    /// Its tracks, in order.
+    pub tracks: Vec<TrackInfo>,
+    /// Its credits.
+    pub credits: Vec<Credit>,
+    /// Its size on disk when held completely, in bytes.
+    pub size_bytes: u64,
+    /// Whether its artist is pinned.
+    pub artist_pinned: bool,
+}
+
+/// An artist, as a list shows them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSummary {
+    /// Their identifier.
+    pub id: ArtistId,
+    /// Their name.
+    pub name: String,
+    /// Whether this device backs them up.
+    pub pinned: bool,
+    /// How many releases of theirs are known.
+    pub release_count: u32,
+    /// Bytes of their music on this device.
+    pub held_bytes: u64,
+}
+
+/// What the library screen shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Library {
+    /// Releases the user published from this device.
+    pub own_releases: Vec<ReleaseSummary>,
+    /// Artists this device backs up.
+    pub pinned_artists: Vec<ArtistSummary>,
+    /// Other people's releases of which something is on this device.
+    pub held_releases: Vec<ReleaseSummary>,
+}
+
+/// Whether anything is playing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackStatus {
+    /// Nothing is loaded.
+    Stopped,
+    /// Waiting for the first audio.
+    Loading,
+    /// Playing.
+    Playing,
+    /// Paused.
+    Paused,
+}
+
+/// Where audio comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// It was on this device already.
+    Device,
+    /// Other listeners' devices.
+    Peer,
+    /// The artist's own server.
+    Origin,
+}
+
+/// The track that is loaded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlaying {
+    /// Its release.
+    pub release_id: ReleaseId,
+    /// Its place in the release.
+    pub track_index: u32,
+    /// Its title.
+    pub title: String,
+    /// The artist's name.
+    pub artist_name: String,
+    /// The release's title.
+    pub release_title: String,
+    /// Its length.
+    pub duration_ms: u32,
+    /// The release's artwork.
+    pub artwork: Option<String>,
+}
+
+/// The player, whole: sent on every change and about once a second while
+/// playing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackState {
+    /// Whether anything is playing.
+    pub status: PlaybackStatus,
+    /// What is loaded.
+    pub track: Option<NowPlaying>,
+    /// How far into it.
+    pub position_ms: u32,
+    /// From 0 to 100.
+    pub volume: u8,
+    /// Where its audio comes from.
+    pub source: Option<Source>,
+    /// Whether there is a track after this one.
+    pub has_next: bool,
+    /// Whether there is one before it.
+    pub has_previous: bool,
+}
+
+/// A track of a draft: a file and what to call it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftTrack {
+    /// The audio file on this machine.
+    pub path: String,
+    /// The track's title.
+    pub title: String,
+}
+
+/// Everything the artist enters for a release. The order of `tracks` is
+/// the track order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    /// The release's title.
+    pub title: String,
+    /// Its kind.
+    pub kind: ReleaseKind,
+    /// Its credits.
+    pub credits: Vec<Credit>,
+    /// The release date in seconds since 1970, or none for "now".
+    pub release_at: Option<u64>,
+    /// The artwork file on this machine.
+    pub artwork_path: Option<String>,
+    /// The audio files, in track order.
+    pub tracks: Vec<DraftTrack>,
+}
+
+/// A release being prepared.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    /// Its identifier.
+    pub id: DraftId,
+    /// What was entered.
+    pub input: DraftInput,
+}
+
+/// How bad a problem is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    /// Publishing is refused.
+    Error,
+    /// Publishing is allowed; the artist should know.
+    Warning,
+}
+
+/// Something wrong with a draft.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Problem {
+    /// Which part: `title`, `artwork`, `releaseAt`, `origin`, `tracks`, or
+    /// `tracks.N` for the track at place N.
+    pub field: String,
+    /// What is wrong, for the artist to read.
+    pub message: String,
+    /// How bad.
+    pub severity: Severity,
+}
+
+/// The result of checking a draft.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Validation {
+    /// Whether it may be published.
+    pub ok: bool,
+    /// What is wrong or worth knowing.
+    pub problems: Vec<Problem>,
+}
+
+/// The stages of publishing, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PublishStage {
+    /// Making the renditions.
+    Encoding,
+    /// Hashing them.
+    Hashing,
+    /// Signing the manifest, on this machine.
+    Signing,
+    /// Sending everything to the artist's server.
+    Pushing,
+    /// Finished.
+    Done,
+}
+
+/// The artist's own server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginStatus {
+    /// Whether one is paired.
+    pub paired: bool,
+    /// What it calls itself.
+    pub name: Option<String>,
+    /// Whether it answers.
+    pub online: bool,
+    /// When it last answered, in seconds since 1970.
+    pub last_seen: Option<u64>,
+    /// How many releases it serves.
+    pub releases_served: u32,
+    /// Bytes it has sent this month.
+    pub traffic_bytes_this_month: u64,
+}
+
+/// A stretch of the day, in minutes after midnight, local time. It may
+/// cross midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietHours {
+    /// From.
+    pub start_minute: u16,
+    /// To.
+    pub end_minute: u16,
+}
+
+/// What the user allows this device to give.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingLimits {
+    /// Most disk space to use, in bytes.
+    pub storage_cap_bytes: u64,
+    /// Most to upload in a month, in bytes.
+    pub monthly_upload_cap_bytes: u64,
+    /// Whether to share only on Wi-Fi or a wire.
+    pub wifi_only: bool,
+    /// When not to share at all.
+    pub quiet_hours: Option<QuietHours>,
+}
+
+/// Why this device is not sharing right now.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SharingPause {
+    /// It is quiet hours.
+    QuietHours,
+    /// It is not on Wi-Fi or a wire.
+    NotOnWifi,
+    /// This month's upload cap is used up.
+    UploadCapReached,
+}
+
+/// What this device is giving.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingUsage {
+    /// Disk space in use, in bytes.
+    pub storage_used_bytes: u64,
+    /// Uploaded this month, in bytes.
+    pub uploaded_bytes_this_month: u64,
+    /// Devices connected.
+    pub peers_connected: u32,
+    /// If sharing is paused, why.
+    pub paused: Option<SharingPause>,
+}
+
+/// The user's artist identity, if there is one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityStatus {
+    /// Whether one has been created.
+    pub exists: bool,
+    /// Its identifier.
+    pub artist_id: Option<ArtistId>,
+    /// The artist's name.
+    pub name: Option<String>,
+    /// Whether the recovery key has been backed up. Nothing can be
+    /// published until it has.
+    pub backup_confirmed: bool,
+}
+
+/// The recovery key, to print and keep. Shown once on purpose; never
+/// stored by the UI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryBackup {
+    /// Whose it is.
+    pub artist_id: ArtistId,
+    /// The artist's name.
+    pub name: String,
+    /// When the identity was created, in seconds since 1970.
+    pub created_at: u64,
+    /// The recovery key as words, in order.
+    pub words: Vec<String>,
+    /// The same, as the text a QR code carries.
+    pub qr_payload: String,
+    /// Which words `confirm_recovery_backup` will ask for, counted
+    /// from 1.
+    pub check_positions: Vec<u32>,
+}
+
+/// Why a command failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NodeError {
+    /// There is no such release, artist or draft.
+    #[error("not found: {what}")]
+    NotFound {
+        /// What was looked for.
+        what: String,
+    },
+    /// What was sent is not acceptable.
+    #[error("not valid")]
+    Invalid {
+        /// What is wrong with it.
+        problems: Vec<Problem>,
+    },
+    /// There is no artist identity yet.
+    #[error("there is no artist identity yet")]
+    NoIdentity,
+    /// There is one already.
+    #[error("there is an artist identity already")]
+    IdentityExists,
+    /// The recovery key has not been backed up.
+    #[error("the recovery key has not been backed up")]
+    BackupRequired,
+    /// The words given do not match the recovery key.
+    #[error("those are not the right words")]
+    BackupCheckFailed,
+    /// No server is paired.
+    #[error("no server is paired")]
+    NoOrigin,
+    /// The paired server does not answer.
+    #[error("the server does not answer")]
+    OriginOffline,
+    /// The server did not accept the pairing code.
+    #[error("the server did not accept that code")]
+    PairingRejected,
+    /// Something else is in the way, such as a publish in progress.
+    #[error("busy: {what}")]
+    Busy {
+        /// With what.
+        what: String,
+    },
+    /// The track is not on this device and nobody would send it.
+    #[error("nobody has that track right now")]
+    Unavailable,
+}
+
+/// Progress of a fetch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchProgress {
+    /// The release.
+    pub release_id: ReleaseId,
+    /// The track.
+    pub track_index: u32,
+    /// Bytes verified so far.
+    pub bytes_done: u64,
+    /// Bytes in all.
+    pub bytes_total: u64,
+    /// Where they come from.
+    pub source: Source,
+    /// How many devices are sending.
+    pub peers: u32,
+}
+
+/// Progress of a publish.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishProgress {
+    /// The draft.
+    pub draft_id: DraftId,
+    /// The stage.
+    pub stage: PublishStage,
+    /// How far through that stage, 0 to 100.
+    pub percent: u8,
+    /// The release that came of it, once the stage is `done`.
+    pub release_id: Option<ReleaseId>,
+}
+
+/// A publish that failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishFailed {
+    /// The draft.
+    pub draft_id: DraftId,
+    /// The stage it failed in.
+    pub stage: PublishStage,
+    /// Why.
+    pub error: NodeError,
+}
+
+/// Everything the node tells the UI without being asked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub enum NodeEvent {
+    /// The player changed, or moved on.
+    Playback(PlaybackState),
+    /// A fetch moved on.
+    Fetch(FetchProgress),
+    /// The artist's server came or went.
+    Origin(OriginStatus),
+    /// What this device gives changed.
+    Sharing(SharingUsage),
+    /// A publish moved on.
+    PublishProgress(PublishProgress),
+    /// A publish failed.
+    PublishFailed(PublishFailed),
+    /// The library changed: ask for it again.
+    LibraryChanged,
+}
+
+/// The node, as the UI sees it. The mock implements this; the real node
+/// will. Every method answers at once; what takes time reports through
+/// events.
+pub trait Node: Send {
+    /// What the library screen shows.
+    fn library(&self) -> Library;
+    /// One release.
+    fn release(&self, id: &str) -> Result<ReleaseDetails, NodeError>;
+
+    /// Plays a track of a release, fetching it if need be.
+    fn play(&mut self, release_id: &str, track_index: u32) -> Result<PlaybackState, NodeError>;
+    /// Pauses.
+    fn pause(&mut self) -> PlaybackState;
+    /// Carries on after a pause.
+    fn resume(&mut self) -> PlaybackState;
+    /// Moves within the track.
+    fn seek(&mut self, position_ms: u32) -> PlaybackState;
+    /// The next track of the release.
+    fn next(&mut self) -> PlaybackState;
+    /// The track before, or the start of this one.
+    fn previous(&mut self) -> PlaybackState;
+    /// From 0 to 100.
+    fn set_volume(&mut self, volume: u8) -> PlaybackState;
+    /// The player as it is.
+    fn playback(&self) -> PlaybackState;
+
+    /// Backs an artist up: this device keeps and serves their catalogue.
+    fn pin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// Stops backing them up.
+    fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+
+    /// Starts a draft.
+    fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError>;
+    /// Replaces what a draft holds.
+    fn update_draft(&mut self, id: &str, input: DraftInput) -> Result<Draft, NodeError>;
+    /// Checks a draft.
+    fn validate_draft(&self, id: &str) -> Result<Validation, NodeError>;
+    /// Encodes, signs on this machine and pushes to the artist's server.
+    /// Progress and the outcome come as events.
+    fn publish_draft(&mut self, id: &str) -> Result<(), NodeError>;
+    /// Throws a draft away.
+    fn discard_draft(&mut self, id: &str) -> Result<(), NodeError>;
+
+    /// Pairs with the artist's server, using the code it printed.
+    fn pair_origin(&mut self, code: &str) -> Result<OriginStatus, NodeError>;
+    /// Forgets the server.
+    fn unpair_origin(&mut self) -> OriginStatus;
+    /// The server as it is.
+    fn origin_status(&self) -> OriginStatus;
+
+    /// What the user allows.
+    fn sharing_limits(&self) -> SharingLimits;
+    /// Changes it.
+    fn set_sharing_limits(&mut self, limits: SharingLimits) -> Result<SharingLimits, NodeError>;
+    /// What this device gives.
+    fn sharing_usage(&self) -> SharingUsage;
+
+    /// The artist identity, if any.
+    fn identity(&self) -> IdentityStatus;
+    /// Creates one. The keys are made and stay on this machine.
+    fn create_identity(&mut self, name: &str) -> Result<IdentityStatus, NodeError>;
+    /// The recovery key, to print. Refused once the backup is confirmed.
+    fn export_recovery_backup(&self) -> Result<RecoveryBackup, NodeError>;
+    /// Confirms the backup by giving the words asked for, in order.
+    fn confirm_recovery_backup(&mut self, words: &[String]) -> Result<IdentityStatus, NodeError>;
+
+    /// Lets `ms` of time pass: whatever the node does on its own happens
+    /// here.
+    fn tick(&mut self, ms: u64);
+    /// What has happened since this was last called.
+    fn take_events(&mut self) -> Vec<NodeEvent>;
+}

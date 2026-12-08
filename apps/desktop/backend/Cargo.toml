@@ -1,0 +1,21 @@
+[package]
+name = "supersonic-desktop-backend"
+description = "What the desktop UI talks to: the contract, a mock node, and a bridge for tests and browsers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "AGPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror.workspace = true
+
+[[bin]]
+name = "supersonic-desktop-bridge"
+path = "src/main.rs"

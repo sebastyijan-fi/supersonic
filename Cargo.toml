@@ -11,6 +11,8 @@ members = [
     "crates/server",
     "crates/ffi",
     "apps/cli",
+    "apps/desktop/backend",
+    "apps/desktop/src-tauri",
 ]
 
 [workspace.package]

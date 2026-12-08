@@ -71,3 +71,10 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   should have dropped. To evaluate in M4: a limit on view slots per
   network prefix, a preference for long-lived neighbours, and the signed
   server checkpoints as a channel the overlay cannot block.
+- **Artist profiles (ADR 0017, not yet implemented).** A stolen signing
+  key can publish and revoke until the artist rotates it with the
+  recovery key; what it signed then stops counting unless endorsed. A
+  peer can withhold a newer profile; freshness statements and checkpoints
+  commit to the latest profile version so that this is noticed. A stolen
+  or lost recovery key ends the identity. A profile and an endorsement
+  list are untrusted input with hard limits, like a manifest.

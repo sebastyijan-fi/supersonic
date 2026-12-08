@@ -1,6 +1,6 @@
 # 0017 — Artist identity that survives a lost or stolen key
 
-- **Status:** proposed (from the design review; to be implemented before M4, together with ADR 0018)
+- **Status:** accepted (to be implemented before M4, together with ADR 0018)
 - **Date:** 2026-12-08
 - **Milestone:** before the v0 freeze
 
@@ -11,10 +11,10 @@ name `artist_pubkey`, and a release is identified by (key, release id).
 If the key is lost the artist can never publish or revoke again. If it is
 stolen the thief is the artist, for good. Nothing can be done about either
 after the format is frozen. ADR 0014 already needs a place to list an
-artist's status signers, and the fallback origin and patron pinning need a
-place to list origins. All of that is one document: the artist profile.
+artist's status signers, and nodes need a place to learn an artist's
+origins. All of that is one document: the artist profile.
 
-## Proposal
+## Decision
 
 ### Identity
 
@@ -30,64 +30,96 @@ place to list origins. All of that is one document: the artist profile.
 
 A versioned, signed **artist profile**:
 
-| Field | Meaning |
-|---|---|
-| `artist_id`, `version` | Versions only go up. A node keeps the highest it has verified. |
-| `signing_key` | The key that signs manifests, revocations and profiles now. |
-| `recovery_key` | Signs profiles only. Kept offline. (A quorum of keys later, optionally.) |
-| `delegated` | Keys with a scope and an optional expiry: `publish` (a label or distributor may sign manifests) or `status` (may sign freshness statements only, ADR 0014). Withdrawn by publishing a profile without them. |
-| `retired` | Earlier signing keys, each marked `retired` or `compromised`. |
-| `endorsed` | For compromised keys: the root of a Merkle tree over the hashes of the manifests and revocations the artist stands by. |
-| `origins` | Origins and mirrors, in the order to try them; the fallback origin last. |
+| Field | Meaning | Limit |
+|---|---|---|
+| `artist_id`, `version` | Versions only go up. A node keeps the highest it has verified. | |
+| `signing_key` | The key that signs manifests, revocations and profiles now. | |
+| `recovery_key` | Signs profiles only. Kept offline. (A quorum of keys later, optionally.) | |
+| `delegated` | Keys with a scope and an expiry. `publish`: a label or distributor may sign manifests; the expiry is mandatory and at most one year ahead of the profile's own date, and is renewed by a new profile. `status`: may sign freshness statements only (ADR 0014). A delegate is withdrawn by publishing a profile without it. | 16 |
+| `previous_keys` | Earlier signing keys, each marked `retired` or `compromised`. | 32 |
+| `endorsed` | The hash and size of the endorsement list, if there are previous keys (see below). | |
+| `origins` | The artist's origins and mirrors, in the order to try them. Chosen by the artist; the service hosts none. | 8 |
+| `support_links` | Where to support the artist: a label and a URL each (shop, donations, merchandise, tickets). | 8 |
+| `extensions` | As in ADR 0018, same rules. | as there |
 
-A profile is valid if it is signed by the `signing_key` or the
-`recovery_key` of the previous version (the genesis document being
-version 0), and its version is one higher. A node verifies the chain from
-the genesis document, or from the highest version it already trusts.
-Profiles travel as revocations do: a node that holds a newer one sends it
-along with the manifest.
+A profile is at most 16 KiB. Like a manifest it is untrusted input, with
+hard limits checked before anything else (ADR 0013).
 
-### Rotation, and what happens to old releases
+### Who may sign a profile
+
+- Version 0 is the genesis document. Version n + 1 is valid if signed by
+  the `signing_key` or the `recovery_key` of version n.
+- **Only the recovery key may change the recovery key.** A profile signed
+  by the signing key that names a different recovery key is invalid.
+  Without this, whoever steals the signing key could lock the artist out
+  with one profile.
+- **A profile signed by the recovery key overrides** any profile of the
+  same or a higher version that descends only from signing-key
+  signatures. So an artist who finds a thief several versions ahead
+  publishes one recovery-signed profile and is back in control; its
+  version is one above the highest the artist knows of.
+- Two different profiles with the same version and the same kind of
+  signature are reported as an anomaly, and neither replaces what the
+  node has.
+
+Whoever holds the recovery key has the last word. **Losing it, or having
+it stolen, ends the identity**, until quorums exist. This is said plainly
+to artists, and onboarding does not finish until the recovery key has
+been backed up outside the device (a printable sheet or QR code).
+
+### Rotation: every earlier signature needs an endorsement
 
 There is no trusted clock in the protocol, so a node cannot tell whether
 something was signed before or after a key changed hands. The rule
-therefore does not depend on time:
+therefore does not depend on time, and does not depend on what a node
+happened to see first:
 
-- **Retired key** (routine rotation; the key is not believed to be in
-  anyone else's hands): everything it signed stays valid. Nodes refuse
-  what they first see signed by it after they have learned of its
-  retirement. That is a local and imperfect test, and it is enough,
-  because nobody hostile holds the key.
-- **Compromised key**: nothing it signed is valid unless its hash is in
-  the `endorsed` tree of the current profile. The artist, with the new
-  key, endorses the real catalogue once. A manifest then travels with its
-  proof of endorsement (a few hundred bytes).
-- **Two valid profiles with the same version** (a thief and the artist
-  both rotate): the one signed by the recovery key wins; between two
-  signed by the same key, the conflict is reported as an anomaly and
-  neither replaces what the node has.
+- Something signed by the current `signing_key`, or by a `publish`
+  delegate within its expiry, is valid on that signature.
+- Something signed by a key in `previous_keys`, **retired or compromised
+  alike**, is valid only if its hash is in the endorsement list.
+- The **endorsement list** is a separate content-addressed blob: the
+  sorted BLAKE3 hashes of every manifest and revocation signed by earlier
+  keys that the artist stands by. The profile names it by hash and size.
+  At most 16,384 entries (512 KiB); a hundred releases is about 3 KiB. A
+  node fetches it once per artist and profile version and checks
+  membership locally. Manifests carry no proofs, and nothing is signed
+  again.
+- The artist's app builds the list on every rotation, from everything the
+  artist has published. The artist does not have to think about it. After
+  a theft the artist reviews it, to leave out what the thief signed.
 
-Whoever holds the recovery key has the last word. Losing both keys, or
-having the recovery key stolen, still ends the identity; a quorum of
-recovery keys is the later answer to that.
+`retired` and `compromised` are kept as labels, for people and for
+clients that want to warn; the rule is the same for both.
 
-## Open questions for the architect
+### Revocations and rotation
 
-1. **Revocations by a stolen key.** A revocation is permanent, and a thief
-   with the signing key can revoke the whole catalogue. Proposed: the
-   compromised-key rule applies to revocations too, so that one which is
-   not endorsed stops counting and the release can be fetched again. That
-   makes "permanent" mean "permanent unless the key that signed it is
-   declared compromised", which the spec must then say.
-2. **May a `publish` delegate revoke** what it published? Proposed: no;
-   only the signing key revokes.
-3. **Endorsement proofs** add a hash path to every manifest of an artist
-   whose key was compromised. Acceptable? The alternative is to re-sign
-   every manifest as a new version, which changes every release's hash
-   chain.
-4. **How a node first gets a profile.** Proposed: from whoever serves the
-   manifest, like the manifest itself; the origins in a profile are then
-   hints for the next fetch.
+- Only the signing key revokes. A `publish` delegate cannot; a label that
+  needs something pulled for legal reasons uses the service's compliance
+  blocklist (roadmap, M5).
+- A revocation is **permanent unless the key that signed it is declared
+  compromised and the revocation is not endorsed**. It then stops
+  counting. A node that purged the release does nothing until someone
+  asks for it again, and then fetches it like any other.
+- The side effect is accepted: an artist holding the recovery key could
+  declare a key compromised in order to bring back something the artist
+  revoked. It is the artist's catalogue. Takedowns that must stick are
+  the compliance blocklist's business.
+
+### How profiles travel, and withholding
+
+- A node gets a profile from whoever serves the manifest, as it gets the
+  manifest itself. A node that holds a newer profile than the one a peer
+  shows sends it along, as with revocations. The origins in a profile are
+  hints for the next fetch.
+- A peer could serve an old profile, in which a stolen key still looks
+  current. So freshness statements (ADR 0014) and the server's revocation
+  checkpoints (roadmap, M4) commit to each artist's **latest profile
+  version** as well as to revocations. A node that learns of a higher
+  committed version than the profile it holds must fetch that profile
+  before it trusts any manifest it has not already accepted. The same
+  check that makes a node stop serving on stale revocation knowledge
+  covers profiles; no second mechanism.
 
 ## Alternatives
 
@@ -97,15 +129,25 @@ recovery keys is the later answer to that.
   identity in one party's hands; the protocol would no longer work
   without it.
 - **A DID method.** More machinery than this needs.
+- **A softer rule for retired keys** (what they signed stays valid; nodes
+  refuse only what they first see afterwards). Two honest nodes could
+  then disagree about an old release, depending on what each saw when.
+- **A Merkle root in the profile and a proof with every manifest.**
+  Constant profile size, but every manifest of every artist who ever
+  rotated would carry a proof. A list fetched once is simpler and small.
 
 ## Consequences
 
 - `artist_pubkey` disappears from manifests, revocations and
   `ReleaseKey`; every test vector changes. There is no deployed network,
   so there is nothing to migrate.
-- Verifying a manifest needs the profile chain: one more object to fetch
-  and cache per artist, and one more thing a peer can withhold. The
-  freshness rule of ADR 0012 has to cover profiles as it covers
-  revocations.
-- ADR 0014's list of status signers lives in the profile.
+- Verifying a manifest needs the profile chain, and after a rotation the
+  endorsement list: up to two more objects to fetch and cache per artist.
+- An artist with more than 16,384 manifests and revocations under earlier
+  keys cannot rotate without a larger limit. That is far from any real
+  catalogue; the limit is a constant that a later version can raise.
+- ADR 0014's list of status signers lives in the profile, and its
+  statements grow a profile version.
 - The `DuplicateAudio` anomaly compares artist ids.
+- `docs/spec/threats.md` gains profile handling: withholding, a stolen
+  signing key, a stolen recovery key.

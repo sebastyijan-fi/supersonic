@@ -48,13 +48,14 @@ The simulator models these. Building them into `net` and `node` is M4.
 | M4 | Hedged head fetch | The start of a track from two peers at once. |
 | M4 | Queue prefetch | The start of the next few queued tracks. |
 | M4 | Revocation set reconciliation between peers | Range-based set reconciliation (as in Negentropy and Willow): sorted items, a fingerprint per range, recursion into ranges that differ. ADR before coding, on the fingerprint: XOR of hashes is broken by linear algebra; a sum mod 2^256 is open to generalised-birthday (Wagner) attacks when an attacker can add many elements, and here anyone can mint keys and revoke their own fake releases; an elliptic-curve multiset hash (Ristretto255) rests on discrete log but costs CPU. To evaluate as well: hashing elements with a nonce fresh to each session before summing, so that a collision cannot be prepared in advance. A collision hides a revocation between one pair of peers; gossip and checkpoints limit the damage. Read Meyer's RBSR paper and the Negentropy design notes first. |
+| M4 | Per-artist device identifiers | If the artist's origin answers holder lookups, a device could show each artist a different identifier, so that artists cannot link a listener across each other. |
 | M4 | Holder lookup | A way to find a device that holds a track when no neighbour does. M3's largest single effect. Who answers decides what is revealed: one tracker would hold every device's cache, which is listening history in all but name; the artist's origin sees only its own artist's holders; a hash table shows holders to anyone; asking the cohort reveals least and finds least. ADR 0016 has the comparison; the choice needs its own ADR. With it: the start of the track from the origin while the lookup runs. |
 | M4 | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
 | M4 | Peer selection against free identities | Rejecting a peer after one bad chunk does not keep an attacker away: keys are free. Prefer established, long-lived, same-cohort peers; cap how many unknown peers one fetch uses; drop a peer whose throughput stays under twice the bitrate for 1 to 2 seconds. |
 | M4 | Eclipse resistance of the gossip overlay | See `spec/threats.md`. |
 | M4 | Skip-gated fetching | A window ahead of the playhead on wifi and desktop; bursts on mobile data, where every wake-up of the radio costs energy. Needs `fetch_range`. |
 | M4 | Signed server revocation checkpoints | Commit to the whole revocation set. Supersedes the status statements of ADR 0014; the artist's status key becomes optional. One refresh then covers every release a node holds, instead of one question per release as today. |
-| M4 | Fallback origin | Run by Supersonic. Stores blobs only and never holds keys; only for verified artists; on by default; listed last in the artist profile and tried last. Needs the artist profile ADR. Modelled in M3. |
+| Withdrawn | Fallback origin | Was: run by Supersonic, blobs only, tried last. Withdrawn with the ADR 0017 review (2026-12-08): the service hosts no audio; origins are the artist's own. The M3 runs with a fallback origin are kept as a record of what it would have carried. |
 | M4 / M6 | Patron pinning in the desktop node | A fan's node keeps an artist's catalogue. Needs the artist profile ADR. |
 | M5 | Settlement spec | Payouts held past the chargeback window; trials funded separately from the paying pool; per-device signed plays, with tapering for extreme play counts. |
 | M5 | Settlement: rounding without dust | Per listener, integer cents by the largest-remainder method: every artist gets the share rounded down, and the cents left over go one each to the largest fractional remainders, ties broken by BLAKE3(epoch, listener, artist). Each listener's allocations add up exactly to what that listener paid net. (The simulator's `split` already works this way, with a simpler tie-break.) |
@@ -63,16 +64,16 @@ The simulator models these. Building them into `net` and `node` is M4.
 | Later | Rarest-first around a release | Fetch in order by default. Around a release, when most sources hold incomplete tracks, a share of requests for the rarest chunks within the lookahead may spread load; to be simulated at chunk level before it is built. |
 | Later | ADR 0009 key-release modes | Artist-published by default; drand timelock and threshold escrow as options. |
 
-## v0 freeze checklist (proposed)
+## v0 freeze checklist (accepted)
 
 These change what manifests refer to or carry, so they cannot be added
-after the freeze. Proposed in ADR 0017 (identity and profile) and ADR 0018
-(the rest), each with open questions; to be implemented together, before
+after the freeze. Decided in ADR 0017 (identity and profile) and ADR 0018
+(the rest); to be implemented together, after the M3 report and before
 M4.
 
 | Item | Notes |
 |---|---|
-| Rotatable artist identity | `ArtistId` = BLAKE3 of a signed Artist Genesis Document, and never changes. A versioned artist profile names the active signing key, a recovery key (a quorum later, optionally), scoped delegated keys that can be withdrawn (a publishing key for a label or distributor; a status key that can only sign freshness), and origins and mirrors. Manifests and revocations refer to the `ArtistId`, not to a raw public key. To specify: key rotation, and what becomes of releases signed by a key that was rotated out or compromised. Folds in the artist profile ADR. **The most important item here: today a lost or stolen key ends an artist's presence.** |
+| Rotatable artist identity | ADR 0017. `ArtistId` from a genesis document; a versioned profile with signing, recovery and delegated keys, origins and support links; every earlier signature needs an entry in an endorsement list after a rotation; freshness statements and checkpoints commit to the latest profile version. **The most important item here: today a lost or stolen key ends an artist's presence.** |
 | Extensions field | A signed map that readers ignore where they do not understand it (noted in ADR 0005). First users: optional `isrc`, `iswc`, `upc`. |
 | Loudness | `Track` gets `true_peak_centi_db`. `Manifest` gets `album_gain_centi_db` and `album_true_peak_centi_db`, computed at publish. Player rule: album gain when playing in album order, track gain otherwise, and the gain reduced so that the peak stays at or below -1.0 dBTP. With track gain only, a quiet interlude is boosted above the climax. |
 | Codec field on renditions | `ogg-opus` now, `flac` reserved. Unknown fields are rejected, so this cannot be added later without a version bump. A lossless tier then becomes an ingest feature. |
@@ -83,7 +84,7 @@ M4.
 
 | Item | Notes |
 |---|---|
-| Two-tier takedowns | Artist revocation stays at protocol level, permanent, signed only by the artist. In addition a service-level `ComplianceBlocklist`, signed by the server, reversible on counter-notice, synced with the revocation checkpoints; official clients and the hosted fallback refuse and purge blocked hashes. The protocol stays neutral; the service can meet EU and US takedown rules. |
+| Two-tier takedowns | Artist revocation stays at protocol level, permanent, signed only by the artist. In addition a service-level `ComplianceBlocklist`, signed by the server, reversible on counter-notice, synced with the revocation checkpoints; official clients refuse and purge blocked hashes. The protocol stays neutral; the service can meet EU and US takedown rules. |
 | Acoustic fingerprinting at ingest | Server only, Chromaprint-style. An upload matching existing audio under another `ArtistId` is held for review. Never part of the protocol; BLAKE3 stays the content identity. Complements the `DuplicateAudio` anomaly, which only catches byte-identical copies. |
 | Collaborator splits | In the server, versioned. Never in manifests. |
 
@@ -93,7 +94,7 @@ Later, not M5: DDEX ERN ingest for distributors.
 
 | Item | Notes |
 |---|---|
-| Browser share links | HTTP range requests to the fallback or an edge, verified in the browser by `core` compiled to WASM. Costs the service bandwidth. Open product question: does a non-subscriber hear the whole track or a preview, and who pays the artist? |
+| Browser share links | HTTP range requests to the artist's origin or an edge, verified in the browser by `core` compiled to WASM. Costs the service bandwidth. Open product question: does a non-subscriber hear the whole track or a preview, and who pays the artist? |
 | Self-hosted relays | Our own relay fleet instead of public ones (M4 for the first). |
 | Lossless tier | FLAC, for desktop. About 30 MB a track changes the mesh numbers completely. |
 | Higher default bitrate | An ingest setting, not a protocol matter. M3 reports what 160 kbit/s costs against 128. |

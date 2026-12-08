@@ -1,6 +1,6 @@
 # 0018 — Manifest additions before the v0 freeze
 
-- **Status:** proposed (to be implemented before M4, together with ADR 0017)
+- **Status:** accepted (to be implemented before M4, together with ADR 0017)
 - **Date:** 2026-12-08
 - **Milestone:** before the v0 freeze
 
@@ -11,7 +11,7 @@ A reader rejects a manifest with a field it does not know (ADR 0005,
 after the freeze without a new version. The design review named four
 things that would be missed.
 
-## Proposal
+## Decision
 
 ### 1. Extensions
 
@@ -23,10 +23,17 @@ Limits: 16 entries and 1 KiB per map. First keys: `isrc` on a track;
 `upc` and `iswc` where they apply. Keys without a dot are reserved for
 this spec; anyone else uses a reversed domain name.
 
+Extensions can never be relied on for anything that matters: that is
+what keeps them harmless. Whatever later has to be relied on becomes a
+real field in a new version. The artist profile (ADR 0017) has an
+`extensions` map under the same rules.
+
 ### 2. Loudness
 
 - `Track.true_peak_centi_db`: the track's true peak, in hundredths of a
-  dBTP, measured at ingest on the decoded highest rendition.
+  dBTP, measured at ingest on the decoded highest rendition. One value
+  per track, not per rendition: lossy encoding moves the peak by a few
+  tenths of a dB, and the -1.0 dBTP ceiling below absorbs that.
 - `Manifest.album_gain_centi_db` and `Manifest.album_true_peak_centi_db`:
   computed at publish over all tracks. For a single they equal the
   track's.
@@ -43,7 +50,12 @@ of its own album.
 `Rendition.codec`: a short text. `ogg-opus` is the only value defined;
 `flac` is reserved. A reader that does not know a codec ignores that
 rendition and MUST NOT reject the manifest for it; a track needs at least
-one rendition the reader knows. The size limit of ADR 0013
+one rendition the reader knows.
+
+This is a deliberate exception to "unknown means reject". It is the one
+place where two readers accept the same manifest and see different audio
+in it, and it is what lets a lossless tier arrive later without splitting
+the network into readers that can and cannot verify a release. The size limit of ADR 0013
 (`max_rendition_bytes`) is defined per codec; for lossless it has to be
 derived from the sample format and the duration, not from a bitrate.
 
@@ -62,14 +74,6 @@ resynchronises on the next page) and a validator only checks that the
 offsets increase, are below `size`, and are no more than
 `duration / 10 s + 1`.
 
-## Open questions for the architect
-
-1. Is a true peak per track enough, or one per rendition? Lossy encoding
-   moves the peak by a few tenths of a dB; the -1.0 dBTP ceiling is there
-   to absorb that. Proposed: per track.
-2. Should `extensions` also exist on the artist profile (ADR 0017)?
-   Proposed: yes, same rules.
-
 ## Alternatives
 
 - **Add nothing and bump the version later.** Every later addition then
@@ -80,7 +84,8 @@ offsets increase, are below `size`, and are no more than
 ## Consequences
 
 - The hard limits of ADR 0013 grow by the extension maps and seek tables;
-  the maximum manifest size has to be recomputed.
+  the maximum manifest size is recomputed when this is implemented, and
+  the spec and ADR 0013 are updated with it.
 - Ingest computes true peak, album gain and the seek table (it already
   parses Ogg pages for the page count).
 - Every test vector changes, once, together with ADR 0017.

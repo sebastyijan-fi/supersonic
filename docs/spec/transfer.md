@@ -97,9 +97,8 @@ blob's last chunk if it does not hold it.
 
 A source that holds only part of a blob supplies the ranges it has. Asked
 for a range it lacks, it fails the request; that is not misbehaviour, and
-the fetcher asks the next source. How a fetcher learns in advance which
-ranges a source holds is part of holder lookup, which is not specified yet
-(M4).
+the fetcher asks the next source. Who holds any of a blob is found as in
+[`holders.md`](holders.md); which ranges a holder has, it does not say.
 
 The first request for a release settles what "Fetch order" and
 "Revocation" settle (the manifest, the artist, the revocation check)

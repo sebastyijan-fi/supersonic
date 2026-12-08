@@ -41,7 +41,7 @@ use supersonic_net::{
 };
 
 pub use fetch::{
-    FetchEvent, FetchReport, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
+    FetchEvent, FetchReport, Lookup, Part, PlayReport, RefreshReport, SourceOutcome, SourceReport,
     DEFAULT_REFRESH_INTERVAL_SECS,
 };
 use state::{Rechecked, Refused, State};
@@ -251,6 +251,9 @@ impl Node<IrohBlobs> {
         let revocation_state = state.clone();
         // And every question about an artist's identity.
         let artist_state = state.clone();
+        // And every announcement of, and lookup for, who holds what.
+        let holder_state = state.clone();
+        let holder_clock = config.clock.clone();
         let gate_clock = config.clock.clone();
         let status_clock = config.clock.clone();
         let transport = IrohBlobs::start(IrohBlobsConfig {
@@ -266,6 +269,9 @@ impl Node<IrohBlobs> {
                     .artist(artist)
                     .map(ArtistRecord::to_message)
             }),
+            holders: Arc::new(move |asker, request| {
+                locked(&holder_state).answer_holders(asker, request, holder_clock())
+            }),
             ..IrohBlobsConfig::new(
                 config.data_dir.join("blobs"),
                 *node_key_seed,
@@ -274,6 +280,7 @@ impl Node<IrohBlobs> {
         })
         .await?;
 
+        locked(&state).set_identity(transport.addr().id());
         let mut node = Self {
             transport,
             state,
@@ -814,6 +821,21 @@ impl<T: BlobTransport> Node<T> {
             .await?;
         written.push(artwork);
         Ok(written)
+    }
+
+    /// The origins an artist's current profile lists, in the order to try
+    /// them, as far as they are peer addresses.
+    pub fn origins_of(&self, artist: &ArtistId) -> Vec<PeerAddr> {
+        self.state().origins_of(artist)
+    }
+
+    /// How many announcements of holders this node keeps, as an origin.
+    /// Ones that no longer count are dropped first.
+    pub fn holders_listed(&self) -> usize {
+        let now = self.now();
+        let mut state = self.state();
+        state.expire_holders(now);
+        state.holders_listed()
     }
 
     /// Reads the bytes in `range` of a track, for a player. The range is

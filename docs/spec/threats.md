@@ -82,6 +82,15 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   should have dropped. To evaluate in M4: a limit on view slots per
   network prefix, a preference for long-lived neighbours, and the signed
   server checkpoints as a channel the overlay cannot block.
+- **Filling a tracker's list.** Announcements to an artist's origin
+  ([`holders.md`](holders.md)) are free and unchecked. An attacker can
+  take all the places for a blob with keys that serve nothing; listeners
+  then fall back on the origin. Nothing wrong is played, but the mesh is
+  off for that blob. Bounded per blob, per holder and in all; not
+  otherwise defended.
+- **One key per device.** A device announces to every artist's origin
+  under the same key, so origins that compare lists can link it across
+  artists. ADR 0020 decided otherwise; see ADR 0021 (proposed).
 - **Withholding an artist's newer profile.** A stolen signing key can
   publish and revoke until the artist publishes a recovery-signed profile;
   what the thief signed then stops counting on every node that has the new

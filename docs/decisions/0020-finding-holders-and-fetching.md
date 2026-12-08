@@ -77,7 +77,30 @@ signed format:
   goes to the next source on failure. Knowing in advance belongs to the
   holder announcement (point 1).
 
-Point 1 (lookup, hybrid start, per-artist identifiers) is not built.
+Point 1 is built except for per-artist identifiers
+(`supersonic_core::holders`, `BlobTransport::holders`, `Node::play` and
+`Node::announce`); `docs/spec/holders.md`. Choices made in building it:
+
+- **An announcement lasts 24 hours**, the revocation grace period, and
+  names blobs, not ranges. A tracker keeps the 64 most recent holders of
+  a blob, at most 4096 blobs per holder, and the list is in memory only.
+- **A lookup asks for 3 holders** (the M3 setting) and may ask for up
+  to 8.
+- **A mirror is a node the profile's `origins` names.** It keeps a list
+  under the same rules as the origin. No new field in the profile.
+- **Hybrid start: the first 32 KiB of the range from a tracker**, with
+  the lookup in parallel.
+- **Remembered holders: 4 per blob, in memory.**
+- **Per-artist device identifiers are not built.** A holder must be
+  dialable, and the transport dials a key, so a different identifier per
+  artist is a different network identity per artist. ADR 0021 (proposed)
+  sets out the options. Until it is decided a device uses one key, and
+  origins that compare lists can link it. This is a deviation from the
+  decision above, flagged in `docs/questions.md`.
+- Not built: withdrawing on deletion (announcements run out instead),
+  renewing on the refresh schedule without a play (`Node::announce`
+  exists; nothing calls it on a timer yet), and any check that an
+  announcer has the bytes.
 
 ## What is not decided here
 

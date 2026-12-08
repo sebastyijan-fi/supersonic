@@ -9,15 +9,18 @@
 //!
 //! The normative description of everything here lives in `docs/spec`.
 
+pub mod cache;
 pub mod cbor;
 pub mod chunk;
 pub mod copy;
 pub mod domain;
+pub mod fetch;
 pub mod keys;
 pub mod manifest;
 pub mod release;
 pub mod revocation;
 mod schema;
+pub mod topology;
 pub mod types;
 
 #[cfg(test)]

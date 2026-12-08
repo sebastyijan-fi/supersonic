@@ -305,6 +305,22 @@ impl LocalCopy {
         self.artwork_verified
     }
 
+    /// Whether every chunk of one track has been verified.
+    pub fn is_track_complete(&self, track: usize) -> bool {
+        self.blobs
+            .get(track)
+            .is_some_and(|blob| blob.progress == Progress::Complete)
+    }
+
+    /// How many chunks of one track have been verified.
+    pub fn verified_chunks(&self, track: usize) -> u64 {
+        match self.blobs.get(track).map(|blob| (&blob.progress, blob)) {
+            Some((Progress::Complete, blob)) => blob.chunk_count(),
+            Some((Progress::Partial { count, .. }, _)) => *count,
+            None => 0,
+        }
+    }
+
     /// Whether the copy is complete: every chunk of every track and the
     /// artwork have been verified.
     pub fn is_complete(&self) -> bool {

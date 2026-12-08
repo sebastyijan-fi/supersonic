@@ -78,3 +78,8 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   commit to the latest profile version so that this is noticed. A stolen
   or lost recovery key ends the identity. A profile and an endorsement
   list are untrusted input with hard limits, like a manifest.
+- **Accounts are free.** At launch a device's identity is tied to a free
+  account (an email address or phone number, rate-limited), not to a
+  paid one. Making many identities is therefore cheap, and every defence
+  that counts identities (eclipse resistance, peer selection, any
+  reputation) has to assume so.

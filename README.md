@@ -1,11 +1,16 @@
 # Supersonic
 
 A decentralized music streaming protocol and product. Artists sign their
-releases, listeners form a peer-to-peer mesh that serves them, and each
-listener's subscription is split only among the artists that listener played.
+releases and serve them from an origin of their own; listeners form a
+peer-to-peer mesh that carries most of the traffic.
 
-Supersonic is a hybrid: content delivery is peer-to-peer; accounts, the
-release index, the play ledger and payments are central.
+Supersonic is a hybrid: content delivery is peer-to-peer; accounts and the
+release index are central. The service hosts no audio and no artwork, and
+does not collect what people listen to.
+
+It launches free. The model it is designed towards, and does not claim
+today, is a subscription in which each listener's payment is split only
+among the artists that listener played.
 
 ## Layout
 
@@ -16,11 +21,11 @@ crates/
   node/     peer runtime (core + net + storage)
   sim/      simulator running the real core over a simulated network and clock
   ingest/   lossless -> Opus renditions, loudness, hashing, manifest build
-  server/   axum API: accounts, release index, play ledger, settlement
+  server/   axum API: accounts, release index, artist verification, takedowns
   ffi/      bindings for the mobile app
 apps/
   mobile/   Expo app
-  desktop/  Tauri supporter node
+  desktop/  Tauri listener node that also seeds
   cli/      developer tool
 docs/
   spec/       protocol specification
@@ -65,10 +70,38 @@ sends bad data is rejected and the fetch continues from the next one. By
 default nodes connect directly and contact no third party, which works on one
 machine or one network; `--public-relays` opts in to the public iroh relays.
 
+## Simulator
+
+`supersonic-sim` runs the real protocol core for a thousand listeners and
+five thousand artists over ninety simulated days, in about a minute and a
+half (and 2.3 GB of memory):
+
+```
+cargo run --release -p supersonic-sim -- run   --scenario scenarios/default.txt --out sim-out
+cargo run --release -p supersonic-sim -- suite --scenario scenarios/default.txt --out sim-out --jobs 3
+cargo run --release -p supersonic-sim -- crowd
+```
+
+`run` writes `report.md`, `summary.csv`, `daily.csv` and `artists.csv`.
+`suite` runs the baseline (the protocol as the node implements it today),
+every proposed feature on its own, everything together, a sweep of how
+many listeners run a desktop supporter node and checks on the main
+assumptions, and writes a comparison (about 90 runs, over an hour on
+three cores). `crowd` is a separate, coarse model of release night.
+`--set key=value` changes one setting; `supersonic-sim defaults` lists them
+all. The same scenario always gives the same numbers.
+
+The results of the M3 runs, and what they suggest, are in
+[`docs/results/m3`](docs/results/m3/README.md). What the simulator assumes
+is in [ADR 0016](docs/decisions/0016-simulator-model.md): read it before
+quoting a number.
+
 ## Status
 
-Milestone M2 (two peers, one release: ingest, sign, seed, verified fetch). See `docs/spec` for the protocol and
-`docs/decisions` for the reasoning behind non-obvious choices.
+Milestone M3 (simulator). M2 gave two peers and one release: ingest, sign,
+seed, verified fetch. See `docs/spec` for the protocol, `docs/decisions`
+for the reasoning behind non-obvious choices and `docs/roadmap.md` for
+what is planned.
 
 ## License
 

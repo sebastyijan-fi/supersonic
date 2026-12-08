@@ -41,7 +41,7 @@ played nor served.
 | Transfer and verified streaming | [`transfer.md`](transfer.md) | M2, implemented |
 | Taste-topology mesh and fetch order | `mesh.md` | M3–M4 |
 | Gossip: new versions and revocations | `gossip.md` | M4 |
-| Plays and settlement | `settlement.md` | M5 |
+| Plays and settlement | `settlement.md` | later: specified, not built at launch |
 
 Sections not yet written follow the build brief until their milestone lands.
 

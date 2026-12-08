@@ -32,7 +32,7 @@ A versioned, signed **artist profile**:
 
 | Field | Meaning | Limit |
 |---|---|---|
-| `artist_id`, `version` | Versions only go up. A node keeps the highest it has verified. | |
+| `artist_id`, `version`, `previous` | The version, one more than its predecessor's, and the predecessor's hash. Which profile a node keeps is decided by the fork-choice rule below. | |
 | `signing_key` | The key that signs manifests, revocations and profiles now. | |
 | `recovery_key` | Signs profiles only. Kept offline. (A quorum of keys later, optionally.) | |
 | `delegated` | Keys with a scope and an expiry. `publish`: a label or distributor may sign manifests; the expiry is mandatory and at most one year ahead of the profile's own date, and is renewed by a new profile. `status`: may sign freshness statements only (ADR 0014). A delegate is withdrawn by publishing a profile without it. | 16 |
@@ -47,20 +47,51 @@ hard limits checked before anything else (ADR 0013).
 
 ### Who may sign a profile
 
-- Version 0 is the genesis document. Version n + 1 is valid if signed by
-  the `signing_key` or the `recovery_key` of version n.
+- Version 0 is the genesis document. A profile is valid if it names a
+  valid predecessor by hash, its version is the predecessor's plus one,
+  and it is signed by the predecessor's `signing_key` or `recovery_key`.
 - **Only the recovery key may change the recovery key.** A profile signed
   by the signing key that names a different recovery key is invalid.
   Without this, whoever steals the signing key could lock the artist out
   with one profile.
-- **A profile signed by the recovery key overrides** any profile of the
-  same or a higher version that descends only from signing-key
-  signatures. So an artist who finds a thief several versions ahead
-  publishes one recovery-signed profile and is back in control; its
-  version is one above the highest the artist knows of.
-- Two different profiles with the same version and the same kind of
-  signature are reported as an anomaly, and neither replaces what the
-  node has.
+
+### Which branch wins
+
+Valid profiles form a tree rooted at the genesis document. A thief with
+the signing key can grow a branch of any length, so length alone cannot
+decide.
+
+- The **rank** of a profile is the pair (number of recovery-signed
+  profiles on its path from the genesis document, version).
+- A node holds, for each artist, the valid profile of the highest rank it
+  has seen, comparing the first number and then the second.
+- Two different valid profiles of equal rank are an anomaly: the node
+  reports it and keeps the one it had.
+
+What follows from it:
+
+- A recovery-signed profile overrides every branch that leaves its
+  predecessor through signing-key signatures only, however long. An
+  artist who finds a thief ahead publishes one recovery-signed profile on
+  top of the artist's own last profile and is back in control.
+- Later profiles signed by the new signing key extend that branch and
+  outrank it in the ordinary way: a routine rotation after a recovery is
+  no different from one before.
+- The thief's key is not the signing key anywhere on the new branch, so
+  the thief cannot extend it.
+- Two recovery-signed profiles on one predecessor mean the recovery key
+  itself is in two hands. No rule can settle that; it is the case this
+  ADR calls fatal.
+
+Freshness statements and checkpoints (below) commit to the rank and hash
+of the latest profile, not to a version alone.
+
+Tests to write with the implementation: a routine rotation; a thief three
+profiles ahead overridden by one recovery-signed profile; a routine
+rotation after that recovery; the thief's attempt to extend the recovered
+branch; a signing-key profile that changes the recovery key; equal-rank
+siblings; a node that receives the branches in either order ends in the
+same state.
 
 Whoever holds the recovery key has the last word. **Losing it, or having
 it stolen, ends the identity**, until quorums exist. This is said plainly

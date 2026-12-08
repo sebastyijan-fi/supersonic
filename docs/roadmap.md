@@ -6,6 +6,35 @@ decided it; "proposed" means it is intended and gets an ADR when its
 milestone starts. This file is a list, not a design: the designs live in
 [`decisions/`](decisions/) and [`spec/`](spec/).
 
+## Product decisions (accepted, 2026-12-08)
+
+These came from the architect in one message, because several had not
+reached the builder when they were made.
+
+| Decision | What it means here |
+|---|---|
+| Free launch | No subscription and no payments at launch. Settlement, payouts and payment-provider work stay as specs and are not built. Subscriptions and "every euro to the artist" are the model aimed at, not a claim made today. Open, and the architect's to decide when money arrives: whether plays, listening seconds or capped seconds are what is weighed. |
+| No listening history on the server | Play events stay defined for later and are not collected: there is no payment reason to, and there is GDPR. Taste cohorts cannot come from plays the server sees; the default candidate is a cohort each client computes from the genre tags of what it holds. |
+| Free accounts | Device tokens are tied to free accounts (email or phone, rate-limited). Identities are cheap; see `spec/threats.md`. |
+| The service hosts no audio and no artwork, ever | It runs the index, relays and the official apps. The index lists and links releases, which is legally significant: the blocklist, the takedown flow and the fingerprint check stay. An ADR decides whether the index stores cover art (recommendation: no). No streaming from the service for share links: previews come from an artist's origin or play in the app. |
+| The artist's own VPS origin is the primary path | `supersonic origin`: one-step install on Debian or Ubuntu (one command or cloud-init, a systemd service; a Docker image as the alternative). Pairing: the origin prints a one-time code, the artist enters it in the desktop app or CLI, which then pushes releases, also ahead of `release_at`. The root key never touches the server; at most a status delegate. Hands-off: automatic updates, automatic TLS for any HTTPS endpoint, few open ports, no relays when the VPS has a public address. Health shown in the app, with a warning when the origin is unreachable before a scheduled release. Stateless: everything can be rebuilt from the artist's machine. Third parties (labels, collectives) can be listed as origins. |
+| Durability behind origins | Patron pinning by fans' desktop nodes. |
+| The desktop app is a listener node | It serves its cache within the user's limits, pinned artists, and the user's own releases if published from it. It is not listed as an origin by default; an artist may add it as an extra mirror. |
+
+### Order of work after M3
+
+1. Implement ADR 0017 and ADR 0018.
+2. One working path end to end: an artist publishes from the desktop app
+   or CLI to a paired VPS origin; a listener finds the release by link or
+   by artist and plays it; desktop nodes seed with storage and upload
+   caps and pinning. First real deployment: the architect's own VPS
+   origin with his own music.
+3. Then the rest of M4 to M6.
+
+M5 becomes: accounts, the release index, artist verification, the
+compliance blocklist and takedowns, and the acoustic fingerprint check at
+publish.
+
 ## M3: simulator scope (accepted)
 
 | Item | Notes |
@@ -57,9 +86,9 @@ The simulator models these. Building them into `net` and `node` is M4.
 | M4 | Signed server revocation checkpoints | Commit to the whole revocation set. Supersedes the status statements of ADR 0014; the artist's status key becomes optional. One refresh then covers every release a node holds, instead of one question per release as today. |
 | Withdrawn | Fallback origin | Was: run by Supersonic, blobs only, tried last. Withdrawn with the ADR 0017 review (2026-12-08): the service hosts no audio; origins are the artist's own. The M3 runs with a fallback origin are kept as a record of what it would have carried. |
 | M4 / M6 | Patron pinning in the desktop node | A fan's node keeps an artist's catalogue. Needs the artist profile ADR. |
-| M5 | Settlement spec | Payouts held past the chargeback window; trials funded separately from the paying pool; per-device signed plays, with tapering for extreme play counts. |
-| M5 | Settlement: rounding without dust | Per listener, integer cents by the largest-remainder method: every artist gets the share rounded down, and the cents left over go one each to the largest fractional remainders, ties broken by BLAKE3(epoch, listener, artist). Each listener's allocations add up exactly to what that listener paid net. (The simulator's `split` already works this way, with a simpler tie-break.) |
-| M5 | Settlement: monthly proof | A Merkle sum tree: u128 amounts, checked additions, leaf = BLAKE3("supersonic/sumleaf/v0", artist, salt, payout) with a salt per artist per month, node = BLAKE3("supersonic/sumtree/v0", left hash, left sum, right hash, right sum). It proves that a payout is included in the published total, not that the total is right: the service could add leaves paid to itself. So the service also publishes that the total equals the sum of all listeners' net payments, and every listener gets a receipt that the app checks against its own signed play log. Receipts are required, not optional. |
+| Later (spec only) | Settlement spec | Payouts held past the chargeback window; trials funded separately from the paying pool; per-device signed plays, with tapering for extreme play counts. |
+| Later (spec only) | Settlement: rounding without dust | Per listener, integer cents by the largest-remainder method: every artist gets the share rounded down, and the cents left over go one each to the largest fractional remainders, ties broken by BLAKE3(epoch, listener, artist). Each listener's allocations add up exactly to what that listener paid net. (The simulator's `split` already works this way, with a simpler tie-break.) |
+| Later (spec only) | Settlement: monthly proof | A Merkle sum tree: u128 amounts, checked additions, leaf = BLAKE3("supersonic/sumleaf/v0", artist, salt, payout) with a salt per artist per month, node = BLAKE3("supersonic/sumtree/v0", left hash, left sum, right hash, right sum). It proves that a payout is included in the published total, not that the total is right: the service could add leaves paid to itself. So the service also publishes that the total equals the sum of all listeners' net payments, and every listener gets a receipt that the app checks against its own signed play log. Receipts are required, not optional. |
 | Later | Archival layer for desktop supporters | For releases with few replicas. Assignment by weighted rendezvous hashing: score = weight / -ln(U) with U from BLAKE3(release, supporter); the highest score wins with probability weight / total, and when a supporter leaves only the releases it ranked for move. Weights from capacity; combining them with uptime is a heuristic to be justified. Holders are added in score order until their combined availability meets the target. Repair only when a node's long-run uptime estimate falls or it has been gone for days, never on a short absence: desktops are switched off at night. Needs `core::fixed`. Simulate the repair traffic. |
 | Later | Rarest-first around a release | Fetch in order by default. Around a release, when most sources hold incomplete tracks, a share of requests for the rarest chunks within the lookahead may spread load; to be simulated at chunk level before it is built. |
 | Later | ADR 0009 key-release modes | Artist-published by default; drand timelock and threshold escrow as options. |
@@ -108,7 +137,12 @@ Later, not M5: DDEX ERN ingest for distributors.
 ## Known and deferred
 
 - Taste data is private. Whatever peers exchange to find each other
-  reveals listening history; the server already sees plays for settlement.
-  The spec must say plainly what the server holds.
+  reveals listening history, and the server does not collect plays. The
+  spec must say plainly what the server holds.
+- The simulator still forms cohorts from plays the server sees and still
+  models subscriptions being split. To follow the product decisions it
+  needs cohorts computed by each client from genre tags, and an artist's
+  own desktop as a listener node holding the whole catalogue. Both are
+  follow-ups to the M3 report.
 - The "batch later" items from the M2 review (ingest cleanup, performance,
   CLI polish, artwork media type) are still open.

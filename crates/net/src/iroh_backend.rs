@@ -16,6 +16,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, T
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::request::get_verified_size;
 use iroh_blobs::get::{fsm::DecodeError, GetError};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use iroh_blobs::provider::events::{
     AbortReason, EventMask, EventSender, ProviderMessage, RequestMode,
 };
@@ -39,6 +40,12 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default interval at which deleted blobs are reclaimed from disk.
 pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
+
+/// The store keeps hashes for groups of this many bytes (16 chunks of
+/// 1024 bytes, iroh-blobs' block size). Core's verification chunk
+/// (`supersonic_core::chunk::CHUNK_SIZE`) is the same size.
+const GROUP: u64 = 16 * 1024;
+const _: () = assert!(GROUP == supersonic_core::chunk::CHUNK_SIZE);
 
 /// Our own protocol for asking a peer about a revocation, on plain iroh
 /// streams. One request per stream: the 32-byte artist id and the 16-byte
@@ -397,6 +404,141 @@ impl IrohBlobs {
     }
 }
 
+impl IrohBlobs {
+    /// Fetches what is missing of a blob, or of one range of it, from a
+    /// peer. See [`BlobTransport::fetch`] and [`BlobTransport::fetch_range`].
+    async fn fetch_part(
+        &self,
+        peer: &PeerAddr,
+        root: Blake3Hash,
+        limit: SizeLimit,
+        range: Option<std::ops::Range<u64>>,
+        on_progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<FetchStats, FetchError> {
+        let started = Instant::now();
+        let local = |error: TransportError| FetchError::Local(error.0);
+        let mut stats = FetchStats::default();
+
+        // Already here: nothing to ask anyone.
+        let held = self.local(root).await.map_err(local)?;
+        if held.complete {
+            let size = held.size.unwrap_or_default();
+            if !limit.allows(size) {
+                return Err(FetchError::WrongSize { actual: size });
+            }
+            stats.elapsed = started.elapsed();
+            return Ok(stats);
+        }
+
+        // The part asked for is already here: nothing to ask anyone.
+        if let (Some(range), Some(size)) = (&range, held.size) {
+            let wanted = range.start.min(size)..range.end.min(size);
+            let covered = held
+                .verified
+                .iter()
+                .any(|have| have.start <= wanted.start && wanted.end <= have.end);
+            if wanted.is_empty() || covered {
+                if !limit.allows(size) {
+                    return Err(FetchError::WrongSize { actual: size });
+                }
+                stats.elapsed = started.elapsed();
+                return Ok(stats);
+            }
+        }
+
+        // Size first. The peer proves the blob's size by sending its last
+        // chunk, which is verified against the root. Only if that size is
+        // what the caller agreed to is any content requested.
+        // A node that holds the blob's last chunk has that proof already,
+        // and asks nobody for it again.
+        let connection = self.connection(peer, iroh_blobs::ALPN).await?;
+        let size = match held.size {
+            Some(size) => size,
+            None => self.verified_size(&connection, root).await?,
+        };
+        if !limit.allows(size) {
+            return Err(FetchError::WrongSize { actual: size });
+        }
+
+        // Protect the blob before its first byte lands, so that partial
+        // progress survives for the next source.
+        let keep = self.store.tags().set(tag(root), hash(root)).await;
+        keep.map_err(|error| FetchError::Local(format!("{error:#}")))?;
+
+        let mut stream = match range {
+            None => self
+                .store
+                .remote()
+                .fetch(connection.clone(), hash(root))
+                .stream(),
+            Some(range) => {
+                // Only what is asked for and not yet here.
+                let wanted = range.start.min(size)..range.end.min(size);
+                if wanted.is_empty() {
+                    stats.elapsed = started.elapsed();
+                    return Ok(stats);
+                }
+                // Whole groups: a group is the smallest piece that can be
+                // verified, and so the smallest piece this node can pass
+                // on to the next one.
+                let wanted = wanted.start / GROUP * GROUP
+                    ..wanted.end.div_ceil(GROUP).saturating_mul(GROUP).min(size);
+                // The last chunk comes along, so that this node holds the
+                // proof of the blob's size with whatever part it has, and
+                // can give that proof to the next node.
+                let last = ChunkRanges::bytes((size - 1) / GROUP * GROUP..size);
+                let request =
+                    GetRequest::blob_ranges(hash(root), ChunkRanges::bytes(wanted) | last);
+                let here = self.store.remote().local_for_request(request).await;
+                let here = here.map_err(|error| FetchError::Local(format!("{error:#}")))?;
+                if here.is_complete() {
+                    stats.elapsed = started.elapsed();
+                    return Ok(stats);
+                }
+                self.store
+                    .remote()
+                    .execute_get(connection.clone(), here.missing())
+                    .stream()
+            }
+        };
+        let result = loop {
+            let item = match self.within_idle(stream.next()).await {
+                Ok(item) => item,
+                Err(stalled) => break Err(stalled),
+            };
+            match item {
+                Some(GetProgressItem::Progress(bytes)) => {
+                    // Cannot happen once the size is verified, but the cap
+                    // holds during the transfer regardless.
+                    if bytes > limit.max() {
+                        break Err(FetchError::WrongSize { actual: bytes });
+                    }
+                    if bytes > 0 && stats.time_to_first_bytes.is_none() {
+                        stats.time_to_first_bytes = Some(started.elapsed());
+                    }
+                    stats.bytes = bytes;
+                    on_progress(bytes);
+                }
+                Some(GetProgressItem::Done(_)) => break Ok(()),
+                Some(GetProgressItem::Error(error)) => break Err(classify(error)),
+                None => break Err(FetchError::Local("fetch ended without a result".into())),
+            }
+        };
+        drop(stream);
+        stats.elapsed = started.elapsed();
+        match result {
+            Ok(()) => Ok(stats),
+            Err(error) => {
+                self.abandon(&connection);
+                if matches!(error, FetchError::WrongSize { .. }) {
+                    self.delete(&[root]).await.map_err(local)?;
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
 /// Sorts an iroh-blobs failure into the categories callers act on.
 ///
 /// While decoding a response: a hash that does not match is tampering. A
@@ -600,75 +742,36 @@ impl BlobTransport for IrohBlobs {
         limit: SizeLimit,
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<FetchStats, FetchError> {
-        let started = Instant::now();
-        let local = |error: TransportError| FetchError::Local(error.0);
-        let mut stats = FetchStats::default();
+        self.fetch_part(peer, root, limit, None, on_progress).await
+    }
 
-        // Already here: nothing to ask anyone.
-        let held = self.local(root).await.map_err(local)?;
-        if held.complete {
-            let size = held.size.unwrap_or_default();
-            if !limit.allows(size) {
-                return Err(FetchError::WrongSize { actual: size });
-            }
-            stats.elapsed = started.elapsed();
-            return Ok(stats);
-        }
+    async fn fetch_range(
+        &self,
+        peer: &PeerAddr,
+        root: Blake3Hash,
+        limit: SizeLimit,
+        range: std::ops::Range<u64>,
+        on_progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<FetchStats, FetchError> {
+        self.fetch_part(peer, root, limit, Some(range), on_progress)
+            .await
+    }
 
-        // Size first. The peer proves the blob's size by sending its last
-        // chunk, which is verified against the root. Only if that size is
-        // what the caller agreed to is any content requested.
-        let connection = self.connection(peer, iroh_blobs::ALPN).await?;
-        let size = self.verified_size(&connection, root).await?;
-        if !limit.allows(size) {
-            return Err(FetchError::WrongSize { actual: size });
-        }
-
-        // Protect the blob before its first byte lands, so that partial
-        // progress survives for the next source.
-        let keep = self.store.tags().set(tag(root), hash(root)).await;
-        keep.map_err(|error| FetchError::Local(format!("{error:#}")))?;
-
-        let mut stream = self
-            .store
-            .remote()
-            .fetch(connection.clone(), hash(root))
-            .stream();
-        let result = loop {
-            let item = match self.within_idle(stream.next()).await {
-                Ok(item) => item,
-                Err(stalled) => break Err(stalled),
-            };
-            match item {
-                Some(GetProgressItem::Progress(bytes)) => {
-                    // Cannot happen once the size is verified, but the cap
-                    // holds during the transfer regardless.
-                    if bytes > limit.max() {
-                        break Err(FetchError::WrongSize { actual: bytes });
-                    }
-                    if bytes > 0 && stats.time_to_first_bytes.is_none() {
-                        stats.time_to_first_bytes = Some(started.elapsed());
-                    }
-                    stats.bytes = bytes;
-                    on_progress(bytes);
-                }
-                Some(GetProgressItem::Done(_)) => break Ok(()),
-                Some(GetProgressItem::Error(error)) => break Err(classify(error)),
-                None => break Err(FetchError::Local("fetch ended without a result".into())),
-            }
-        };
-        drop(stream);
-        stats.elapsed = started.elapsed();
-        match result {
-            Ok(()) => Ok(stats),
-            Err(error) => {
-                self.abandon(&connection);
-                if matches!(error, FetchError::WrongSize { .. }) {
-                    self.delete(&[root]).await.map_err(local)?;
-                }
-                Err(error)
-            }
-        }
+    async fn read_range(
+        &self,
+        root: Blake3Hash,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, TransportError> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let length = usize::try_from(range.end.saturating_sub(range.start)).map_err(err)?;
+        let mut reader = self.store.blobs().reader(hash(root));
+        reader
+            .seek(std::io::SeekFrom::Start(range.start))
+            .await
+            .map_err(err)?;
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes).await.map_err(err)?;
+        Ok(bytes)
     }
 
     async fn shutdown(&self) {

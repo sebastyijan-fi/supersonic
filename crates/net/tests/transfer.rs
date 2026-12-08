@@ -386,3 +386,116 @@ async fn a_peer_hands_over_what_it_holds_of_an_artist() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_is_fetched_read_and_passed_on_before_the_rest_is_here() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let a = node(&dirs[0], 20, allow_all()).await;
+    let b = node(&dirs[1], 21, allow_all()).await;
+    let c = node(&dirs[2], 22, allow_all()).await;
+    let data = blob(1_000_000);
+    let root = a.add_bytes(data.clone()).await.unwrap();
+
+    // The start only.
+    let mut seen = 0;
+    let stats = b
+        .fetch_range(&a.addr(), root, ANY, 0..100_000, &mut |n| seen = n)
+        .await
+        .unwrap();
+    assert!(stats.bytes >= 100_000, "{}", stats.bytes);
+    assert!(
+        stats.bytes < 200_000,
+        "far more than asked: {}",
+        stats.bytes
+    );
+    assert_eq!(seen, stats.bytes);
+    let held = b.local(root).await.unwrap();
+    assert!(!held.complete);
+    assert_eq!(held.size, Some(1_000_000));
+    assert!(held
+        .verified
+        .iter()
+        .any(|have| have.start == 0 && have.end >= 100_000));
+    assert_eq!(
+        b.read_range(root, 0..100_000).await.unwrap(),
+        data[..100_000]
+    );
+    assert_eq!(
+        b.read_range(root, 40_000..40_010).await.unwrap(),
+        data[40_000..40_010]
+    );
+    // What is not here cannot be read, and the whole blob is not here.
+    assert!(b.read_range(root, 500_000..500_010).await.is_err());
+    assert!(b.read_range(root, 90_000..300_000).await.is_err());
+    assert!(b.read(root).await.is_err());
+
+    // Asking again for what is held asks nobody: a peer that is not there
+    // would fail otherwise.
+    let nobody = PeerAddr::new(PublicKey::from_bytes([0xff; 32]), vec![], vec![]);
+    let again = b
+        .fetch_range(&nobody, root, ANY, 10_000..90_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(again.bytes, 0);
+
+    // A third node gets that range from the node that holds only it.
+    c.fetch_range(&b.addr(), root, ANY, 0..100_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        c.read_range(root, 0..100_000).await.unwrap(),
+        data[..100_000]
+    );
+    // What that node does not hold, it cannot give; the fetch fails and
+    // does not hang, and nothing wrong is stored.
+    let missing = c
+        .fetch_range(&b.addr(), root, ANY, 600_000..700_000, &mut |_| {})
+        .await;
+    assert!(missing.is_err(), "{missing:?}");
+    assert!(c.read_range(root, 600_000..600_010).await.is_err());
+    // Nor the whole blob.
+    assert!(c.fetch(&b.addr(), root, ANY, &mut |_| {}).await.is_err());
+
+    // A range in the middle, then the rest: only what is missing moves.
+    b.fetch_range(&a.addr(), root, ANY, 600_000..700_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        b.read_range(root, 600_000..700_000).await.unwrap(),
+        data[600_000..700_000]
+    );
+    let rest = b.fetch(&a.addr(), root, ANY, &mut |_| {}).await.unwrap();
+    assert!(rest.bytes < 900_000, "fetched again: {}", rest.bytes);
+    assert_eq!(b.read(root).await.unwrap(), data);
+
+    // A range past the end is nothing; one across the end stops there.
+    c.fetch_range(&a.addr(), root, ANY, 2_000_000..3_000_000, &mut |_| {})
+        .await
+        .unwrap();
+    c.fetch_range(&a.addr(), root, ANY, 990_000..3_000_000, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        c.read_range(root, 990_000..1_000_000).await.unwrap(),
+        data[990_000..]
+    );
+
+    // The size is checked before any range is asked for.
+    let d_dir = tempfile::tempdir().unwrap();
+    let d = node(&d_dir, 23, allow_all()).await;
+    let refused = d
+        .fetch_range(
+            &a.addr(),
+            root,
+            SizeLimit::Exactly(999_999),
+            0..10,
+            &mut |_| {},
+        )
+        .await;
+    assert_eq!(refused, Err(FetchError::WrongSize { actual: 1_000_000 }));
+    assert_eq!(d.local(root).await.unwrap().verified, vec![]);
+
+    for node in [a, b, c, d] {
+        node.shutdown().await;
+    }
+}

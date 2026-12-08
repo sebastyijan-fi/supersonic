@@ -342,6 +342,29 @@ pub trait BlobTransport: Send + Sync {
         on_progress: &mut (dyn FnMut(u64) + Send),
     ) -> impl Future<Output = Result<FetchStats, FetchError>> + Send;
 
+    /// Like [`BlobTransport::fetch`], for the bytes in `range` only (as far
+    /// as the blob goes): what a player asks for as it plays. The transport
+    /// may fetch a little more than asked, up to the boundaries of its
+    /// verification chunks. What is already held of the range is not
+    /// fetched again.
+    fn fetch_range(
+        &self,
+        peer: &PeerAddr,
+        root: Blake3Hash,
+        limit: SizeLimit,
+        range: std::ops::Range<u64>,
+        on_progress: &mut (dyn FnMut(u64) + Send),
+    ) -> impl Future<Output = Result<FetchStats, FetchError>> + Send;
+
+    /// Reads `range` of a blob from the local store. Fails unless every
+    /// byte of it is held (and so verified). For a player, which reads a
+    /// track while the rest of it is still on its way.
+    fn read_range(
+        &self,
+        root: Blake3Hash,
+        range: std::ops::Range<u64>,
+    ) -> impl Future<Output = Result<Vec<u8>, TransportError>> + Send;
+
     /// Stops serving and closes the store.
     fn shutdown(&self) -> impl Future<Output = ()> + Send;
 }

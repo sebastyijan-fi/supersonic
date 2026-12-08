@@ -106,7 +106,7 @@ async fn open_as(dir: &std::path::Path, clock: &TestClock, role: Option<Role>) -
     Node::open(NodeConfig {
         role,
         clock: clock.as_clock(),
-        gc_interval: std::time::Duration::from_millis(100),
+        gc_interval: common::collector_interval(),
         ..NodeConfig::new(dir)
     })
     .await

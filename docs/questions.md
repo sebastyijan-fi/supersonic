@@ -129,10 +129,7 @@ masters and encodes again.
   "listed by"; SQLite with FTS5 in the app; upcoming releases listed
   with audio locked.
 
-## 14. Do ALPNs take the `supersonic.zone` form too?
+## 14. Decided 2026-12-08
 
-Decided 2026-12-08: signed tags are `supersonic.zone/<name>/<version>`
-and app identifiers `zone.supersonic.*`, applied with the freeze. Not
-said: the ALPNs (`supersonic/holders/0` and the others), which are
-names on the wire and not signed. I propose the same form, so that
-there is one rule.
+Names on the wire take the `supersonic.zone/...` form too. On the
+freeze checklist.

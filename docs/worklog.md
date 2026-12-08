@@ -1043,3 +1043,30 @@ command line (the desktop app still runs on the mock).
   0025). The tests still run the collector every 100 ms, so it may
   show in CI again as `encode error ... NotFound`; that message now
   has a known cause.
+
+## 2026-12-08, twelfth session: answers, CI made trustworthy, links
+
+- **Recorded:** ADR 0027 accepted, with a list of what a person has to
+  listen for; names on the wire take the `supersonic.zone` form.
+- **CI no longer runs the collector in the tests' way.** Test nodes
+  collect every 120 s instead of every 100 ms: since the fix of the
+  eighth session a node does not need the collector to consider a
+  dropped blob gone, so no test waited for it (all pass unchanged).
+  The 100 ms regime, and the stress test that shows the race inside
+  iroh-blobs, moved to a new nightly workflow that is allowed to fail
+  and says why. Jobs in CI now time out after 30 minutes instead of
+  hanging.
+- **Links** (`docs/spec/links.md`, `core::link`): an ordinary `https`
+  URL on the origin, `/s/<origin key>` for an origin and
+  `/s/<origin key>/<artist id>/<release id>` for a release. The key is
+  in the link, so the app reaches the origin's node directly and makes
+  no HTTPS request; the same URL can later be the release's page.
+  Decided by me and flagged: the path prefix `/s/`, the key in the
+  path, a release named by artist id and release id (not by a manifest
+  hash, so that a link survives a new version), `udp=` for a port other
+  than 47800, which becomes the documented default. Parser with tests,
+  including text that is not a link and a property test.
+- **Not built:** anything that opens a link. A release link needs the
+  origin to answer "what is this release's manifest", which is the
+  catalogue protocol of ADR 0024; that comes first in the next slice,
+  and needs a new build on the server.

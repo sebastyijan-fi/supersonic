@@ -1,7 +1,6 @@
 # 0027 — Playback in the desktop app: native, in Rust
 
-- **Status:** proposed (the builder's call, as the architect asked;
-  recorded here for him to check)
+- **Status:** accepted by the architect, 2026-12-08. Not built.
 - **Date:** 2026-12-08
 - **Milestone:** the desktop app on the real node (roadmap, step 2b)
 - **Builds on:** ADR 0019 (the app on a contract), ADR 0020 (fetching a
@@ -92,6 +91,28 @@ platform.
   comparison with what ffmpeg decodes from the same file. That a
   device makes sound, and that it sounds right, is for a person to
   check.
+
+## What a person has to listen for
+
+I cannot hear, so the pull request that adds playback carries this
+list for the architect, and it is kept here:
+
+1. **Gapless:** an album whose tracks run into each other plays
+   through a track change with no gap, click or repeated moment.
+2. **Seek:** forwards and backwards, into a part not yet fetched and
+   into one that is; sound resumes at the place shown.
+3. **Pause and resume:** resumes exactly where it stopped, also after
+   minutes.
+4. **Track change:** next, previous, and choosing another track while
+   one plays; no burst of the old track.
+5. **Volume:** from silent to full without steps or distortion; the
+   same loudness between tracks of one album, and a comparable one
+   between albums.
+6. **Both bitrates:** 64 and 128 kbit/s both play, and the smaller one
+   sounds like the same music.
+7. **Running dry:** with the network cut in the middle of a track not
+   yet fetched, playback stops and says it is loading; it carries on
+   by itself when the network is back.
 
 ## Alternatives
 

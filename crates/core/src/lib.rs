@@ -20,6 +20,7 @@ pub mod fixed;
 pub mod holders;
 pub mod identity;
 pub mod keys;
+pub mod link;
 pub mod manifest;
 pub mod pairing;
 pub mod playback;

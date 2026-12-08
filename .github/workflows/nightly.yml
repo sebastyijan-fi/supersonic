@@ -1,0 +1,41 @@
+name: Nightly
+
+# What does not belong in the run every push gets: tests that are slow,
+# or that are known to fail now and then for a reason that is not ours to
+# fix today. Red here is information, not a gate.
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # iroh-blobs has a race between its collector and a fetch of a blob the
+  # collector is deleting (docs/worklog.md, 2026-12-08). Regular CI keeps
+  # the collector out of the tests' way; here it runs every 100 ms, as the
+  # tests used to. A failure with "encode error ... NotFound" is that
+  # race. It goes with the store of ADR 0025, and this job with it.
+  collector-stress:
+    name: collector stress (known iroh-blobs race; may fail)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: the stress test
+        run: cargo test --locked -p supersonic-net --test transfer -- --ignored stress_
+      - name: every node test with the collector running all the time
+        if: always()
+        env:
+          SUPERSONIC_STRESS_COLLECTOR: "1"
+        run: cargo test --locked -p supersonic-net -p supersonic-node

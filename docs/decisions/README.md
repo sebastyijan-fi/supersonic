@@ -32,4 +32,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0024](0024-catalogues-and-picks-lists.md) | Catalogues and picks lists instead of a central index | accepted |
 | [0025](0025-our-own-transfer-layer.md) | Our own transfer layer in place of iroh-blobs | accepted |
 | [0026](0026-fair-sharing-on-shared-origins.md) | Fair sharing on an origin that serves many artists | proposed |
-| [0027](0027-playback-in-the-desktop-app.md) | Playback in the desktop app: native, in Rust | proposed |
+| [0027](0027-playback-in-the-desktop-app.md) | Playback in the desktop app: native, in Rust | accepted |

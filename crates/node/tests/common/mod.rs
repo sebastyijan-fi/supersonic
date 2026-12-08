@@ -26,6 +26,23 @@ pub const RELEASE_AT: u64 = 1_800_000_000;
 pub const ARTIST_SEED: [u8; 32] = [42; 32];
 
 /// The recovery key that goes with the signing key from `seed`.
+/// How often a test node's store collects what was dropped.
+///
+/// Long by default. A node no longer needs the collector to consider a
+/// dropped blob gone, and iroh-blobs has a race between its collector and
+/// a fetch of a blob it is deleting (worklog, 2026-12-08), which a
+/// collector running all the time turned into tests that failed at random.
+/// `SUPERSONIC_STRESS_COLLECTOR=1` gives the 100 ms these tests used to
+/// run with; the nightly workflow sets it.
+#[allow(dead_code)]
+pub fn collector_interval() -> Duration {
+    if std::env::var_os("SUPERSONIC_STRESS_COLLECTOR").is_some() {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
 pub fn recovery_key(seed: [u8; 32]) -> SecretKey {
     SecretKey::from_seed(seed.map(|byte| !byte))
 }
@@ -108,7 +125,7 @@ pub async fn open_patient(dir: &Path, clock: &TestClock) -> Node {
     let clock = clock.0.clone();
     Node::open(NodeConfig {
         clock: Arc::new(move || Timestamp(clock.load(Ordering::SeqCst))),
-        gc_interval: Duration::from_millis(100),
+        gc_interval: collector_interval(),
         ..NodeConfig::new(dir)
     })
     .await
@@ -124,7 +141,7 @@ pub async fn open_rotating(dir: &Path, clock: &TestClock, key_rotation_secs: u64
         // Short, so that tests of failure do not wait long.
         connect_timeout: Duration::from_millis(1500),
         idle_timeout: Duration::from_millis(500),
-        gc_interval: Duration::from_millis(100),
+        gc_interval: collector_interval(),
         ..NodeConfig::new(dir)
     })
     .await

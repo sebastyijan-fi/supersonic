@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use supersonic_core::copy::{CopyState, LocalCopy, DEFAULT_REVOCATION_GRACE_SECS};
+use supersonic_core::feed::{self, Catalogue, FeedHead, FeedKind, SignedFeedHead};
 use supersonic_core::identity::{
     ArtistRecord, ChainError, EndorsementError, EndorsementList, ProfileOutcome, SignedGenesis,
     MAX_CHAIN_MESSAGE_BYTES,
@@ -228,6 +229,10 @@ pub enum NodeError {
     /// The release is revoked.
     #[error("the release has been revoked")]
     Revoked,
+    /// A catalogue could not be had from a server, or what it sent is
+    /// not its catalogue.
+    #[error("the server's catalogue: {0}")]
+    Catalogue(String),
     /// The manifest is older than one this node already holds for the
     /// release and can never be on air again. It is not kept.
     #[error("the manifest is superseded by a version this node already holds")]
@@ -297,6 +302,8 @@ pub struct Node<T: BlobTransport = IrohBlobs> {
     /// Files moved to `quarantine/` while starting.
     quarantined: Vec<PathBuf>,
     role: Role,
+    /// This node's network key, as the key that signs its catalogue.
+    feed_key: SecretKey,
 }
 
 /// How many pushed releases an origin fetches at once.
@@ -350,6 +357,9 @@ impl Node<IrohBlobs> {
         let early_clock = config.clock.clone();
         // And every announcement of, and lookup for, who holds what.
         let holder_state = state.clone();
+        // And every request for this node's catalogue.
+        let feed_state = state.clone();
+        let feed_key = SecretKey::from_seed(*node_key_seed);
         let holder_clock = config.clock.clone();
         let gate_clock = config.clock.clone();
         let status_clock = config.clock.clone();
@@ -371,6 +381,7 @@ impl Node<IrohBlobs> {
             holders: Arc::new(move |asker, request| {
                 locked(&holder_state).answer_holders(asker, request, holder_clock())
             }),
+            feeds: Arc::new(move |_, request| locked(&feed_state).answer_feed(request)),
             origin: Arc::new(move |asker, request| {
                 let mut state = locked(&origin_state);
                 let answer = state.answer_origin(asker, request, origin_clock());
@@ -413,6 +424,7 @@ impl Node<IrohBlobs> {
             clock: config.clock,
             quarantined,
             role,
+            feed_key,
         };
         // The endpoint is bound and the store is open. If loading fails,
         // release both rather than leave them behind a failed start.
@@ -562,7 +574,116 @@ impl<T: BlobTransport> Node<T> {
             }
         }
         self.quarantined = quarantined;
+        self.refresh_catalogue().await?;
         Ok(())
+    }
+
+    /// As an origin: brings the catalogue this node serves (ADR 0024) in
+    /// line with what it hosts. `true` if a new one was signed. Done at
+    /// start and whenever what a paired device asked for is done.
+    pub async fn refresh_catalogue(&self) -> Result<bool, NodeError> {
+        // Whoever is paired with an artist's device hosts for that
+        // artist, whatever it was started as. A node that never was has
+        // no catalogue.
+        let hosts = self.role == Role::Origin
+            || !self.state().paired_artists().is_empty()
+            || self.state().catalogue_root().is_some();
+        if !hosts || !self.state().take_hosted_changed() {
+            return Ok(false);
+        }
+        let body = self
+            .state()
+            .hosted()
+            .encode()
+            .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+        let root = Blake3Hash::of(&body);
+        let before = self.state().catalogue_root();
+        if before == Some(root) {
+            return Ok(false);
+        }
+        // The head last signed is kept, so that the sequence goes on
+        // counting after a restart, and does not move when nothing did.
+        let path = self.data_dir.join("catalogue.head");
+        let kept = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| SignedFeedHead::decode(&bytes).ok())
+            .filter(|head| head.head().key == self.feed_key.public());
+        self.transport.add_bytes(body.clone()).await?;
+        let (signed, new) = match kept {
+            Some(head) if head.head().body_root == root => (head, false),
+            kept => {
+                let sequence = kept.map_or(1, |head| head.head().sequence + 1);
+                let signed = SignedFeedHead::sign(
+                    &self.feed_key,
+                    FeedKind::Catalogue,
+                    sequence,
+                    self.now(),
+                    &body,
+                )
+                .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+                storage::write_atomic(&path, &signed.encode())?;
+                (signed, true)
+            }
+        };
+        self.state().set_catalogue(signed.encode(), root);
+        if let Some(before) = before {
+            self.transport.delete(&[before]).await?;
+        }
+        Ok(new)
+    }
+
+    /// Asks an origin for its catalogue: what it says it hosts. The head
+    /// must be signed by the origin's own key and the body must be the
+    /// one the head names; an older list than one already seen from that
+    /// origin is refused. Every entry is a hint: what a release is comes
+    /// from its manifest, fetched and verified as always.
+    pub async fn catalogue_of(
+        &self,
+        origin: &PeerAddr,
+    ) -> Result<(FeedHead, Catalogue), NodeError> {
+        let bad = |why: &str| NodeError::Catalogue(why.to_owned());
+        let request = feed::encode_request(FeedKind::Catalogue, &origin.id());
+        let answer = self
+            .transport
+            .feed(origin, request)
+            .await
+            .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+        let signed = SignedFeedHead::decode(&answer)
+            .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+        let head = signed.head().clone();
+        if head.kind != FeedKind::Catalogue || head.key != origin.id() {
+            return Err(bad("not signed by the server that was asked"));
+        }
+        // Our own catalogue is here already, and stays.
+        let own = self.state().catalogue_root() == Some(head.body_root);
+        if !own {
+            self.transport
+                .fetch(
+                    origin,
+                    head.body_root,
+                    SizeLimit::Exactly(head.body_size),
+                    &mut |_| {},
+                )
+                .await
+                .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+        }
+        let body = self.transport.read(head.body_root).await;
+        if !own {
+            self.transport.delete(&[head.body_root]).await?;
+        }
+        let body = body?;
+        signed
+            .check_body(&body)
+            .and_then(|()| Catalogue::decode(&body))
+            .map(|catalogue| (head.clone(), catalogue))
+            .map_err(|error| NodeError::Catalogue(error.to_string()))
+            .and_then(|read| {
+                if self.state().note_feed(head.key, head.sequence) {
+                    Ok(read)
+                } else {
+                    Err(bad("older than the list this server gave before"))
+                }
+            })
     }
 
     /// Brings a copy's verified marks in line with what the store holds.
@@ -1256,6 +1377,9 @@ impl<T: BlobTransport> Node<T> {
             fetch_lane(),
             fetch_lane()
         );
+        // Not only after work from the queue: a revocation is applied as
+        // it arrives.
+        self.refresh_catalogue().await?;
         Ok(done.0 + done.1 + done.2 + done.3 + done.4)
     }
 

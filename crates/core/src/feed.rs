@@ -576,7 +576,8 @@ mod tests {
 
     #[test]
     fn a_catalogue_out_of_order_or_over_a_limit_is_refused_both_ways() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Catalogue)>)> = vec![
+        type Change = Box<dyn Fn(&mut Catalogue)>;
+        let cases: Vec<(&str, Change)> = vec![
             ("artists out of order", Box::new(|c| c.artists.swap(0, 1))),
             (
                 "an artist twice",

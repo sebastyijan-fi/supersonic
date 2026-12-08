@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
+use supersonic_core::feed::{self, Catalogue, CatalogueArtist, CatalogueRelease, FeedKind};
 use supersonic_core::holders::{self, HolderTable, Request};
 use supersonic_core::identity::{
     ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
@@ -272,6 +273,14 @@ pub(crate) struct State {
     pushes: HashMap<(PublicKey, Blake3Hash), Push>,
     /// As an origin: a pairing made by the request just answered.
     new_pairing: Option<NewPairing>,
+    /// As an origin: the catalogue this node serves, as its signed head
+    /// and the root of its body.
+    catalogue: Option<(Vec<u8>, Blake3Hash)>,
+    /// Whether anything a catalogue is made from may have changed since
+    /// one was last made.
+    hosted_changed: bool,
+    /// The highest sequence seen of each catalogue read. In memory only.
+    feeds_seen: HashMap<PublicKey, u64>,
     /// What is waiting to be told to origins.
     to_tell: VecDeque<Tell>,
     revocation_grace_secs: u64,
@@ -306,6 +315,9 @@ impl State {
             fetching: HashSet::new(),
             pushes: HashMap::new(),
             new_pairing: None,
+            catalogue: None,
+            hosted_changed: true,
+            feeds_seen: HashMap::new(),
             to_tell: VecDeque::new(),
             revocation_grace_secs,
         }
@@ -337,6 +349,7 @@ impl State {
     }
 
     pub(crate) fn set_paired_device(&mut self, artist: ArtistId, device: PublicKey) {
+        self.hosted_changed = true;
         self.paired_devices.insert(artist, device);
     }
 
@@ -495,10 +508,82 @@ impl State {
 
     /// Takes back a pairing that could not be written down.
     pub(crate) fn undo_pairing(&mut self, pairing: &NewPairing) {
+        self.hosted_changed = true;
         match pairing.replaced {
             Some(device) => self.paired_devices.insert(pairing.artist, device),
             None => self.paired_devices.remove(&pairing.artist),
         };
+    }
+
+    /// As an origin: what this node hosts, as a catalogue lists it (ADR
+    /// 0024): for each artist it is paired with, the latest version of
+    /// each release that is not revoked and is held whole. A release
+    /// whose date has not come is listed too.
+    pub(crate) fn hosted(&self) -> Catalogue {
+        let mut artists = Vec::new();
+        for artist in self.paired_devices.keys() {
+            // Without a profile there is no name to list under.
+            let Some(profile) = self.artists.get(artist).and_then(ArtistRecord::head) else {
+                continue;
+            };
+            let releases = self
+                .records
+                .values()
+                .filter(|record| record.key().artist_id == *artist && !record.is_revoked())
+                .filter_map(|record| record.latest())
+                .filter(|manifest| self.holds_whole(manifest))
+                .map(|manifest| CatalogueRelease {
+                    release: manifest.key().release_id,
+                    manifest_hash: manifest.hash(),
+                    version: manifest.version(),
+                    release_at: manifest.release_at(),
+                    title: manifest.manifest().title.clone(),
+                    tags: Vec::new(),
+                })
+                .collect();
+            artists.push(CatalogueArtist {
+                artist: *artist,
+                name: profile.profile().name.clone(),
+                releases,
+            });
+        }
+        let mut catalogue = Catalogue { artists };
+        catalogue.sort();
+        catalogue
+    }
+
+    /// Whether what a catalogue is made from may have changed since
+    /// this was last asked.
+    pub(crate) fn take_hosted_changed(&mut self) -> bool {
+        std::mem::take(&mut self.hosted_changed)
+    }
+
+    /// The root of the body of the catalogue served now.
+    pub(crate) fn catalogue_root(&self) -> Option<Blake3Hash> {
+        self.catalogue.as_ref().map(|(_, root)| *root)
+    }
+
+    pub(crate) fn set_catalogue(&mut self, signed_head: Vec<u8>, body: Blake3Hash) {
+        self.catalogue = Some((signed_head, body));
+    }
+
+    /// Answers a request for a feed's head: this node's own catalogue,
+    /// and nothing else.
+    pub(crate) fn answer_feed(&self, request: &[u8]) -> Option<Vec<u8>> {
+        let (kind, key) = feed::decode_request(request).ok()?;
+        let (head, _) = self.catalogue.as_ref()?;
+        (kind == FeedKind::Catalogue && Some(key) == self.me).then(|| head.clone())
+    }
+
+    /// Notes a catalogue's sequence. `false`: a higher one was seen from
+    /// that key before, so this one is an old list.
+    pub(crate) fn note_feed(&mut self, key: PublicKey, sequence: u64) -> bool {
+        let seen = self.feeds_seen.entry(key).or_insert(sequence);
+        if sequence < *seen {
+            return false;
+        }
+        *seen = sequence;
+        true
     }
 
     /// Whether every rendition of every track of a manifest is held
@@ -576,6 +661,7 @@ impl State {
                 if let Some(offer) = self.offer.as_mut() {
                     offer.close();
                 }
+                self.hosted_changed = true;
                 let replaced = self.paired_devices.insert(artist, *asker);
                 self.work.push_back(OriginWork::Artist(offered));
                 self.new_pairing = Some(NewPairing {
@@ -1149,6 +1235,7 @@ impl State {
         offered: &ArtistRecord,
         now: Timestamp,
     ) -> Result<(ProfileOutcome, Rechecked), ChainError> {
+        self.hosted_changed = true;
         let artist = offered.artist_id();
         let list_before = self
             .artists
@@ -1323,6 +1410,7 @@ impl State {
         &mut self,
         manifest: SignedManifest,
     ) -> Result<(Applied, Vec<Anomaly>), Refused> {
+        self.hosted_changed = true;
         let key = manifest.key();
         let before = Self::named_in(self.records.get(&key));
         let applied = self
@@ -1403,6 +1491,7 @@ impl State {
         revocation: SignedRevocation,
         restoring: bool,
     ) -> Result<Revoked, Refused> {
+        self.hosted_changed = true;
         match self.revocation_standing(&revocation) {
             Err(Refused::NeedsEndorsements(_)) if restoring => {}
             standing => standing?,
@@ -1451,6 +1540,7 @@ impl State {
     /// of anything else.
     pub(crate) fn is_referenced(&self, root: &Blake3Hash) -> bool {
         self.is_endorsement_list(root)
+            || self.catalogue_root() == Some(*root)
             || self.records.values().any(|record| {
                 let mut manifests = record.manifests().iter();
                 manifests.any(|manifest| {
@@ -1504,6 +1594,7 @@ impl State {
     }
 
     pub(crate) fn put_copy(&mut self, copy: LocalCopy) {
+        self.hosted_changed = true;
         self.copies
             .insert((copy.manifest_hash(), copy.bitrate()), copy);
     }
@@ -1695,7 +1786,8 @@ impl State {
         if others.0 {
             return others.1;
         }
-        if self.is_endorsement_list(root) {
+        // This node's catalogue is public, like what it lists.
+        if self.is_endorsement_list(root) || self.catalogue_root() == Some(*root) {
             return true;
         }
         self.naming(root).any(|record| {

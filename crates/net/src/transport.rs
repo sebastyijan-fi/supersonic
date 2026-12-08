@@ -210,6 +210,11 @@ pub type HolderService = Arc<dyn Fn(&PeerAddr, &[u8]) -> Option<Vec<u8>> + Send 
 /// given as for [`HolderService`]. `None`: no answer.
 pub type OriginService = HolderService;
 
+/// Answers a request for the head of a signed feed
+/// (`supersonic_core::feed`) from a peer, given as for [`HolderService`].
+/// `None`: no such feed here.
+pub type FeedService = HolderService;
+
 /// What the local store holds of one blob.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalBlob {
@@ -373,6 +378,15 @@ pub trait BlobTransport: Send + Sync {
     /// Sends a peer one request on the origin protocol and returns its
     /// answer, undecoded: at most the largest answer core allows.
     fn origin_request(
+        &self,
+        peer: &PeerAddr,
+        request: Vec<u8>,
+    ) -> impl Future<Output = Result<Vec<u8>, FetchError>> + Send;
+
+    /// Asks a peer for the head of a signed feed and returns its answer,
+    /// undecoded and unverified: at most the largest signed head core
+    /// allows.
+    fn feed(
         &self,
         peer: &PeerAddr,
         request: Vec<u8>,

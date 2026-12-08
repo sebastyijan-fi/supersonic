@@ -26,6 +26,7 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
+use supersonic_core::feed;
 use supersonic_core::holders::{MAX_ANSWER_BYTES, MAX_REQUEST_BYTES};
 use supersonic_core::identity::MAX_CHAIN_MESSAGE_BYTES;
 use supersonic_core::pairing;
@@ -33,8 +34,9 @@ use supersonic_core::revocation::MAX_REVOCATION_BYTES;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 
 use crate::transport::{
-    ArtistSource, BlobTransport, FetchError, FetchStats, HolderService, LocalBlob, OriginService,
-    PeerAddr, RevocationAnswer, RevocationSource, ServeGate, SizeLimit, TransportError,
+    ArtistSource, BlobTransport, FeedService, FetchError, FetchStats, HolderService, LocalBlob,
+    OriginService, PeerAddr, RevocationAnswer, RevocationSource, ServeGate, SizeLimit,
+    TransportError,
 };
 
 /// Default limit on the time to establish a connection to a peer.
@@ -77,6 +79,11 @@ const HOLDERS_ALPN: &[u8] = b"supersonic/holders/0";
 /// per stream, answered on the same stream; both are the messages of
 /// `supersonic_core::pairing`.
 const ORIGIN_ALPN: &[u8] = b"supersonic/origin/0";
+
+/// Our own protocol for asking a peer for the head of a signed feed
+/// (ADR 0024): one request per stream, answered on the same stream; both
+/// are the messages of `supersonic_core::feed`. The body is a blob.
+const FEED_ALPN: &[u8] = b"supersonic/feed/0";
 
 /// Most connections kept open for reuse.
 const MAX_CACHED_CONNECTIONS: usize = 32;
@@ -122,6 +129,9 @@ pub struct IrohBlobsConfig {
     pub holders: HolderService,
     /// Answers the origin protocol. By default nothing is answered.
     pub origin: OriginService,
+    /// Answers a request for a feed's head. By default nothing is
+    /// answered.
+    pub feeds: FeedService,
     /// Limit on the time to establish a connection.
     pub connect_timeout: Duration,
     /// Limit on how long a peer may send nothing before it is given up on.
@@ -151,6 +161,7 @@ impl IrohBlobsConfig {
             artists: Arc::new(|_| None),
             holders: Arc::new(|_, _| None),
             origin: Arc::new(|_, _| None),
+            feeds: Arc::new(|_, _| None),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             online_timeout: DEFAULT_ONLINE_TIMEOUT,
@@ -462,6 +473,10 @@ impl IrohBlobs {
             .accept(
                 ORIGIN_ALPN,
                 ServiceHandler(config.origin, pairing::MAX_REQUEST_BYTES),
+            )
+            .accept(
+                FEED_ALPN,
+                ServiceHandler(config.feeds, feed::MAX_REQUEST_BYTES),
             )
             .spawn();
         Ok(Self {
@@ -1017,6 +1032,11 @@ impl BlobTransport for IrohBlobs {
         request: Vec<u8>,
     ) -> Result<Vec<u8>, FetchError> {
         self.ask(peer, ORIGIN_ALPN, request, pairing::MAX_ANSWER_BYTES)
+            .await
+    }
+
+    async fn feed(&self, peer: &PeerAddr, request: Vec<u8>) -> Result<Vec<u8>, FetchError> {
+        self.ask(peer, FEED_ALPN, request, feed::MAX_SIGNED_HEAD_BYTES)
             .await
     }
 

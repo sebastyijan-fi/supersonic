@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use supersonic_core::types::Blake3Hash;
 
-use supersonic_core::types::{PublicKey, ReleaseId, ReleaseKey};
+use supersonic_core::types::{PublicKey, ReleaseId, ReleaseKey, Timestamp};
 use supersonic_net::testing::{Misbehaviour, RawPeer};
 use supersonic_net::{
     BlobTransport, FetchError, IrohBlobs, IrohBlobsConfig, PeerAddr, RevocationAnswer, ServeGate,
@@ -282,7 +282,7 @@ async fn a_peer_answers_what_it_knows_about_a_revocation() {
             }
             match source.lock().unwrap().clone() {
                 Some(bytes) => RevocationAnswer::Revoked(bytes),
-                None => RevocationAnswer::NoneKnown,
+                None => RevocationAnswer::NoneKnown(Timestamp(777)),
             }
         }),
         ..IrohBlobsConfig::new(dir_a.path().join("blobs"), [10; 32], allow_all())
@@ -291,23 +291,26 @@ async fn a_peer_answers_what_it_knows_about_a_revocation() {
     .unwrap();
     let b = node(&dir_b, 11, allow_all()).await;
 
-    assert_eq!(b.revocation(&a.addr(), revoked).await, Ok(None));
+    assert_eq!(
+        b.revocation(&a.addr(), revoked).await,
+        Ok(RevocationAnswer::NoneKnown(Timestamp(777)))
+    );
     // The answer is the peer's, asked for every time.
     *known.lock().unwrap() = Some(b"signed revocation bytes".to_vec());
     assert_eq!(
         b.revocation(&a.addr(), revoked).await,
-        Ok(Some(b"signed revocation bytes".to_vec()))
+        Ok(RevocationAnswer::Revoked(
+            b"signed revocation bytes".to_vec()
+        ))
     );
     // A peer that cannot say is not a "none": silence is not evidence.
-    let cannot_say = b.revocation(&a.addr(), key(8)).await;
-    assert!(
-        matches!(cannot_say, Err(FetchError::Unavailable(_))),
-        "{cannot_say:?}"
+    assert_eq!(
+        b.revocation(&a.addr(), key(8)).await,
+        Ok(RevocationAnswer::CannotSay)
     );
-    let cannot_say = a.revocation(&b.addr(), revoked).await;
-    assert!(
-        matches!(cannot_say, Err(FetchError::Unavailable(_))),
-        "{cannot_say:?}"
+    assert_eq!(
+        a.revocation(&b.addr(), revoked).await,
+        Ok(RevocationAnswer::CannotSay)
     );
 
     // A peer that does not speak the protocol, and one that is gone, give

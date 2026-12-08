@@ -19,8 +19,8 @@ use supersonic_core::copy::{CopyState, LocalCopy};
 use supersonic_core::manifest::{SignedManifest, MAX_MANIFEST_BYTES};
 use supersonic_core::release::Anomaly;
 use supersonic_core::revocation::SignedRevocation;
-use supersonic_core::types::{Blake3Hash, ReleaseKey};
-use supersonic_net::{BlobTransport, FetchError, PeerAddr, SizeLimit};
+use supersonic_core::types::{Blake3Hash, ReleaseKey, Timestamp};
+use supersonic_net::{BlobTransport, FetchError, PeerAddr, RevocationAnswer, SizeLimit};
 
 use crate::{Node, NodeError};
 
@@ -196,13 +196,14 @@ impl<T: BlobTransport> Session<'_, T> {
     }
 
     /// Asks the sources, in order, what they know about a revocation of
-    /// `release`, until one answers. `Ok(None)`: a source said it knows of
-    /// none. `Ok(Some(_))`: a source handed over a valid revocation of this
-    /// very release. `Err(())`: nobody answered, which is not an answer.
+    /// `release`, until one answers. `Ok(Ok(as_of))`: a source said none
+    /// was known as of then. `Ok(Err(_))`: a source handed over a valid
+    /// revocation of this very release. `Err(())`: nobody could say, which
+    /// is not an answer.
     async fn revocation_status(
         &mut self,
         release: ReleaseKey,
-    ) -> Result<Option<SignedRevocation>, ()> {
+    ) -> Result<Result<Timestamp, SignedRevocation>, ()> {
         for index in 0..self.sources.len() {
             if matches!(self.sources[index].outcome, SourceOutcome::Rejected(_)) {
                 continue;
@@ -210,14 +211,15 @@ impl<T: BlobTransport> Session<'_, T> {
             let peer = self.sources[index].peer.clone();
             let source = &mut self.sources[index];
             match self.transport.revocation(&peer, release).await {
-                Ok(None) => {
+                Ok(RevocationAnswer::NoneKnown(as_of)) => {
                     if source.outcome == SourceOutcome::Unused {
                         source.outcome = SourceOutcome::Ok;
                     }
-                    return Ok(None);
+                    return Ok(Ok(as_of));
                 }
-                Ok(Some(bytes)) => match SignedRevocation::decode(&bytes) {
-                    Ok(revocation) if revocation.key() == release => return Ok(Some(revocation)),
+                Ok(RevocationAnswer::CannotSay) => {}
+                Ok(RevocationAnswer::Revoked(bytes)) => match SignedRevocation::decode(&bytes) {
+                    Ok(revocation) if revocation.key() == release => return Ok(Err(revocation)),
                     // Not a revocation, or one of something else: a peer
                     // answering with that is not asked again.
                     _ => {
@@ -305,19 +307,19 @@ impl<T: BlobTransport> Node<T> {
         //    anything is fetched, played or served on its account, a source
         //    is asked what it knows. A source that holds the revocation
         //    hands it over, and the takedown reaches this node along with
-        //    the manifest. A source that says it knows of none is this
-        //    node's revocation check, until signed status statements exist
+        //    the manifest. A source that says none was known as of some time
+        //    gives this node a revocation check of that age, not a new one, until signed status statements exist
         //    (ADR 0014). No answer from anyone is not a check: the grace
         //    period keeps running. What is already on disk is never asked.
         let status = session.revocation_status(manifest.key()).await;
-        if let Ok(Some(revocation)) = &status {
+        if let Ok(Err(revocation)) = &status {
             self.apply_revocation(revocation).await?;
             return Err(NodeError::Revoked);
         }
         let revocation_checked = status.is_ok();
-        if revocation_checked {
+        if let Ok(Ok(as_of)) = status {
             self.state()
-                .note_revocation_check(manifest.key(), self.now());
+                .note_revocation_check(manifest.key(), as_of, self.now());
         }
 
         // 3. The copy: the one already kept, or a new one that carries over

@@ -97,14 +97,18 @@ answer with one of:
 - **the signed revocation**, if it holds one. A peer that holds a
   revocation MUST hand it over when asked, and MUST still serve the
   release's manifest;
-- **none known**, only if it can vouch for that: it holds the artist's key,
-  or its own revocation check of the release is fresh;
+- **none known as of T**, only if it can vouch for that. A peer holding
+  the artist's key answers with the present time. Any other peer answers
+  with the T of the answer it was itself given, unchanged, and only while
+  that is fresh;
 - **cannot say**, in every other case.
 
 A peer that obtains a manifest MUST ask a source before it plays, serves or
 fetches anything else of the release. If it receives a valid revocation of
-that release it applies it. "None known" from a source is its revocation
-check for that release. "Cannot say", no answer, an invalid answer and data
+that release it applies it. "None known as of T" from a source gives it a
+revocation check of time T (or the present, if T is later), unless it
+already holds a newer one. So every check traces back to the origin, and
+peers cannot renew a check by asking each other. "Cannot say", no answer, an invalid answer and data
 the peer already holds MUST NOT count as a check, and a check whose age
 cannot be established (its timestamp is later than the present) is stale.
 
@@ -131,7 +135,8 @@ The current implementation uses the iroh-blobs get protocol over iroh
 bao-encoded data for the requested ranges. The revocation question is a
 second protocol on the same endpoint: a 48-byte request (artist key,
 release id) answered with one byte (0 none known, 1 revoked, 2 cannot say)
-followed, for 1, by the signed revocation. This sits behind a transport
+followed, for 0, by T as 8 bytes big-endian and, for 1, by the signed
+revocation. This sits behind a transport
 trait and may be replaced by a Supersonic-defined protocol before launch
 (ADR 0010). Until then the wire format is not part of this specification.
 

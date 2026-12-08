@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey};
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseKey, Timestamp};
 
 /// Most addresses (socket addresses plus relays) in one [`PeerAddr`].
 pub const MAX_PEER_ADDRS: usize = 16;
@@ -172,9 +172,11 @@ pub type ServeGate = Arc<dyn Fn(&Blake3Hash) -> bool + Send + Sync>;
 pub enum RevocationAnswer {
     /// The node holds a revocation: these are its signed bytes.
     Revoked(Vec<u8>),
-    /// The node knows of none and can vouch for that: it is the artist's
-    /// origin, or its own revocation check of the release is fresh.
-    NoneKnown,
+    /// The node knows of none, as of the given time: now if it is the
+    /// artist's origin, otherwise the time its own answer was good as of.
+    /// The time is passed on unchanged, so an answer ages as it travels
+    /// from peer to peer and cannot be renewed by peers asking each other.
+    NoneKnown(Timestamp),
     /// The node cannot say: it does not know the release, or its own check
     /// has gone stale. Not evidence of anything.
     CannotSay,
@@ -301,16 +303,14 @@ pub trait BlobTransport: Send + Sync {
     ) -> impl Future<Output = Result<(), TransportError>> + Send;
 
     /// Asks a peer, now, whether it holds a revocation of `release`.
-    /// `Ok(None)` is the peer's own statement that it knows of none and can
-    /// vouch for that; `Ok(Some(bytes))` is a signed revocation, not yet
-    /// verified: the caller decodes and checks it. A peer that cannot say
-    /// is [`FetchError::Unavailable`]. A real exchange with the peer every
-    /// time: nothing held locally can answer it.
+    /// A revocation in the answer is not yet verified: the caller decodes
+    /// and checks it. A real exchange with the peer every time: nothing
+    /// held locally can answer it.
     fn revocation(
         &self,
         peer: &PeerAddr,
         release: ReleaseKey,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, FetchError>> + Send;
+    ) -> impl Future<Output = Result<RevocationAnswer, FetchError>> + Send;
 
     /// Fetches whatever is still missing of a blob from one peer, verifying
     /// as it goes. The blob's size is established and checked against

@@ -101,9 +101,10 @@ Not the statements, and not the profile. What exists is the unsigned
 stand-in over which statements will later travel (ADR 0012):
 
 - A peer asks a source "do you hold a revocation of this release?" The
-  source hands over the revocation if it has one, says "none known" only if
-  it can vouch (it is the artist's origin, or was itself told so within the
-  grace period), and otherwise says it cannot say.
+  source hands over the revocation if it has one, says "none known as of T"
+  only if it can vouch (the artist's origin as of now; anyone else passing
+  on, unchanged, the T it was given, while that is fresh), and otherwise
+  says it cannot say. This is a statement's `as_of` without the signature.
 - So a revocation already travels with the manifest: a node that holds one
   gives it to whoever asks about the release.
 

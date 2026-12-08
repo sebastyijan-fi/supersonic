@@ -88,10 +88,21 @@ impl State {
         self.authorities.insert(artist);
     }
 
-    /// Records that a remote peer has just answered that it knows of no
-    /// revocation of `release`.
-    pub(crate) fn note_revocation_check(&mut self, release: ReleaseKey, now: Timestamp) {
-        self.last_checks.insert(release, now);
+    /// Records a remote peer's answer that no revocation of `release` was
+    /// known as of `as_of`. An older answer never replaces a newer one, and
+    /// an answer from the future counts as from `now`.
+    pub(crate) fn note_revocation_check(
+        &mut self,
+        release: ReleaseKey,
+        as_of: Timestamp,
+        now: Timestamp,
+    ) {
+        let as_of = as_of.min(now);
+        let held = self.last_checks.entry(release).or_insert(as_of);
+        // A held check stamped after the present is of unknown age.
+        if *held > now || *held < as_of {
+            *held = as_of;
+        }
     }
 
     /// Applies a manifest to its release's record. Returns the record's
@@ -142,9 +153,10 @@ impl State {
     /// What this node tells a peer that asks about a revocation of
     /// `release`. It hands over the revocation if it holds one. It says
     /// "none known" only when it can vouch for that: it is the artist's
-    /// origin, or a remote peer told it so within the grace period.
-    /// Otherwise it cannot say, so that a stale "none" is never passed
-    /// from peer to peer for ever.
+    /// origin (as of now), or it holds an answer that is still fresh (as of
+    /// that answer's own time, passed on unchanged). Otherwise it cannot
+    /// say. So every "none known" traces back to an origin within the
+    /// grace period, however many peers it passed through.
     pub(crate) fn revocation_answer(
         &self,
         release: &ReleaseKey,
@@ -156,10 +168,14 @@ impl State {
         if let Some(revocation) = record.revocation() {
             return RevocationAnswer::Revoked(revocation.as_bytes().to_vec());
         }
-        if !record.manifests().is_empty() && self.context(record, now).revocation_check_is_fresh() {
-            RevocationAnswer::NoneKnown
-        } else {
-            RevocationAnswer::CannotSay
+        let context = self.context(record, now);
+        match context.last_revocation_check {
+            Some(as_of)
+                if !record.manifests().is_empty() && context.revocation_check_is_fresh() =>
+            {
+                RevocationAnswer::NoneKnown(as_of)
+            }
+            _ => RevocationAnswer::CannotSay,
         }
     }
 

@@ -54,14 +54,19 @@ Anything the node cannot place in a release is refused.
   of the release (`BlobTransport::revocation`, which always asks the peer).
   There are three answers:
   - the signed revocation, which the asker verifies and applies;
-  - "none known", which is the asker's revocation check;
+  - "none known as of T", which gives the asker a check of time T;
   - "cannot say", which is no check.
   Reading local data never counts. No answer means no check, and the grace
   period keeps running.
-- A node answers "none known" only when it can vouch: it holds the artist's
-  key, or its own check of that release is fresh. Otherwise it cannot say.
-  Without this a "none known" could be passed between peers for ever with
-  nobody having heard from the origin.
+- A node answers "none known" only when it can vouch. One holding the
+  artist's key answers as of now. Any other passes on the time of the
+  answer it holds, unchanged, while that is fresh; otherwise it cannot
+  say. If an answer were stamped with the time it was received, two peers
+  asking each other would stay fresh for ever with nobody having heard
+  from the origin.
+- **Consequence:** a peer serves a release only for one grace period after
+  the origin's word last reached it, directly or through peers. Nothing
+  yet asks again on its own; a node refreshes only when it fetches.
 - **Manifests are served without a check**, also for a revoked release. A
   manifest is metadata, whoever receives it asks about a revocation before
   playing or serving, and a node that holds the revocation hands it over.

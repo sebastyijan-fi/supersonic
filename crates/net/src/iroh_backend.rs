@@ -25,7 +25,7 @@ use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash};
 use n0_future::StreamExt;
 use supersonic_core::revocation::MAX_REVOCATION_BYTES;
-use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey};
+use supersonic_core::types::{Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
 
 use crate::transport::{
     BlobTransport, FetchError, FetchStats, LocalBlob, PeerAddr, RevocationAnswer, RevocationSource,
@@ -41,8 +41,9 @@ pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Our own protocol for asking a peer about a revocation, on plain iroh
 /// streams. One request per stream: the 32-byte artist key and the 16-byte
-/// release id. The answer is one byte: 0 for "none known", 1 followed by
-/// the signed revocation, or 2 for "cannot say".
+/// release id. The answer is one byte: 0 for "none known" followed by the
+/// time that is good as of (8 bytes, big-endian seconds), 1 followed by the
+/// signed revocation, or 2 for "cannot say".
 const STATUS_ALPN: &[u8] = b"supersonic/revocation-status/0";
 const STATUS_REQUEST_LEN: usize = 48;
 
@@ -142,7 +143,7 @@ impl ProtocolHandler for StatusHandler {
             };
             let answer = match (self.0)(&release) {
                 RevocationAnswer::Revoked(revocation) => [&[1u8][..], &revocation].concat(),
-                RevocationAnswer::NoneKnown => vec![0],
+                RevocationAnswer::NoneKnown(as_of) => [&[0u8][..], &as_of.0.to_be_bytes()].concat(),
                 RevocationAnswer::CannotSay => vec![2],
             };
             send.write_all(&answer).await.ok();
@@ -468,7 +469,7 @@ impl BlobTransport for IrohBlobs {
         &self,
         peer: &PeerAddr,
         release: ReleaseKey,
-    ) -> Result<Option<Vec<u8>>, FetchError> {
+    ) -> Result<RevocationAnswer, FetchError> {
         let connection = self.connection(peer, STATUS_ALPN).await?;
         let exchange = async {
             let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
@@ -495,11 +496,18 @@ impl BlobTransport for IrohBlobs {
             }
         };
         match answer.split_first() {
-            Some((0, [])) => Ok(None),
-            Some((1, revocation)) if !revocation.is_empty() => Ok(Some(revocation.to_vec())),
-            Some((2, [])) => Err(FetchError::Unavailable(
-                "the peer cannot say whether the release is revoked".into(),
-            )),
+            Some((0, as_of)) => match <[u8; 8]>::try_from(as_of) {
+                Ok(as_of) => Ok(RevocationAnswer::NoneKnown(Timestamp(u64::from_be_bytes(
+                    as_of,
+                )))),
+                Err(_) => Err(FetchError::Tampered(
+                    "not an answer to a revocation query".into(),
+                )),
+            },
+            Some((1, revocation)) if !revocation.is_empty() => {
+                Ok(RevocationAnswer::Revoked(revocation.to_vec()))
+            }
+            Some((2, [])) => Ok(RevocationAnswer::CannotSay),
             _ => Err(FetchError::Tampered(
                 "not an answer to a revocation query".into(),
             )),

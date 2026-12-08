@@ -548,44 +548,56 @@ async fn the_same_audio_under_two_artist_keys_is_noted_and_still_served() {
     }
 }
 
-/// A peer whose own revocation check has gone stale does not vouch for a
-/// release: a "none known" must never be passed from peer to peer for ever.
+/// "None known" is only as fresh as the origin's word behind it. A peer
+/// passes on the time its answer is good as of, so peers asking each other
+/// cannot keep a release fresh, and a peer whose answer has gone stale
+/// cannot say anything.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_peer_with_a_stale_check_does_not_vouch_for_a_release() {
+async fn peers_cannot_renew_each_others_revocation_checks() {
     let tmp = tempfile::tempdir().unwrap();
-    let clock = TestClock::at(RELEASE_AT + 10);
+    let start = RELEASE_AT + 10;
+    let clock = TestClock::at(start);
     let release = make_release(&tmp.path().join("src"), RELEASE_AT);
     let hash = release.manifest.hash();
     let a = origin(&tmp.path().join("a"), &clock, &release).await;
     let b = open(&tmp.path().join("b"), &clock).await;
     let c = open(&tmp.path().join("c"), &clock).await;
+    let d = open(&tmp.path().join("d"), &clock).await;
     b.fetch(hash, &[a.addr()], 128_000, &mut |_| {})
         .await
         .unwrap();
-    // While b's check is fresh, it vouches, and c's check counts.
+
+    // An hour before b's answer runs out, c gets it from b, and b asks c
+    // back. Both have "checked" just now, but only with each other.
+    clock.set(start + DEFAULT_REVOCATION_GRACE_SECS - 3600);
     let report = c
         .fetch(hash, &[b.addr()], 128_000, &mut |_| {})
         .await
         .unwrap();
     assert!(report.revocation_checked);
     assert_eq!(report.state, CopyState::Playable);
+    b.fetch(hash, &[c.addr()], 128_000, &mut |_| {})
+        .await
+        .unwrap();
 
-    // A grace period later neither has heard from the origin. b cannot
-    // say, so c's check is not refreshed: c may still play what it has,
-    // but serves none of it.
-    clock.set(RELEASE_AT + 10 + DEFAULT_REVOCATION_GRACE_SECS + 1);
+    // Two hours on, the origin's word is over a grace period old. Neither
+    // serves, and neither can say: they may still play what they hold.
+    clock.set(start + DEFAULT_REVOCATION_GRACE_SECS + 3600);
+    for stale in [&b, &c] {
+        assert!(d
+            .fetch(hash, &[stale.addr()], 128_000, &mut |_| {})
+            .await
+            .is_err());
+    }
     let report = c
         .fetch(hash, &[b.addr()], 128_000, &mut |_| {})
         .await
         .unwrap();
     assert!(!report.revocation_checked);
-    let d = open(&tmp.path().join("d"), &clock).await;
-    assert!(d
-        .fetch(hash, &[c.addr()], 128_000, &mut |_| {})
-        .await
-        .is_err());
+    assert_eq!(report.state, CopyState::Playable);
+
     // The origin can always say; once c has asked it, c serves again and
-    // vouches in turn.
+    // passes the answer on.
     let report = c
         .fetch(hash, &[a.addr()], 128_000, &mut |_| {})
         .await

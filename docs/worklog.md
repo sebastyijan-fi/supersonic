@@ -3,7 +3,138 @@
 Short entries, newest last, written while working. The report for the
 architect goes at the top when a session ends.
 
-## Report: autonomous session of 2026-12-08
+## Report: second session of 2026-12-08
+
+Everything below is on `main` unless it says otherwise. The entries
+under "2026-12-08, second session" further down are the trail.
+
+### What was decided, and what I did with it
+
+| Decision | Done |
+|---|---|
+| ADR 0021: one device key, rotated weekly | Built, merged (PR #9). The key is replaced when a node **starts** and finds it a week old; a node that never restarts never rotates. Origins, paired nodes and nodes holding an artist's key keep theirs. `docs/privacy.md` says what stays linkable. |
+| ADR 0022: pairing and early delivery, also to mirrors | Accepted, spec reworded (`origin.md` section 4), mirrors tested, merged (PR #10). |
+| 64 kbit/s: no measures | Recorded in ADR 0020. |
+| Remaining questions: my recommendations | 1: `name` is a required profile field (**PR #13, see below**). 2: as implemented. 3: SLIP-39 confirmed, not built. 4: `rotate` and `recover` built. |
+
+### Fix first
+
+- **CI** runs on every push and every pull request (PR #8).
+- **Fuzzing** ran for the first time: seven targets, five minutes each,
+  no finding. Two new targets (holders and pairing codecs).
+- **Announcers are checked** (PR #11): an origin asks each announcer for
+  a chunk at a random place and verifies it before listing it; a
+  listener reports a holder that gave nothing and the origin checks it
+  again; limits per key. *What it does not stop* is in `threats.md`: a
+  node that keeps the last 16 KiB of each track passes, and costs each
+  listener one failed request.
+
+### Over a real network (PR #12)
+
+Built: `--port` and `--public-address`; `supersonic rotate`, `recover`,
+`rename`, `server` (`--json` for the app); `deploy/install.sh` (system
+user, hardened systemd unit, ufw rule, daily updater, `--rollback`,
+`--uninstall`); a Dockerfile; a release workflow; the runbook.
+
+**Run on your VPS**, which you allowed: installed, paired with a
+throwaway identity from this machine, two test releases pushed (one
+dated tomorrow), a listener served by the VPS with the artist's node
+off, the future release withheld, restart, revocation, re-install,
+rollback. Then I deleted the test data. **The server is running,
+unpaired, waiting for your identity**: `supersonic-pairing-code` on it
+gives the command to run on your machine. The runbook
+(`docs/runbook-first-deployment.md`) is written for you and ends with
+the exact list of what was and was not tried.
+
+Running it found a bug that the tests had not: after a key rotation the
+server did not get the endorsement list and stopped serving everything
+the old key had signed. Fixed, with a regression test.
+
+### Decisions I made that you should check
+
+1. **Three additions to wire formats**: `Report` on the holders
+   protocol; `Health` and `Endorsements` on the origin protocol.
+2. **The profile's encoding changed** (PR #13): `name` is key 12 and the
+   later keys moved up. Done now because a profile signed before the
+   change would not decode after it, and no real profile exists yet.
+3. **`pair` adds the server to the profile's `origins`** by itself.
+4. **The installer does not turn a firewall on** that was off (yours is
+   off). It adds the rule; `--enable-firewall` turns ufw on, allowing
+   SSH first.
+5. **Updates trust GitHub**: the daily updater takes the latest release
+   and checks it against a checksum from the same release. Nothing is
+   signed. There is no release yet, so today it does nothing. **Pushing
+   a `v*` tag publishes binaries; I have not pushed one.**
+6. **A check that fails once is tried again** before a holder is
+   dropped, and a failed holder is left alone for ten minutes.
+7. **Rotation at start only** (ADR 0021, "As implemented").
+8. Default port: UDP 47800.
+
+### Not verified, and known gaps
+
+- **`push` needs the server to reach the artist's machine.** Both test
+  machines had public addresses. Behind a home router it should work
+  over the connection the machine has just opened, and has not been
+  tried. This is the first thing to try from your desktop.
+- **Listeners behind a router are not listed as holders**: the server
+  cannot reach them to check them. Across the internet, listener to
+  listener, nothing has run; it needs relays.
+- No `supersonic` command plays a track the way the app will
+  (`Node::play`), so lookup, announcing and checking have run between
+  real nodes only on loopback.
+- One unexplained flaky test (see the trail).
+- The Docker image was run locally, not on a server. IPv6 untried. No
+  update from a real release has happened.
+- `recover` builds on the newest profile the node holds, also if a
+  thief signed it.
+- Not built: unpairing; withdrawing on deletion; renewing announcements
+  on a timer; withholding protection for profiles; storage and upload
+  caps; pinning; the desktop app on the real node.
+
+### Open for you
+
+- ADR 0023 (static web origins, proposed) asks two questions about
+  playing without a fresh revocation check.
+- Whether to publish a release (item 5 above).
+- `docs/questions.md` has nothing else open.
+
+### What I would do next
+
+1. You: pair your desktop with the VPS and push a release, by the
+   runbook. If `push` fails from behind your router, that is the next
+   thing to fix.
+2. A `play` command, then two listeners across the internet with
+   relays, so that the mesh is tried for real.
+3. The desktop app on the real node (`Node::play`, `read_track`,
+   `origin_health` are what it calls).
+4. Renew announcements on the refresh timer; unpairing.
+
+### Roadmap excerpt
+
+**Product decisions** (accepted 2026-12-08; unchanged):
+
+| Decision | Status in the code |
+|---|---|
+| Free launch; settlement stays a spec | Nothing built, as decided. |
+| No listening history on the server | Nothing collects plays. |
+| Free accounts | Not started (M5). |
+| The service hosts no audio and no artwork | Holds. ADR 0023 keeps it: a static host is the artist's. |
+| The artist's own VPS origin is the primary path | Built, installed and run on a VPS with a test identity. No published release of the software yet. |
+| Durability behind origins: patron pinning | Not started. Paired mirrors exist. |
+| The desktop app is a listener node | UI on a mock (ADR 0019); not yet on the real node. |
+
+**Milestones:**
+
+| Milestone | Status |
+|---|---|
+| M1: formats, signing, state machines | Done. `name` added to the profile (PR #13). |
+| M2: two nodes, verified transfer | Done. "Batch later" review items still open. |
+| M3: simulator | Done; follow-up runs done. |
+| M4: protocol | **Mostly done.** On `main`: ranged fetch, window then burst, prefetch, incomplete copies, holder lookup with checked announcers, hybrid start, mirrors, remembered holders, weekly device keys, origins without keys, pairing, rotation and recovery commands, installer. Open: revocation set reconciliation, signed checkpoints, peer selection, eclipse resistance, withholding protection, patron pinning, relayed listener-to-listener transfer. |
+| M5: accounts, index, verification, blocklist, fingerprint check | Not started. |
+| M6 and later | Not started. |
+
+## Report: first autonomous session of 2026-12-08
 
 Written at the end of the session. The entries below it are the trail.
 

@@ -31,13 +31,15 @@ reached the builder when they were made.
    it: the questions in `docs/questions.md` (the artist's name as a real
    field; the recovery key as SLIP-39 words), rotation and recovery
    commands in the clients, and withholding protection, which is M4.
-3. In progress (2026-12-08). Merged: fetching a track as it plays
-   (window, then burst), the next track's prefetch, and serving
-   incomplete copies (ADR 0020, points 2 to 4). Built and waiting for a
-   decision, on branches: holder lookup through the origin (PR #4;
-   per-artist device identifiers are open, ADR 0021 proposed) and
-   `supersonic origin` with pairing (PR #6; ADR 0022 proposed). See the
-   report at the top of `docs/worklog.md`.
+3. Done (2026-12-08), all on `main`: the decisions of ADR 0020 (lookup
+   through the origin with checked announcers, hybrid start, mirrors,
+   fetching as a track plays, incomplete copies), a device key rotated
+   weekly (ADR 0021), `supersonic origin` with pairing (ADR 0022), key
+   rotation and recovery commands, an installer and a runbook, and a
+   first run on the architect's VPS with a test identity. Still to come
+   of this item: the architect's own identity and music on that server;
+   the desktop app on the real node; storage and upload caps; pinning.
+   See the report at the top of `docs/worklog.md`.
 
    M4: the decisions of ADR 0020, then `supersonic origin` with pairing
    (requirements in the table above). The aim is one working path end to
@@ -57,9 +59,9 @@ reached the builder when they were made.
 | 64 kbit/s | No extra measures. Both renditions are kept; revisit with real usage data. |
 | Remaining questions | The engineer's recommendations stand unless they change a product decision. |
 
-**Fix first:** CI on every pull request and branch push (done); the fuzz
-workflow run once, with targets for the two new codecs; an origin lists
-no holder it has not checked.
+**Fix first (all done):** CI on every pull request and branch push; the
+fuzz workflow run once, with targets for the two new codecs; an origin
+lists no holder it has not checked.
 
 **Next goal: Supersonic over a real network.** The architect's VPS runs
 `supersonic origin`, paired with his desktop, serving his own music to a
@@ -68,8 +70,12 @@ fresh Debian or Ubuntu VPS (system user, systemd unit, firewall rules,
 updates of supersonic itself) and a Docker image; a public-address mode
 for origins; a runbook for the first deployment; CLI commands to rotate
 and recover an artist key; health output the desktop app can show.
+**Status:** all built and run on the VPS with a test identity
+(`docs/runbook-first-deployment.md` says what was and was not tried).
+Open: no published release yet, so updates have nothing to fetch; the
+artist's machine behind a home router is untried.
 
-**Design only, low priority:** a proposed ADR for a static web origin
+**Design only, low priority (written: ADR 0023, proposed):** a static web origin
 (an HTTPS address in the profile; ranges fetched over HTTPS and verified
 against the manifest's BLAKE3 roots).
 

@@ -1,0 +1,150 @@
+# The desktop contract
+
+**This is not protocol.** It is the boundary between the desktop app's
+UI and the node behind it, on one machine, inside one program. It may
+change whenever the app needs it to, with no versioning and no
+compatibility promise. Nothing here is seen by another peer.
+
+It exists so that the UI can be built against a stable shape while the
+node behind it changes: first a mock, later the real node.
+
+## Where it lives
+
+| What | Where |
+|---|---|
+| The types and the `Node` trait (the source of truth) | `apps/desktop/backend/src/contract.rs` |
+| A node that is not there | `apps/desktop/backend/src/mock.rs` |
+| The app's commands, one per method | `apps/desktop/src-tauri/src/commands.rs` |
+| The TypeScript twin, generated, never edited | `packages/client-core/src/generated/bindings.ts` |
+| The interface every app codes against | `packages/client-core/src/client.ts` (`NodeClient`) |
+
+The TypeScript file is generated from the Rust with tauri-specta. A test
+(`apps/desktop/src-tauri/tests/bindings.rs`) fails when the copy in the
+repository is not what the Rust would generate; regenerate it with
+`UPDATE_BINDINGS=1 cargo test -p supersonic-desktop --test bindings`.
+
+## Conventions
+
+- Everything crosses as JSON. Field names are camelCase on the wire and
+  in TypeScript, snake_case in Rust.
+- Byte counts and times are whole numbers. Times are seconds since 1970,
+  UTC; durations and positions are milliseconds; times of day are
+  minutes after midnight, local time. They cross as JSON numbers, exact
+  up to 2^53.
+- Identifiers (`ArtistId`, `ReleaseId`, `DraftId`) are opaque text.
+- Artwork is given as something an `<img>` can show.
+- A command answers at once. Anything that takes time (a fetch, a
+  publish) reports through events.
+- A command that fails rejects with a `NodeError`: an object with a
+  `kind` and, for some kinds, details.
+- The node checks everything it is given. Checks in the UI
+  (`packages/client-core/src/validation.ts`) only save a round trip and
+  must never be stricter than the node's.
+
+## Commands
+
+| Area | Command | Arguments | Answers |
+|---|---|---|---|
+| Library | `get_library` | | `Library`: own releases, pinned artists, other releases held |
+| | `get_release` | `releaseId` | `ReleaseDetails` |
+| Playback | `play` | `releaseId`, `trackIndex` | `PlaybackState` |
+| | `pause`, `resume` | | `PlaybackState` |
+| | `seek` | `positionMs` | `PlaybackState` |
+| | `next_track`, `previous_track` | | `PlaybackState` |
+| | `set_volume` | `volume` (0 to 100) | `PlaybackState` |
+| | `get_playback` | | `PlaybackState` |
+| Pinning | `pin_artist`, `unpin_artist` | `artistId` | `ArtistSummary` |
+| Publishing | `create_draft` | `input` (`DraftInput`) | `Draft` |
+| | `update_draft` | `draftId`, `input` | `Draft` |
+| | `validate_draft` | `draftId` | `Validation` |
+| | `publish_draft` | `draftId` | nothing; progress comes as events |
+| | `discard_draft` | `draftId` | nothing |
+| Origin | `pair_origin` | `code` | `OriginStatus` |
+| | `unpair_origin` | | `OriginStatus` |
+| | `get_origin_status` | | `OriginStatus` |
+| Sharing | `get_sharing_limits` | | `SharingLimits` |
+| | `set_sharing_limits` | `limits` | `SharingLimits` |
+| | `get_sharing_usage` | | `SharingUsage` |
+| Identity | `get_identity` | | `IdentityStatus` |
+| | `create_identity` | `name` | `IdentityStatus` |
+| | `export_recovery_backup` | | `RecoveryBackup` |
+| | `confirm_recovery_backup` | `words` | `IdentityStatus` |
+
+`pause` and `resume` are two commands, not a toggle, so that a command
+means the same whatever the player was doing when it arrived.
+
+### Rules the node keeps
+
+- **Publishing needs a backed-up identity.** `create_draft` and
+  `publish_draft` fail with `noIdentity` when there is no artist
+  identity and with `backupRequired` until `confirm_recovery_backup` has
+  succeeded.
+- **The recovery key is shown until it is backed up, and never again.**
+  `export_recovery_backup` works only between `create_identity` and a
+  successful `confirm_recovery_backup`. The backup names three word
+  positions; the confirmation gives those three words. The UI must not
+  store the backup anywhere.
+- **Keys stay on the machine.** No command returns a signing key, and
+  nothing sent to an origin contains one.
+- **A draft is a list of files and what to call them.** The order of
+  `tracks` is the track order. `releaseAt` absent means "now".
+  `validate_draft` returns every problem with the field it is about
+  (`title`, `artwork`, `releaseAt`, `origin`, `tracks`, `tracks.N`) and a
+  severity: an `error` refuses publishing, a `warning` does not.
+- **Publishing needs a paired origin.** No paired origin is an error. A
+  paired origin that does not answer is a warning at validation, and
+  fails the publish in its `pushing` stage with `originOffline`. A
+  failed publish releases nothing and keeps the draft.
+- **Limits are checked.** At least 1 GB of storage; quiet hours need two
+  different times and may cross midnight.
+
+## Events
+
+One event, `emitted`, carries a `NodeEvent`: `{ "type": …, "data": … }`.
+
+| Type | Data | When |
+|---|---|---|
+| `playback` | `PlaybackState` | On every change, and about once a second while playing |
+| `fetch` | `FetchProgress`: bytes done and in all, the source, how many peers | While a track is being fetched |
+| `origin` | `OriginStatus` | When the origin comes or goes, is paired or unpaired |
+| `sharing` | `SharingUsage` | Every couple of seconds, and when limits change |
+| `publishProgress` | `PublishProgress`: stage and percent; the release's id at `done` | While publishing |
+| `publishFailed` | `PublishFailed`: stage and `NodeError` | When a publish stops |
+| `libraryChanged` | | When the library should be asked for again |
+
+Publishing goes through `encoding`, `hashing`, `signing`, `pushing` and
+ends in `done`.
+
+A `Source` is `device` (it was here already), `peer` (other listeners'
+devices) or `origin` (the artist's own server). `PlaybackState.source`
+says where the audio of the playing track is coming from right now.
+
+## The mock, and the switch to the real node
+
+`SUPERSONIC_NODE` chooses the node the app runs on: `mock` (the default)
+or `real`, which is not built yet and refuses to start.
+`SUPERSONIC_MOCK_START` is `artist` (an identity, a paired origin, two
+releases out; the default) or `listener` (none of those).
+
+The mock has a few releases with cover art, two pinned artists, a fake
+origin that is silent for ten seconds of every minute, fake peers, fetch
+progress, and a publish that takes about seven seconds. Its time passes
+only when it is told to, which is what makes the tests exact. A pairing
+code is two groups of four letters or digits; `0000-0000` is refused.
+Its recovery words are fixed and are not a key.
+
+## The bridge
+
+`supersonic-desktop-bridge` serves a mock node over HTTP on 127.0.0.1,
+for the two places that have no app around the page: the frontend tests
+and a plain browser. It has no authentication, is not part of the app
+and is never started by it.
+
+- `POST /invoke` with `{"cmd": …, "args": {…}}` answers `{"ok": …}` or
+  `{"error": …}`. Names and arguments are those of the table above.
+- `GET /events?after=N` answers `{"next": M, "events": […]}`.
+- `POST /advance` with `{"ms": …}` lets time pass, when started with
+  `--manual-clock`.
+
+The page side (`apps/desktop/src/dev/bridge.ts`) puts this under Tauri's
+own test hooks, so the page runs the same generated bindings either way.

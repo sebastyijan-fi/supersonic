@@ -1,0 +1,115 @@
+// The node, as every app sees it: one interface for all commands and
+// events. The desktop app implements it over Tauri; the mobile app will
+// over its own bindings. See docs/spec/desktop-contract.md.
+import type {
+  ArtistSummary,
+  Draft,
+  DraftInput,
+  IdentityStatus,
+  Library,
+  NodeError,
+  NodeEvent,
+  OriginStatus,
+  PlaybackState,
+  RecoveryBackup,
+  ReleaseDetails,
+  SharingLimits,
+  SharingUsage,
+  Validation,
+} from "./types";
+
+export interface NodeClient {
+  getLibrary(): Promise<Library>;
+  getRelease(releaseId: string): Promise<ReleaseDetails>;
+
+  play(releaseId: string, trackIndex: number): Promise<PlaybackState>;
+  pause(): Promise<PlaybackState>;
+  resume(): Promise<PlaybackState>;
+  seek(positionMs: number): Promise<PlaybackState>;
+  nextTrack(): Promise<PlaybackState>;
+  previousTrack(): Promise<PlaybackState>;
+  setVolume(volume: number): Promise<PlaybackState>;
+  getPlayback(): Promise<PlaybackState>;
+
+  pinArtist(artistId: string): Promise<ArtistSummary>;
+  unpinArtist(artistId: string): Promise<ArtistSummary>;
+
+  createDraft(input: DraftInput): Promise<Draft>;
+  updateDraft(draftId: string, input: DraftInput): Promise<Draft>;
+  validateDraft(draftId: string): Promise<Validation>;
+  publishDraft(draftId: string): Promise<null>;
+  discardDraft(draftId: string): Promise<null>;
+
+  pairOrigin(code: string): Promise<OriginStatus>;
+  unpairOrigin(): Promise<OriginStatus>;
+  getOriginStatus(): Promise<OriginStatus>;
+
+  getSharingLimits(): Promise<SharingLimits>;
+  setSharingLimits(limits: SharingLimits): Promise<SharingLimits>;
+  getSharingUsage(): Promise<SharingUsage>;
+
+  getIdentity(): Promise<IdentityStatus>;
+  createIdentity(name: string): Promise<IdentityStatus>;
+  exportRecoveryBackup(): Promise<RecoveryBackup>;
+  confirmRecoveryBackup(words: string[]): Promise<IdentityStatus>;
+
+  /** Calls `listener` for everything the node says without being asked.
+   * Resolves, once listening, to a function that stops it. */
+  subscribe(listener: (event: NodeEvent) => void): Promise<() => void>;
+}
+
+const KINDS = new Set<NodeError["kind"]>([
+  "notFound",
+  "invalid",
+  "noIdentity",
+  "identityExists",
+  "backupRequired",
+  "backupCheckFailed",
+  "noOrigin",
+  "originOffline",
+  "pairingRejected",
+  "busy",
+  "unavailable",
+]);
+
+/** Whether something thrown by a command is one of the node's own errors
+ * (and not, say, the app failing to reach the node at all). */
+export function isNodeError(thrown: unknown): thrown is NodeError {
+  return (
+    typeof thrown === "object" &&
+    thrown !== null &&
+    "kind" in thrown &&
+    KINDS.has((thrown as { kind: NodeError["kind"] }).kind)
+  );
+}
+
+/** An error, in words for the person at the screen. */
+export function describeError(thrown: unknown): string {
+  if (!isNodeError(thrown)) {
+    return thrown instanceof Error ? thrown.message : "Something went wrong.";
+  }
+  switch (thrown.kind) {
+    case "notFound":
+      return `Not found: ${thrown.what}.`;
+    case "invalid":
+      return thrown.problems.map((problem) => problem.message).join(" ");
+    case "noIdentity":
+      return "Create your artist identity first.";
+    case "identityExists":
+      return "You already have an artist identity.";
+    case "backupRequired":
+      return "Back up your recovery key first.";
+    case "backupCheckFailed":
+      return "Those are not the right words. Check your backup and try again.";
+    case "noOrigin":
+      return "No server is paired.";
+    case "originOffline":
+      return "Your server is not answering.";
+    case "pairingRejected":
+      return "Your server did not accept that code. Codes work once and expire: get a new one.";
+    case "busy":
+      return `Not now: ${thrown.what}.`;
+    case "unavailable":
+      return "Nobody has that track right now.";
+  }
+}

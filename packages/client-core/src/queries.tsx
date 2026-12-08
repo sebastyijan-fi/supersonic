@@ -1,0 +1,190 @@
+// Asking the node, with a cache: TanStack Query. Events from the node
+// update or invalidate the cache, so a screen never polls.
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
+
+import type { NodeClient } from "./client";
+import { createNodeStore, type NodeState, type NodeStore } from "./store";
+import type { NodeEvent, SharingLimits } from "./types";
+
+export const keys = {
+  library: ["library"] as const,
+  release: (id: string) => ["release", id] as const,
+  origin: ["origin"] as const,
+  limits: ["sharing", "limits"] as const,
+  usage: ["sharing", "usage"] as const,
+  identity: ["identity"] as const,
+};
+
+/** Puts an event where the screens will see it. */
+export function applyEvent(event: NodeEvent, store: NodeStore, queries: QueryClient): void {
+  store.getState().apply(event);
+  switch (event.type) {
+    case "origin":
+      queries.setQueryData(keys.origin, event.data);
+      break;
+    case "sharing":
+      queries.setQueryData(keys.usage, event.data);
+      break;
+    case "libraryChanged":
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["release"] });
+      void queries.invalidateQueries({ queryKey: keys.origin });
+      break;
+    default:
+      break;
+  }
+}
+
+export function createQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      // The node is on this machine and says when things change: nothing
+      // goes stale by itself, and a failure is not worth retrying blind.
+      queries: { staleTime: Infinity, retry: false, refetchOnWindowFocus: false },
+      mutations: { retry: false },
+    },
+  });
+}
+
+interface Connection {
+  client: NodeClient;
+  store: NodeStore;
+}
+
+const NodeContext = createContext<Connection | null>(null);
+
+/** Connects everything below it to a node. */
+export function NodeProvider(props: {
+  client: NodeClient;
+  queryClient?: QueryClient;
+  children: ReactNode;
+}) {
+  const [queries] = useState(() => props.queryClient ?? createQueryClient());
+  const [store] = useState(createNodeStore);
+  const { client } = props;
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let over = false;
+    void client
+      .subscribe((event) => applyEvent(event, store, queries))
+      .then((unsubscribe) => {
+        if (over) unsubscribe();
+        else stop = unsubscribe;
+      });
+    // Whatever was playing before this window opened.
+    void client.getPlayback().then((playback) => {
+      if (!over) store.getState().setPlayback(playback);
+    });
+    return () => {
+      over = true;
+      stop?.();
+    };
+  }, [client, store, queries]);
+
+  return (
+    <NodeContext.Provider value={{ client, store }}>
+      <QueryClientProvider client={queries}>{props.children}</QueryClientProvider>
+    </NodeContext.Provider>
+  );
+}
+
+function useConnection(): Connection {
+  const connection = useContext(NodeContext);
+  if (!connection) throw new Error("useNode outside a NodeProvider");
+  return connection;
+}
+
+export const useNode = (): NodeClient => useConnection().client;
+
+/** A piece of what the node says without being asked. */
+export function useNodeState<T>(select: (state: NodeState) => T): T {
+  return useStore(useConnection().store, select);
+}
+
+export function useLibrary() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.library, queryFn: () => node.getLibrary() });
+}
+
+export function useRelease(id: string) {
+  const node = useNode();
+  return useQuery({ queryKey: keys.release(id), queryFn: () => node.getRelease(id) });
+}
+
+export function useOriginStatus() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.origin, queryFn: () => node.getOriginStatus() });
+}
+
+export function useSharingLimits() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.limits, queryFn: () => node.getSharingLimits() });
+}
+
+export function useSharingUsage() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.usage, queryFn: () => node.getSharingUsage() });
+}
+
+export function useIdentity() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.identity, queryFn: () => node.getIdentity() });
+}
+
+export function usePinArtist() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { artistId: string; pinned: boolean }) =>
+      change.pinned ? node.pinArtist(change.artistId) : node.unpinArtist(change.artistId),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["release"] });
+    },
+  });
+}
+
+export function usePairOrigin() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string | null) => (code === null ? node.unpairOrigin() : node.pairOrigin(code)),
+    onSuccess: (status) => queries.setQueryData(keys.origin, status),
+  });
+}
+
+export function useSetSharingLimits() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (limits: SharingLimits) => node.setSharingLimits(limits),
+    onSuccess: (limits) => queries.setQueryData(keys.limits, limits),
+  });
+}
+
+export function useCreateIdentity() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => node.createIdentity(name),
+    onSuccess: (identity) => queries.setQueryData(keys.identity, identity),
+  });
+}
+
+export function useConfirmBackup() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (words: string[]) => node.confirmRecoveryBackup(words),
+    onSuccess: (identity) => queries.setQueryData(keys.identity, identity),
+  });
+}

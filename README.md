@@ -25,8 +25,10 @@ crates/
   ffi/      bindings for the mobile app
 apps/
   mobile/   Expo app
-  desktop/  Tauri listener node that also seeds
+  desktop/  Tauri listener node that also seeds; the artist's publishing tool
   cli/      developer tool
+packages/
+  client-core/  TypeScript shared by the apps: node interface, state, validation
 docs/
   spec/       protocol specification
   decisions/  ADRs
@@ -44,9 +46,33 @@ cargo test --workspace
 cargo run -p supersonic-cli -- --help
 ```
 
+On Linux the desktop app needs the GTK and WebKit development packages to
+build, and so does anything run with `--workspace`:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
+```
+
 Ingest (the artist side: `supersonic ingest` and `supersonic publish`) runs
 [ffmpeg](https://ffmpeg.org) built with libopus, which must be on `PATH`
 (`apt install ffmpeg`, `brew install ffmpeg`). Nothing else needs it.
+
+## Desktop app
+
+The app runs against a mock node for now (ADR 0019); the boundary between
+the two is in `docs/spec/desktop-contract.md`. Requires Node 24.
+
+```sh
+npm install
+npm run tauri dev --workspace @supersonic/desktop   # the app
+npm test                                            # frontend tests, against the Rust mock
+npm run lint && npm run typecheck
+```
+
+`SUPERSONIC_MOCK_START=listener` starts it as someone who has never
+published. To look at the UI in a plain browser, run `npm run bridge` and
+`npm run dev` in `apps/desktop` and open http://localhost:1420.
 
 ## Two peers, one release
 
@@ -111,7 +137,7 @@ while the service built on it stays open (ADR 0008).
 | Part | License |
 |---|---|
 | `crates/core`, `crates/net`, `crates/node`, `crates/ffi` | MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) |
-| `crates/server`, `crates/sim`, `crates/ingest`, `apps/*` | AGPL-3.0-only ([LICENSE-AGPL](LICENSE-AGPL)) |
+| `crates/server`, `crates/sim`, `crates/ingest`, `apps/*`, `packages/*` | AGPL-3.0-only ([LICENSE-AGPL](LICENSE-AGPL)) |
 | `docs/` (specification and decision records) | CC BY 4.0 ([docs/LICENSE](docs/LICENSE)) |
 
 The protocol libraries are permissive: embed them in any client or node. The

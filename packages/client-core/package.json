@@ -1,0 +1,29 @@
+{
+  "name": "@supersonic/client-core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "What every Supersonic app shares: the node's interface, state, data fetching and validation. No UI components.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./bindings": "./src/generated/bindings.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.6",
+    "zustand": "^5.1.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@types/react": "^19.0.0",
+    "typescript": "~6.0.0",
+    "vitest": "^5.1.2"
+  }
+}

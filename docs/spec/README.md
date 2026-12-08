@@ -45,6 +45,9 @@ played nor served.
 
 Sections not yet written follow the build brief until their milestone lands.
 
+Not protocol, and kept here only so that it is written down: the boundary
+between the desktop app's UI and its node, [`desktop-contract.md`](desktop-contract.md).
+
 ## Conventions
 
 - The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.

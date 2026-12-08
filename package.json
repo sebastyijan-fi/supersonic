@@ -1,0 +1,11 @@
+{
+  "name": "supersonic",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "workspaces": ["packages/*", "apps/desktop"],
+  "scripts": {
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  }
+}

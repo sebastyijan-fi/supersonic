@@ -14,7 +14,7 @@ implement and embed it; the service built on top should not be taken closed.
 | Part | License |
 |---|---|
 | `crates/core`, `crates/net`, `crates/node`, `crates/ffi` | MIT OR Apache-2.0 |
-| `crates/server`, `crates/sim`, `crates/ingest`, `apps/*` | AGPL-3.0-only |
+| `crates/server`, `crates/sim`, `crates/ingest`, `apps/*`, `packages/*` | AGPL-3.0-only |
 | `docs/` (the spec and the ADRs) | CC BY 4.0 |
 
 - Each crate states its license in its own `Cargo.toml`. `publish = false`

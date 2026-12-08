@@ -35,6 +35,23 @@ M5 becomes: accounts, the release index, artist verification, the
 compliance blocklist and takedowns, and the acoustic fingerprint check at
 publish.
 
+### Desktop app (started 2026-12-08, in parallel with the M3 report)
+
+The UI exists and runs against a mock node, on a contract that is not
+protocol (ADR 0019, `spec/desktop-contract.md`): library, release page,
+player bar, publish, your server, sharing limits, and identity setup
+with the recovery-key backup that cannot be skipped. Still to do, in the
+order the end-to-end path needs them:
+
+| What | Notes |
+|---|---|
+| The real node behind the contract | Implement `Node` for `supersonic-node`; `SUPERSONIC_NODE=real`. The trait's `tick` and `take_events` will probably give way to pushed events. |
+| Audio output | The mock plays nothing. |
+| Publishing for real | Ingest, sign, and push to a paired origin: needs `supersonic origin` and pairing. |
+| Identity for real | Needs ADR 0017: genesis document, recovery key, the backup format (the mock's twelve words are a stand-in, not a design). |
+| Tray icon, start at login, packaging, updates | |
+| A designed look; translations | |
+
 ## M3: simulator scope (accepted)
 
 | Item | Notes |

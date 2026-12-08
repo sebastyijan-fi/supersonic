@@ -3,6 +3,139 @@
 Short entries, newest last, written while working. The report for the
 architect goes at the top when a session ends.
 
+## Report: third session of 2026-12-08, the external review
+
+Everything below is on `main` (PRs #14 and #15). The trail is under
+"2026-12-08, third session" further down.
+
+The review was of `64a06ac..08ebdd5`. `main` had moved on since, so
+each finding was checked against the code as it was when the review
+arrived, and fixed test-first where it stood.
+
+### The findings
+
+| # | Finding | Verdict | What was done |
+|---|---|---|---|
+| 1a | Push and Status check only that the device is paired with the origin, not for that artist | **Confirmed, in part.** Another artist's device could read the status of a push and overwrite the record of it. It could not get audio onto the origin or replace any: the fetch already checked the manifest's artist. | Pushes are recorded per device. Status says nothing of what another device pushed. |
+| 1b | The push table fills at 1024 and then refuses everything | **Confirmed.** | Outcomes are forgotten by age; a push under way never; a push is never refused for what is remembered. 16 under way per device. |
+| 1c | Pair answers before the pairing is on disk | **Confirmed.** | Stored first; if it cannot be stored, the answer is *busy* and the pairing is undone. |
+| 2a | Once the holder table is full nothing is evicted: a few keys freeze the tracker | **Confirmed**, for the table (64 keys), the per-key budget (65,536 keys) and the queue of checks (8 keys). | Each makes room at the cost of the heaviest instead of refusing. Limits are counted per network address. |
+| 2b | A tracker hands listeners the address an announcer claims | **Confirmed.** It also dialled that address for its own check, and a push was fetched from a claimed address. | Only the address the transport saw is checked, listed or fetched from. |
+| 2c | Check a holder before listing it | **Already fixed** (PR #11, before the review arrived). | |
+| 3a | `play` waits for the announcement to every tracker | **Confirmed**, and for reports of failed holders too. | Both moved to `Node::tell_trackers`, which a player runs beside playback. |
+| 3b | An unreachable origin costs 10 s before a mirror is tried | **Confirmed, and worse than reported:** 10 s for each thing asked (manifest, profile, revocation, lookup, audio). | Connections are raced 300 ms apart; a source found unreachable is not tried again in that fetch. A test with the real 10 s timeout asserts that a first play with the origin away takes under 4 s. I did not time the old code. |
+| - | The port changes at every restart | **Already fixed** (`--port`, PR #12). | |
+| 4 | `Node::open` waits for a relay without limit | **Confirmed.** | 3 s, then it starts. Tested against a relay address nothing listens on. |
+| 5 | An unpaired mirror would rotate its key after 7 days | **Confirmed**; so would an origin waiting for its first pairing, which is what your VPS is. | A node has a role, kept in its data directory; only listeners rotate. |
+| 6 | The artist's name as a profile field | **Already fixed** (PR #13). A bio stays the `about` extension: it is not needed to show or find an artist, and extensions are signed too. | |
+| 7 | Serve and lookup checks rebuild a set of all roots under the lock | **Confirmed.** | An index from blob to the releases naming it; `may_serve`, tracking and early delivery use it. Checked against a rebuild in every debug build. |
+| 8 | A push with no bitrate common to all tracks reports Held; `begin()` runs once per bitrate | **Confirmed**, both. | It fails and says why; manifest, artist and revocation are settled once. |
+| 9 | Desktop durations are u32 | **Confirmed** (and harmless, as you say). | u64. The TypeScript is unchanged. |
+
+No finding was wrong.
+
+### Decisions I made that you should check
+
+1. **Limits per network address** (an IPv4 address, an IPv6 /64), where
+   the review said per device. Keys are free; an address is less so.
+   People behind one address share a budget of 8,192 announced tracks
+   per 6 hours. The pause after a failed check stayed per key.
+2. **16 pushes under way per device**, not per artist as you wrote: the
+   origin does not know a push's artist until it has the manifest.
+3. **A public API between crates changed**: service handlers get the
+   peer as seen, `BlobTransport::reach` is new, `PlayReport.announced`
+   is gone.
+4. **The `address` fields of Announce and Push are now ignored** but
+   still sent (question 7).
+5. **A holder behind a home router is now listed**, at the address the
+   origin saw. Before, the origin could not check it at all. Other
+   listeners often cannot reach that address; it then costs them 0.3 s.
+   Relays are what make such holders useful.
+6. A source that was overtaken by a faster one is recorded as "did not
+   answer" and reported to the origin, which checks it again before
+   dropping it.
+7. A file `role` in the data directory; a `role` file that names no role
+   stops the node (starting as a listener would replace a server's key).
+8. `supersonic seed --mirror` makes a mirror.
+
+### Simulation: 30 artists on one origin
+
+`docs/results/m4/shared-origin.md`. One seed per run; small differences
+mean nothing.
+
+| Run (1,000 listeners, 60 days measured) | Failed plays of 1.93 M | Origin GB | Busiest hour |
+|---|---|---|---|
+| 30 artists, a server each | 845 | 11.8 | 0.1 Mbit/s |
+| 30 artists on one server | 570 | 12.1 | 0.2 Mbit/s |
+| the same, 4 outages a month | 1,613 | 11.8 | 0.2 Mbit/s |
+| the same (1 outage), one mirror | 43 | 12.1 | 0.2 Mbit/s |
+
+- One server carries 30 artists with room to spare in this model: its
+  busiest hour is 0.2% of a 100 Mbit/s uplink.
+- Sharing costs no availability in total. An outage hits all 30 artists
+  at once instead of one.
+- One mirror that answers lookups removes 92% of the failed plays.
+- **Not run:** a release night on a shared server, where one artist
+  would take the uplink from the rest. That is the run to do next.
+
+### Not verified, and what is left
+
+- **Your VPS still runs the build from before the review.** It is
+  unpaired and holds nothing. I did not update it (question 9).
+- The fixes ran between real processes on this machine and in tests
+  with real nodes on loopback. Nothing ran across the internet this
+  session. `push` from behind a home router is still untried; it now
+  fetches over the address the desk connected from, which should help.
+- Limits per address are tested with made-up addresses in unit tests;
+  no test has nodes on different real addresses.
+- An attacker with many addresses can still crowd a blob's 64 places
+  with nodes that pass the check (`threats.md`).
+- On a shared origin: no storage quota or serving cap per artist, one
+  device per artist, no unpairing, no operator's view of who is paired.
+- `Health` shows a device the server's total of holders and waiting
+  checks, not its artist's.
+- The flaky test noted last session did not fail again; still not
+  explained.
+
+### Open for you
+
+`docs/questions.md`: 7 (drop the address fields at the freeze), 8 (what
+one artist may take of a shared origin), 9 (update the VPS). ADR 0023's
+two questions are still open.
+
+### What I would do next
+
+1. Update the VPS, then pair your desktop with it and push a release.
+2. The release-night run on a shared origin; then decide question 8.
+3. A `play` command, and listeners across the internet with relays.
+4. The desktop app on the real node (it now calls `tell_trackers`
+   beside `play`).
+
+### Roadmap excerpt
+
+**Product decisions** (accepted 2026-12-08; unchanged):
+
+| Decision | Status in the code |
+|---|---|
+| Free launch; settlement stays a spec | Nothing built, as decided. |
+| No listening history on the server | Nothing collects plays. |
+| Free accounts | Not started (M5). |
+| The service hosts no audio and no artwork | Holds. |
+| The artist's own VPS origin is the primary path | Built; installed on a VPS (older build). **Shared origins are now a first-class case**: isolation between artists built and tested. |
+| Durability behind origins: patron pinning | Not started. Paired mirrors and unpaired mirrors (role) exist. |
+| The desktop app is a listener node | UI on a mock; not yet on the real node. |
+
+**Milestones:**
+
+| Milestone | Status |
+|---|---|
+| M1: formats, signing, state machines | Done. |
+| M2: two nodes, verified transfer | Done. "Batch later" review items still open. |
+| M3: simulator | Done; shared-origin runs added (`docs/results/m4/`). |
+| M4: protocol | **Mostly done.** Added this session: isolation on shared origins, trackers that cannot be frozen or aimed, raced sources, background announcing, node roles, the blob index. Open: revocation set reconciliation, signed checkpoints, peer selection, eclipse resistance, withholding protection, patron pinning, relayed listener-to-listener transfer, quotas on shared origins. |
+| M5: accounts, index, verification, blocklist, fingerprint check | Not started. |
+| M6 and later | Not started. |
+
 ## Report: second session of 2026-12-08
 
 Everything below is on `main` unless it says otherwise. The entries

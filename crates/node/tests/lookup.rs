@@ -300,10 +300,9 @@ async fn an_origin_lists_only_what_it_answers_for_and_only_who_asked() {
     assert_eq!(a.holders_listed(), 2);
 
     // C is told about B. B, asking, is not told about itself.
-    assert_eq!(
-        found(ask("c", lookup.clone()).await),
-        vec![b.addr().to_string()]
-    );
+    let told = found(ask("c", lookup.clone()).await);
+    assert_eq!(told.len(), 1);
+    assert!(names(&told, &b), "{told:?}");
     assert_eq!(found(ask("b", lookup.clone()).await), Vec::<String>::new());
 
     // Garbage gets no answer.

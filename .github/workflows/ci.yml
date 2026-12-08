@@ -15,6 +15,8 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Everything but the desktop app's shell (the workspace's default
+  # members): needs no GTK or WebKit.
   check:
     runs-on: ubuntu-latest
     steps:
@@ -24,28 +26,28 @@ jobs:
       - run: rustup toolchain install
       # Ingest shells out to ffmpeg (with libopus); its tests need the real
       # tool. See docs/decisions/0011-ingest-ffmpeg-and-gain.md.
-      # The desktop app links the system's GTK and WebKit.
-      - name: install ffmpeg and the desktop app's libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - uses: Swatinem/rust-cache@v2
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Includes the check that the generated TypeScript bindings in the
-      # repository are current (apps/desktop/src-tauri/tests/bindings.rs).
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --locked
+        run: cargo test --locked
 
-  frontend:
+  # The desktop app: its shell links the system's GTK and WebKit.
+  desktop:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
+      - name: install the webview libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -56,12 +58,23 @@ jobs:
         run: npm run lint
       - name: typecheck
         run: npm run typecheck
-      # Builds the mock node's bridge (no system libraries needed) and
-      # runs the app's screens against it.
-      - name: test
+      - name: clippy (shell, and the backend with its test bridge)
+        run: |
+          cargo clippy -p supersonic-desktop --all-targets --locked -- -D warnings
+          cargo clippy -p supersonic-desktop-backend --all-targets --features test-bridge --locked -- -D warnings
+      # Includes the check that the generated TypeScript bindings in the
+      # repository are current (apps/desktop/src-tauri/tests/bindings.rs).
+      - name: test (Rust)
+        run: |
+          cargo test -p supersonic-desktop --locked
+          cargo test -p supersonic-desktop-backend --features test-bridge --locked
+      # Builds the mock node's bridge and runs the app's screens against it.
+      - name: test (frontend)
         run: npm test
-      - name: build
+      - name: build the frontend
         run: npm run build --workspace @supersonic/desktop
+      - name: the test bridge is not in a release build
+        run: ./scripts/check-no-test-bridge.sh
 
   dco:
     # Every commit must carry a Signed-off-by line (see CONTRIBUTING.md).

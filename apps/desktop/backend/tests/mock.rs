@@ -1,9 +1,5 @@
 //! The mock keeps the contract: the flows the UI is built on.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::process::{Command, Stdio};
-
 use serde_json::{json, Value};
 use supersonic_desktop_backend::contract::*;
 use supersonic_desktop_backend::dispatch::{dispatch, COMMANDS};
@@ -320,64 +316,4 @@ fn every_command_can_be_called_by_name() {
     .unwrap();
     assert_eq!(state["track"]["title"], "Tidelines");
     assert_eq!(state["status"], "playing");
-}
-
-fn http(port: u16, method: &str, path: &str, body: &Value) -> Value {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let body = body.to_string();
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
-    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
-}
-
-#[test]
-fn the_bridge_serves_the_same_node_over_http() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_supersonic-desktop-bridge"))
-        .args(["--manual-clock", "--listener"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap();
-
-    let answer = http(port, "POST", "/invoke", &json!({"cmd": "get_identity"}));
-    assert_eq!(answer["ok"]["exists"], false);
-    let answer = http(
-        port,
-        "POST",
-        "/invoke",
-        &json!({"cmd": "play", "args": {"releaseId": "aava-tidelines", "trackIndex": 0}}),
-    );
-    assert_eq!(answer["ok"]["status"], "playing");
-    let answer = http(
-        port,
-        "POST",
-        "/invoke",
-        &json!({"cmd": "play", "args": {"releaseId": "x", "trackIndex": 0}}),
-    );
-    assert_eq!(answer["error"]["kind"], "notFound");
-    http(port, "POST", "/advance", &json!({"ms": 3000}));
-    let answer = http(port, "GET", "/events?after=0", &Value::Null);
-    let events = answer["events"].as_array().unwrap();
-    assert!(events
-        .iter()
-        .any(|e| e["type"] == "playback" && e["data"]["positionMs"] == 3000));
-    let next = answer["next"].as_u64().unwrap();
-    let answer = http(port, "GET", &format!("/events?after={next}"), &Value::Null);
-    assert_eq!(answer["events"].as_array().unwrap().len(), 0);
-    assert_eq!(
-        http(port, "GET", "/nothing", &Value::Null)["error"],
-        "no such path"
-    );
-    child.kill().unwrap();
-    child.wait().unwrap();
 }

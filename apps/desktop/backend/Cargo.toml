@@ -10,7 +10,14 @@ license = "AGPL-3.0-only"
 [lints]
 workspace = true
 
+[features]
+# The HTTP bridge to a mock node, for frontend tests and for looking at
+# the UI in a browser. Off by default, refused in release builds, and
+# never a dependency of the app: see ADR 0019.
+test-bridge = ["dep:getrandom"]
+
 [dependencies]
+getrandom = { workspace = true, optional = true }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,3 +26,4 @@ thiserror.workspace = true
 [[bin]]
 name = "supersonic-desktop-bridge"
 path = "src/main.rs"
+required-features = ["test-bridge"]

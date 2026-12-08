@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "tauri": "tauri",
-    "bridge": "cargo run -q -p supersonic-desktop-backend -- --port 1421"
+    "bridge": "cargo run -q -p supersonic-desktop-backend --features test-bridge"
   },
   "dependencies": {
     "@fontsource-variable/work-sans": "^5.3.1",

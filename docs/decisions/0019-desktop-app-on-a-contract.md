@@ -1,6 +1,6 @@
 # 0019 — The desktop app is built on a contract, against a mock
 
-- **Status:** accepted (the stack was decided by the architect)
+- **Status:** accepted, with the review's changes of 2026-12-08 (marked below)
 - **Date:** 2026-12-08
 - **Milestone:** before M4, in parallel with the M3 report
 
@@ -42,6 +42,22 @@ What was decided while building it:
   client code are what is exercised. The same bridge lets the UI run in
   a plain browser. A mock rewritten in TypeScript would have been less
   code and would have drifted.
+- **The bridge must never ship** (review). A local HTTP server in a
+  desktop app is reachable from web pages through DNS rebinding. It is
+  behind the cargo feature `test-bridge`, off by default, not enabled by
+  the app and a compile error in release; it binds 127.0.0.1 on a random
+  port; every request needs a token made at random for the run, and a
+  `Host` that is the bridge's own address. CI checks that a release
+  build of the app contains neither the bridge nor its client.
+- **The shell is not a default member of the workspace** (review).
+  `cargo test` for core, net, node and sim needs no GTK or WebKit; the
+  desktop app has its own CI job that installs them.
+- **The recovery-key format stays a stand-in** (review). ADR 0017's
+  implementation chooses between SLIP-39 shares and plain BIP-39-style
+  words.
+- **Accepted as built** (review): separate pause and resume commands,
+  TypeScript 6, the file-dialog plugin, qrcode.react, TanStack Query's
+  React bindings.
 - **The mock's time passes only when told to.** Tests of the publish
   stages and of the origin going away are exact, not timed.
 - **The generated bindings live in `packages/client-core`** although they
@@ -71,10 +87,17 @@ What was decided while building it:
 
 ## The look, and the words (2026-12-08, the architect's direction)
 
-Music first, technology invisible. The reference is a gig poster or a
-zine, not a tech product: paper, ink and one red; heavy type; hard edges
-and offset shadows; big covers. Nothing glows, and there are no
-dashboards of peers and hashes.
+Music first, technology invisible. The direction is "zine": music
+culture, not tech. Newsprint off-white (`#F1ECDF`), black ink
+(`#151515`), one spot colour (riso red, `#C22A16`). Headings in a heavy
+poster face, labels in a typewriter mono, body in a plain sans. Big
+cover art, hard shadows, halftone dots. No gradients, no glows, no
+network graphs, no dashboards of peers and hashes. Text on paper meets
+4.5:1 (the red on paper is 4.9:1).
+
+The review said to record this and apply it later; it was applied
+already, from the reference mockup of the release page, before that
+message arrived. What is built follows the points below.
 
 - **Two areas, one app.** "Listen" (library, artists, backed up, out
   soon) is all most people see. "Studio" (publish a release, your
@@ -105,15 +128,15 @@ dashboards of peers and hashes.
 - **Types generated into the app, with client-core defining its own.**
   Keeps Tauri out of client-core's files entirely, at the cost of two
   sets of types that only structural typing holds together.
-- **A workspace of its own for the app.** Would keep the webview
-  libraries out of `cargo test --workspace`. Rejected for now: one
-  lockfile and one CI are worth more, and the libraries are one
-  `apt install`.
+- **A workspace of its own for the app.** Not needed: leaving the shell
+  out of the default members keeps the webview libraries out of the
+  ordinary commands with one lockfile.
 
 ## Consequences
 
-- Building the whole workspace on Linux now needs the GTK and WebKit
-  development packages (listed in the README and installed in CI).
+- Building the shell on Linux needs the GTK and WebKit development
+  packages (listed in the README and installed in its CI job). Nothing
+  else does.
 - The repository has a root `package.json` (npm workspaces) next to the
   root `Cargo.toml`.
 - Switching to the real node is implementing `Node` for it and accepting

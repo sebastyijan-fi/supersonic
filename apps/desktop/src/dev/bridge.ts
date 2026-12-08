@@ -13,17 +13,26 @@ export interface Bridge {
   stop(): void;
 }
 
-async function post(url: string, body: unknown): Promise<{ ok?: unknown; error?: unknown }> {
-  const answer = await fetch(url, { method: "POST", body: JSON.stringify(body) });
-  return (await answer.json()) as { ok?: unknown; error?: unknown };
+type Answer = { ok?: unknown; error?: unknown };
+
+async function ask(url: string, token: string, body?: unknown): Promise<Response> {
+  const answer = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Bridge-Token": token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (answer.status === 403) throw new Error("the bridge refused the token");
+  return answer;
 }
 
-/** Routes the page's commands and events to the bridge at `url`. With
+/** Routes the page's commands and events to the bridge at `url`, which
+ * lets in only who knows the `token` it printed when it started. With
  * `pollMs`, events are fetched that often; without, only on `pull`. */
-export function installBridge(url: string, pollMs?: number): Bridge {
+export function installBridge(url: string, token: string, pollMs?: number): Bridge {
   mockIPC(
     async (command, args) => {
-      const answer = await post(`${url}/invoke`, { cmd: command, args: args ?? {} });
+      const sent = await ask(`${url}/invoke`, token, { cmd: command, args: args ?? {} });
+      const answer = (await sent.json()) as Answer;
       if ("error" in answer) throw answer.error;
       return answer.ok;
     },
@@ -32,7 +41,7 @@ export function installBridge(url: string, pollMs?: number): Bridge {
   let after = 0;
   let pulling: Promise<void> = Promise.resolve();
   const pullNow = async () => {
-    const answer = await fetch(`${url}/events?after=${after}`);
+    const answer = await ask(`${url}/events?after=${after}`, token);
     const { next, events } = (await answer.json()) as { next: number; events: unknown[] };
     after = next;
     for (const event of events) await emit("emitted", event);
@@ -43,7 +52,7 @@ export function installBridge(url: string, pollMs?: number): Bridge {
   return {
     pull,
     advance: async (ms) => {
-      await post(`${url}/advance`, { ms });
+      await ask(`${url}/advance`, token, { ms });
       await pull();
     },
     stop: () => {

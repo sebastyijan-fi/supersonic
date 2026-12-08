@@ -21,36 +21,67 @@ reached the builder when they were made.
 | Durability behind origins | Patron pinning by fans' desktop nodes. |
 | The desktop app is a listener node | It serves its cache within the user's limits, pinned artists, and the user's own releases if published from it. It is not listed as an origin by default; an artist may add it as an extra mirror. |
 
-### Order of work after M3
+### Order of work after M3 (M3 approved 2026-12-08)
 
-1. Implement ADR 0017 and ADR 0018.
-2. One working path end to end: an artist publishes from the desktop app
-   or CLI to a paired VPS origin; a listener finds the release by link or
-   by artist and plays it; desktop nodes seed with storage and upload
-   caps and pinning. First real deployment: the architect's own VPS
-   origin with his own music.
-3. Then the rest of M4 to M6.
+1. Done: M3 pushed; the desktop app's review changes made and the
+   branch merged.
+2. Implement ADR 0017 and ADR 0018 (identity, manifest additions).
+   Report after this step.
+3. M4: the decisions of ADR 0020, then `supersonic origin` with pairing
+   (requirements in the table above). The aim is one working path end to
+   end: an artist publishes from the desktop app or CLI to a paired VPS
+   origin; a listener finds the release by link or by artist and plays
+   it; desktop nodes seed with storage and upload caps and pinning.
+   First real deployment: the architect's own VPS origin with his own
+   music.
+4. Then the rest of M4 to M6.
+
+### Follow-up simulation runs (accepted 2026-12-08; run beside the work above)
+
+From a separate worktree and target directory, so that code changes do
+not mix into results. Reported when they finish.
+
+| Run | Question |
+|---|---|
+| a | The supporter sweep, and LRU against rarity eviction, both with origin-as-tracker lookup and hybrid start on. |
+| b | Lookup when the origin is down: profile mirrors as trackers plus remembered holders; failed plays against an origin-only tracker. |
+| c | The 64 kbit/s problem, two options: (i) desktop supporters store both renditions for pinned artists; (ii) one mesh rendition, with 64k as a data saver from origins only. Peer share per bitrate, origin bytes, storage cost. The architect decides after. |
+| d | An artist's own desktop holding the whole catalogue, as a listener node. |
+| e | Genre-tag cohorts computed on the client, only if cheap; otherwise it stays on this roadmap. |
 
 M5 becomes: accounts, the release index, artist verification, the
 compliance blocklist and takedowns, and the acoustic fingerprint check at
 publish.
 
-### Desktop app (started 2026-12-08, in parallel with the M3 report)
+### Desktop app (started 2026-12-08; ADR 0019 accepted with changes, merged)
 
 The UI exists and runs against a mock node, on a contract that is not
-protocol (ADR 0019, `spec/desktop-contract.md`): library, release page,
-player bar, publish, your server, sharing limits, and identity setup
-with the recovery-key backup that cannot be skipped. Still to do, in the
-order the end-to-end path needs them:
+protocol (ADR 0019, `spec/desktop-contract.md`): library, artists'
+pages, release page, player bar, publish, your server, sharing limits,
+and identity setup with the backup words that cannot be skipped.
+
+Design direction (accepted): "zine", music culture and not tech. Paper
+`#F1ECDF`, ink `#151515`, one riso red `#C22A16` (text on paper at
+4.5:1 or better); Archivo Black, Space Mono, Work Sans; big covers, hard
+shadows, halftone dots; no gradients, glows or network graphs. The mesh
+shows only as small hints ("From a fan nearby"), with peers and hashes
+behind "details". Plain words: "Back up this artist", "Your server",
+"Backup words", "Out Friday", "You're sharing 1.2 of 5 GB". Two areas:
+"Listen" for everyone, "Studio" for artists, never forced on listeners.
+Artists' pages feel like the band's own site. The app already follows
+this (ADR 0019); nothing new may fight it.
+
+Still to do, in the order the end-to-end path needs them:
 
 | What | Notes |
 |---|---|
 | The real node behind the contract | Implement `Node` for `supersonic-node`; `SUPERSONIC_NODE=real`. The trait's `tick` and `take_events` will probably give way to pushed events. |
 | Audio output | The mock plays nothing. |
 | Publishing for real | Ingest, sign, and push to a paired origin: needs `supersonic origin` and pairing. |
-| Identity for real | Needs ADR 0017: genesis document, recovery key, the backup format (the mock's twelve words are a stand-in, not a design). |
+| Identity for real | Needs ADR 0017: genesis document, recovery key, the backup format (the mock's twelve words are a stand-in, not a design; SLIP-39 shares against BIP-39-style words is decided there). |
 | Tray icon, start at login, packaging, updates | |
-| A designed look; translations | |
+| Search | In the mockup; needs the release index (M5). |
+| A dark version of the look; translations | |
 
 ## M3: simulator scope (accepted)
 
@@ -91,15 +122,16 @@ The simulator models these. Building them into `net` and `node` is M4.
 | Milestone | Item | Notes |
 |---|---|---|
 | M4 | `BlobTransport::fetch_range` | Needed by the two items below. |
-| M4 | Hedged head fetch | The start of a track from two peers at once. |
-| M4 | Queue prefetch | The start of the next few queued tracks. |
+| Deferred | Hedged head fetch | The start of a track from two peers at once. Deferred by ADR 0020, with taste sketches and cohorts. |
+| M4 (accepted, ADR 0020) | Queue prefetch | The first chunks of the next queued track. |
 | M4 | Revocation set reconciliation between peers | Range-based set reconciliation (as in Negentropy and Willow): sorted items, a fingerprint per range, recursion into ranges that differ. ADR before coding, on the fingerprint: XOR of hashes is broken by linear algebra; a sum mod 2^256 is open to generalised-birthday (Wagner) attacks when an attacker can add many elements, and here anyone can mint keys and revoke their own fake releases; an elliptic-curve multiset hash (Ristretto255) rests on discrete log but costs CPU. To evaluate as well: hashing elements with a nonce fresh to each session before summing, so that a collision cannot be prepared in advance. A collision hides a revocation between one pair of peers; gossip and checkpoints limit the damage. Read Meyer's RBSR paper and the Negentropy design notes first. |
-| M4 | Per-artist device identifiers | If the artist's origin answers holder lookups, a device could show each artist a different identifier, so that artists cannot link a listener across each other. |
-| M4 | Holder lookup | A way to find a device that holds a track when no neighbour does. M3's largest single effect. Who answers decides what is revealed: one tracker would hold every device's cache, which is listening history in all but name; the artist's origin sees only its own artist's holders; a hash table shows holders to anyone; asking the cohort reveals least and finds least. ADR 0016 has the comparison; the choice needs its own ADR. With it: the start of the track from the origin while the lookup runs. |
-| M4 | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
+| M4 (accepted, ADR 0020) | Per-artist device identifiers | The artist's origin answers holder lookups, so a device shows each artist a different identifier: artists cannot link a listener across each other. |
+| M4 (accepted, ADR 0020) | Holder lookup | The artist's origin is the tracker for its artist's releases, with the start of the track from the origin while the lookup runs. Origin unreachable: the profile's other origins and mirrors, then holders remembered from recent lookups. No hash table for now. |
+| M4 (accepted, ADR 0020) | Serving incomplete copies | A device serves the verified part of a track it is still fetching. Core's rule already allows it (`may_serve_chunk`: the copy need not be complete); what is missing is a requester that finds and uses a source holding only part of a track. M3's release-night model says a crowd cannot feed itself without it. |
 | M4 | Peer selection against free identities | Rejecting a peer after one bad chunk does not keep an attacker away: keys are free. Prefer established, long-lived, same-cohort peers; cap how many unknown peers one fetch uses; drop a peer whose throughput stays under twice the bitrate for 1 to 2 seconds. |
 | M4 | Eclipse resistance of the gossip overlay | See `spec/threats.md`. |
-| M4 | Skip-gated fetching | A window ahead of the playhead on wifi and desktop; bursts on mobile data, where every wake-up of the radio costs energy. Needs `fetch_range`. |
+| M4 (accepted, ADR 0020) | Skip-gated fetching | A window ahead of the playhead until the listener passes 30 seconds, then the rest of the track in one burst. Needs `fetch_range`. |
+| Dropped | Rarity-weighted eviction | M3: more origin bytes, not fewer. LRU, the 24-hour grace period and the 6-hour refresh stay (ADR 0020). Run (a) above checks this again with lookup on. |
 | M4 | Signed server revocation checkpoints | Commit to the whole revocation set. Supersedes the status statements of ADR 0014; the artist's status key becomes optional. One refresh then covers every release a node holds, instead of one question per release as today. |
 | Withdrawn | Fallback origin | Was: run by Supersonic, blobs only, tried last. Withdrawn with the ADR 0017 review (2026-12-08): the service hosts no audio; origins are the artist's own. The M3 runs with a fallback origin are kept as a record of what it would have carried. |
 | M4 / M6 | Patron pinning in the desktop node | A fan's node keeps an artist's catalogue. Needs the artist profile ADR. |
@@ -157,9 +189,7 @@ Later, not M5: DDEX ERN ingest for distributors.
   reveals listening history, and the server does not collect plays. The
   spec must say plainly what the server holds.
 - The simulator still forms cohorts from plays the server sees and still
-  models subscriptions being split. To follow the product decisions it
-  needs cohorts computed by each client from genre tags, and an artist's
-  own desktop as a listener node holding the whole catalogue. Both are
-  follow-ups to the M3 report.
+  models subscriptions being split. Follow-up runs (d) and (e) above
+  cover the artist's own desktop and client-computed cohorts.
 - The "batch later" items from the M2 review (ingest cleanup, performance,
   CLI polish, artwork media type) are still open.

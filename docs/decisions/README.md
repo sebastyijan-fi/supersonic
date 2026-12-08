@@ -25,3 +25,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0017](0017-rotatable-artist-identity.md) | Artist identity that survives a lost or stolen key | accepted |
 | [0018](0018-manifest-additions-before-freeze.md) | Manifest additions before the v0 freeze | accepted |
 | [0019](0019-desktop-app-on-a-contract.md) | The desktop app is built on a contract, against a mock | accepted |
+| [0020](0020-finding-holders-and-fetching.md) | Finding holders and fetching, after M3 | accepted |

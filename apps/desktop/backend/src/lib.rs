@@ -2,10 +2,12 @@
 //!
 //! [`contract`] is the boundary: its types, and the [`contract::Node`]
 //! trait behind it. [`mock`] is a node that is not there. [`dispatch`]
-//! calls a node by command name with JSON, and [`bridge`] serves that over
-//! HTTP on this machine so that tests and a plain browser can use the
-//! same node the app does.
+//! calls a node by command name with JSON. With the `test-bridge`
+//! feature, which the app never enables, `bridge` serves that over HTTP
+//! on this machine so that tests and a plain browser can use the same
+//! mock the app does.
 
+#[cfg(feature = "test-bridge")]
 pub mod bridge;
 pub mod contract;
 pub mod dispatch;

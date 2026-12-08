@@ -41,13 +41,15 @@ is installed automatically.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --all-targets -- -D warnings
+cargo test
 cargo run -p supersonic-cli -- --help
 ```
 
-On Linux the desktop app needs the GTK and WebKit development packages to
-build, and so does anything run with `--workspace`:
+The commands above cover everything but the desktop app's shell, which is
+left out of the workspace's default members. On Linux that shell needs
+the GTK and WebKit development packages (`-p supersonic-desktop`, or
+anything run with `--workspace`):
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
@@ -71,8 +73,10 @@ npm run lint && npm run typecheck
 ```
 
 `SUPERSONIC_MOCK_START=listener` starts it as someone who has never
-published. To look at the UI in a plain browser, run `npm run bridge` and
-`npm run dev` in `apps/desktop` and open http://localhost:1420.
+published. To look at the UI in a plain browser, run `npm run dev` and
+`npm run bridge` in `apps/desktop` and open the address the bridge
+prints. The bridge is a test tool with a token of its own for each run;
+it is not part of the app (`scripts/check-no-test-bridge.sh`).
 
 ## Two peers, one release
 

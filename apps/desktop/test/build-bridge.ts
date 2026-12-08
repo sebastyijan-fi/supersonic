@@ -7,7 +7,16 @@ export default function setup() {
   const root = fileURLToPath(new URL("../../..", import.meta.url));
   const out = execFileSync(
     "cargo",
-    ["build", "--locked", "-q", "-p", "supersonic-desktop-backend", "--message-format=json"],
+    [
+      "build",
+      "--locked",
+      "-q",
+      "-p",
+      "supersonic-desktop-backend",
+      "--features",
+      "test-bridge",
+      "--message-format=json",
+    ],
     { cwd: root, encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "inherit"] },
   );
   for (const line of out.split("\n")) {

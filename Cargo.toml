@@ -15,6 +15,21 @@ members = [
     "apps/desktop/src-tauri",
 ]
 
+# Everything but the desktop app's shell, which links the system's GTK and
+# WebKit: plain `cargo build`, `cargo test` and `cargo clippy` need
+# neither. Build the shell with `-p supersonic-desktop`.
+default-members = [
+    "crates/core",
+    "crates/net",
+    "crates/node",
+    "crates/sim",
+    "crates/ingest",
+    "crates/server",
+    "crates/ffi",
+    "apps/cli",
+    "apps/desktop/backend",
+]
+
 [workspace.package]
 version = "0.0.0"
 edition = "2021"

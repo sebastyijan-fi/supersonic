@@ -14,6 +14,14 @@ after the format is frozen. ADR 0014 already needs a place to list an
 artist's status signers, and nodes need a place to learn an artist's
 origins. All of that is one document: the artist profile.
 
+## To decide at implementation
+
+The form in which an artist keeps the recovery key (review of ADR 0019,
+2026-12-08): evaluate SLIP-39 (Shamir shares as words: one share now, a
+k-of-n quorum later in the same format) against plain BIP-39-style
+words, and record the choice here. The desktop app's twelve words are a
+stand-in and not a design.
+
 ## Decision
 
 ### Identity

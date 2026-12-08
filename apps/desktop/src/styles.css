@@ -1,6 +1,8 @@
 /* The look: a gig poster or a zine. Paper, ink and one red; heavy type;
    hard edges and offset shadows; covers do the talking. Music culture,
-   not a tech product: nothing glows. */
+   not a tech product: nothing glows.
+   Red text on paper is 4.9:1 and on the tint 4.6:1; keep any new
+   pairing at 4.5:1 or better. */
 @import "@fontsource/archivo-black/400.css";
 @import "@fontsource-variable/work-sans/index.css";
 @import "@fontsource/space-mono/400.css";
@@ -8,13 +10,13 @@
 
 :root {
   color-scheme: light;
-  --paper: #f2ede1;
+  --paper: #f1ecdf;
   --card: #f8f4ea;
-  --ink: #141414;
-  --red: #c3290f;
+  --ink: #151515;
+  --red: #c22a16;
   --muted: #56524a;
   --line: #b8b2a3;
-  --tint: #e6e0cf;
+  --tint: #ebe5d5;
   --ok: #2e7d4f;
   --display: "Archivo Black", "Arial Black", sans-serif;
   --body: "Work Sans Variable", "Work Sans", system-ui, sans-serif;

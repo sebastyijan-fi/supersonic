@@ -40,11 +40,15 @@ export async function startApp(options: { start?: "artist" | "listener"; route?:
   if (!bin) throw new Error("the bridge was not built");
   const args = ["--manual-clock", ...(options.start === "listener" ? ["--listener"] : [])];
   const child = spawn(bin, args, { stdio: ["ignore", "pipe", "inherit"] });
-  const url = await new Promise<string>((resolve, reject) => {
-    createInterface(child.stdout!).once("line", (line) => resolve(line.replace("listening on ", "")));
+  // "listening on http://127.0.0.1:PORT token TOKEN"
+  const [url, token] = await new Promise<[string, string]>((resolve, reject) => {
+    createInterface(child.stdout!).once("line", (line) => {
+      const words = line.split(" ");
+      resolve([words[2]!, words[4]!]);
+    });
     child.once("error", reject);
   });
-  const bridge = installBridge(url);
+  const bridge = installBridge(url, token);
   running.push({ child, bridge });
 
   window.location.hash = href(options.route ?? { name: "library" });

@@ -143,8 +143,18 @@ Its recovery words are fixed and are not a key.
 
 `supersonic-desktop-bridge` serves a mock node over HTTP on 127.0.0.1,
 for the two places that have no app around the page: the frontend tests
-and a plain browser. It has no authentication, is not part of the app
-and is never started by it.
+and a plain browser. **It must never ship**: a local HTTP server in a
+desktop app can be reached from web pages, by DNS rebinding if not
+directly.
+
+- It is built only with the cargo feature `test-bridge` of
+  `apps/desktop/backend`: off by default, not enabled by the app, and a
+  compile error in a release build. CI proves a release build of the app
+  does not contain it (`scripts/check-no-test-bridge.sh`).
+- It listens on 127.0.0.1 only, on a port the system picks.
+- It makes a random token for each run and prints it with its address.
+  Every request must carry the token in `X-Bridge-Token` and name this
+  address in `Host`; anything else gets 403.
 
 - `POST /invoke` with `{"cmd": …, "args": {…}}` answers `{"ok": …}` or
   `{"error": …}`. Names and arguments are those of the table above.

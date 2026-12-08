@@ -20,6 +20,7 @@ pub mod fixed;
 pub mod identity;
 pub mod keys;
 pub mod manifest;
+pub mod playback;
 pub mod release;
 pub mod revocation;
 mod schema;

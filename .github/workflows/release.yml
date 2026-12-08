@@ -1,0 +1,76 @@
+name: Release
+
+# Builds the supersonic binary for Linux and attaches it, with its
+# checksum, to a GitHub release. The installer and the daily update on
+# servers (deploy/) fetch from there.
+#
+# Started by pushing a tag `v*`, or by hand for a tag that exists. Nothing
+# here runs on an ordinary push.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to build and release"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Debian 12: the binary then runs on glibc 2.36 and newer (Debian 12+,
+    # Ubuntu 24.04+).
+    container: debian:12
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: build
+        run: |
+          cargo build --release --locked -p supersonic-cli
+          strip target/release/supersonic
+          mkdir out
+          cp target/release/supersonic "out/supersonic-$(uname -m)-linux"
+          cp deploy/install.sh deploy/update.sh deploy/supersonic-origin.service \
+             deploy/supersonic-update.service deploy/supersonic-update.timer out/
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" --notes "Built from $TAG." --verify-tag
+          gh release upload "$TAG" out/* --clobber

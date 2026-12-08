@@ -1,0 +1,9 @@
+# Keep the build context small: sources only.
+target
+**/target
+.git
+.worktrees
+**/node_modules
+followup
+*.png
+docs/results

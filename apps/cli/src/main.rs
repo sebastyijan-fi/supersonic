@@ -342,6 +342,48 @@ async fn keygen(node: &Node, data_dir: &Path) -> Result<()> {
 /// `seconds`, shortened by up to a tenth, so that nodes started together
 /// do not all ask at the same moment. (Shortened, never lengthened: the
 /// interval is a promise to stay inside the grace period.)
+/// Resolves when the process is asked to stop: Ctrl-C, or (on Unix) the
+/// SIGTERM a service manager sends. Either way the node is shut down
+/// properly afterwards.
+async fn stop_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+/// A request, from whoever administers the machine, for a new pairing
+/// code: SIGUSR1 on Unix. Elsewhere it never comes; restart with
+/// `origin --pair` instead.
+struct NewCodeSignal {
+    #[cfg(unix)]
+    signal: tokio::signal::unix::Signal,
+}
+
+fn new_code_signal() -> std::io::Result<NewCodeSignal> {
+    Ok(NewCodeSignal {
+        #[cfg(unix)]
+        signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?,
+    })
+}
+
+impl NewCodeSignal {
+    async fn asked(&mut self) {
+        #[cfg(unix)]
+        if self.signal.recv().await.is_some() {
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
 /// A 32-byte seed from 64 hex characters.
 fn seed_from_hex(text: &str) -> Option<zeroize::Zeroizing<[u8; 32]>> {
     if text.len() != 64 || !text.is_ascii() {
@@ -845,7 +887,7 @@ async fn main() -> Result<()> {
                 print_release_lines(&node);
                 println!("fetch with: supersonic fetch <manifest hash> --from <peer>");
                 println!("press Ctrl-C to stop");
-                let stop = tokio::signal::ctrl_c();
+                let stop = stop_signal();
                 tokio::pin!(stop);
                 loop {
                     if !refresh_from.is_empty() {
@@ -885,9 +927,10 @@ async fn main() -> Result<()> {
                     println!("  supersonic pair {} {code}", node.addr());
                     println!("the code can be used once, within 15 minutes");
                 }
-                println!("press Ctrl-C to stop");
-                let stop = tokio::signal::ctrl_c();
+                println!("press Ctrl-C to stop; send SIGUSR1 for a new pairing code");
+                let stop = stop_signal();
                 tokio::pin!(stop);
+                let mut new_code = new_code_signal()?;
                 let mut known = paired.len();
                 loop {
                     node.check_announcers().await;
@@ -903,6 +946,12 @@ async fn main() -> Result<()> {
                     }
                     tokio::select! {
                         result = &mut stop => break result?,
+                        () = new_code.asked() => {
+                            let code = node.offer_pairing();
+                            println!("to pair, on the machine that holds the artist's key, run:");
+                            println!("  supersonic pair {} {code}", node.addr());
+                            println!("the code can be used once, within 15 minutes");
+                        }
                         () = tokio::time::sleep(Duration::from_millis(250)) => {}
                     }
                 }

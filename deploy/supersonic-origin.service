@@ -1,0 +1,50 @@
+# Supersonic origin: serves an artist's releases and keeps the list of who
+# holds them. Installed by deploy/install.sh; settings in
+# /etc/supersonic/origin.env.
+[Unit]
+Description=Supersonic origin
+Documentation=https://github.com/sebastyijan-fi/supersonic/blob/main/docs/runbook-first-deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=supersonic
+Group=supersonic
+EnvironmentFile=/etc/supersonic/origin.env
+# An origin keeps its network key: its address is in the artist's profile.
+ExecStart=/usr/local/bin/supersonic --data-dir /var/lib/supersonic --port ${SUPERSONIC_PORT} --public-address ${SUPERSONIC_PUBLIC_ADDRESS} --key-rotation-days 0 origin
+Restart=on-failure
+RestartSec=5
+# SIGTERM: the node closes its store before it exits.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# The service needs its data directory and the network, and nothing else.
+StateDirectory=supersonic
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

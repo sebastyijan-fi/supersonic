@@ -5,6 +5,8 @@ import {
   formatMinuteOfDay,
   parseMinuteOfDay,
   problemsFor,
+  useQuality,
+  useSetQuality,
   useSetSharingLimits,
   useSharingLimits,
   useSharingUsage,
@@ -116,6 +118,31 @@ function Form(props: { saved: SharingLimits }) {
   );
 }
 
+function QualityChoice() {
+  const quality = useQuality();
+  const set = useSetQuality();
+  if (!quality.data) return null;
+  return (
+    <section aria-labelledby="quality">
+      <h2 id="quality">Sound quality</h2>
+      <div className="switch-row">
+        <Switch.Root
+          id="data-saver"
+          className="switch"
+          checked={quality.data === "dataSaver"}
+          disabled={set.isPending}
+          onCheckedChange={(on) => set.mutate(on ? "dataSaver" : "standard")}
+        >
+          <Switch.Thumb className="switch-thumb" />
+        </Switch.Root>
+        <label htmlFor="data-saver">Data saver: half the data, slightly less detail</label>
+      </div>
+      <p>Applies from the next track. Music already here in the other quality is kept.</p>
+      {set.error ? <Notice kind="error">{describeError(set.error)}</Notice> : null}
+    </section>
+  );
+}
+
 export function Sharing() {
   const limits = useSharingLimits();
   const usage = useSharingUsage();
@@ -156,6 +183,8 @@ export function Sharing() {
         <h2 id="limits">Limits</h2>
         <Form saved={limits.data} />
       </section>
+
+      <QualityChoice />
     </div>
   );
 }

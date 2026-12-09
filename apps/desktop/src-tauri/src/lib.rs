@@ -52,6 +52,8 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::get_servers,
             commands::get_server,
             commands::remove_server,
+            commands::get_quality,
+            commands::set_quality,
             commands::get_identity,
             commands::create_identity,
             commands::export_recovery_backup,

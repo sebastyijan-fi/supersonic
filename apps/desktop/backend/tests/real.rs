@@ -14,7 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::*;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::types::Timestamp;
-use supersonic_desktop_backend::contract::{Held, Node as _, NodeError, NodeEvent, Opened};
+use supersonic_desktop_backend::contract::{
+    Held, Node as _, NodeError, NodeEvent, Opened, Quality,
+};
 use supersonic_desktop_backend::real::RealNode;
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -159,10 +161,49 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
         .iter()
         .any(|event| matches!(event, NodeEvent::Playback(_))));
 
+    // Backing the artist up fetches the rest, without playing it.
+    // (The player may already have fetched ahead.)
+    let one_track = app.sharing_usage().storage_used_bytes;
+    assert!(one_track > 0);
+    assert!(matches!(
+        app.pin_artist("not an artist"),
+        Err(NodeError::NotFound { .. })
+    ));
+    let backed = app.pin_artist(&listed.artist_id).unwrap();
+    assert!(backed.pinned);
+    assert_eq!(app.library().pinned_artists.len(), 1);
+    assert!(app.release(&id).unwrap().artist_pinned);
+    until("the whole release is on this device", || {
+        app.tick(250);
+        app.release(&id)
+            .unwrap()
+            .tracks
+            .iter()
+            .all(|track| track.held)
+    });
+    assert_eq!(app.library().listed_releases[0].held, Held::Complete);
+    let whole = app.sharing_usage().storage_used_bytes;
+    assert!(whole >= one_track);
+    assert_eq!(
+        app.artist(&listed.artist_id).unwrap().summary.held_bytes,
+        whole
+    );
+
+    // The quality chosen is remembered.
+    assert_eq!(app.quality(), Quality::Standard);
+    assert_eq!(app.set_quality(Quality::DataSaver), Quality::DataSaver);
+
     // After a restart the server is still followed, and what it lists
     // shows again once it has been asked.
     drop(app);
     let mut app = RealNode::open_with(app_dir, false).unwrap();
+    assert_eq!(app.quality(), Quality::DataSaver);
+    app.set_quality(Quality::Standard);
+    assert_eq!(app.library().pinned_artists.len(), 1);
+    // Stopping the backup deletes nothing.
+    assert!(!app.unpin_artist(&listed.artist_id).unwrap().pinned);
+    assert!(app.library().pinned_artists.is_empty());
+    assert_eq!(app.sharing_usage().storage_used_bytes, whole);
     assert_eq!(app.servers().len(), 1);
     until("the server answered again", || {
         app.tick(250);

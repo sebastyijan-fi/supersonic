@@ -192,6 +192,16 @@ pub struct Library {
     pub listed_releases: Vec<ReleaseSummary>,
 }
 
+/// How much data listening uses.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Quality {
+    /// 128 kbit/s: what most people cannot tell from the original.
+    Standard,
+    /// 64 kbit/s: half the data.
+    DataSaver,
+}
+
 /// A server's id: its network key, 64 hex digits.
 pub type ServerId = String;
 
@@ -693,6 +703,11 @@ pub trait Node: Send {
     /// Stops following a server. What this device holds of its music
     /// stays, like anything held.
     fn remove_server(&mut self, id: &str) -> Result<(), NodeError>;
+
+    /// The quality music is played and kept in.
+    fn quality(&self) -> Quality;
+    /// Changes it, from the next track started.
+    fn set_quality(&mut self, quality: Quality) -> Quality;
 
     /// The artist identity, if any.
     fn identity(&self) -> IdentityStatus;

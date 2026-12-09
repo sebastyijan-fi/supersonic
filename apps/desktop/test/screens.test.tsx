@@ -181,6 +181,12 @@ describe("each screen, against the mock node", () => {
       wifiOnly: true,
       quietHours: { startMinute: 660, endMinute: 780 },
     });
+    // Sound quality.
+    const saver = screen.getByRole("switch", { name: /Data saver/ });
+    expect(saver).not.toBeChecked();
+    await app.user.click(saver);
+    await waitFor(() => expect(saver).toBeChecked());
+    expect(await app.node.getQuality()).toBe("dataSaver");
   });
 
   it("backup words: an artist who has written them down is not shown them", async () => {

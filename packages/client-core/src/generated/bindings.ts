@@ -67,6 +67,10 @@ export const commands = {
 	getServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerDetails_Serialize>("get_server", { id }, options),
 	/**  Stops following a server. */
 	removeServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_server", { id }, options),
+	/**  The quality music is played and kept in. */
+	getQuality: (options?: InvokeOptions) => __TAURI_INVOKE<Quality>("get_quality", undefined, options),
+	/**  Changes it, from the next track started. */
+	setQuality: (quality: Quality, options?: InvokeOptions) => __TAURI_INVOKE<Quality>("set_quality", { quality }, options),
 	/**  The artist identity, if any. */
 	getIdentity: (options?: InvokeOptions) => __TAURI_INVOKE<IdentityStatus_Serialize>("get_identity", undefined, options),
 	/**  Creates an artist identity; its keys stay on this machine. */
@@ -600,6 +604,13 @@ export type PublishStage =
 "pushing" | 
 /**  Finished. */
 "done";
+
+/**  How much data listening uses. */
+export type Quality = 
+/**  128 kbit/s: what most people cannot tell from the original. */
+"standard" | 
+/**  64 kbit/s: half the data. */
+"dataSaver";
 
 /**
  *  A stretch of the day, in minutes after midnight, local time. It may

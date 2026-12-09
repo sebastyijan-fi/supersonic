@@ -71,6 +71,8 @@ repository is not what the Rust would generate; regenerate it with
 | Sharing | `get_sharing_limits` | | `SharingLimits` |
 | | `set_sharing_limits` | `limits` | `SharingLimits` |
 | | `get_sharing_usage` | | `SharingUsage` |
+| Quality | `get_quality` | | `Quality` (`standard`: 128 kbit/s, `dataSaver`: 64) |
+| | `set_quality` | `quality` | `Quality` |
 | Identity | `get_identity` | | `IdentityStatus` |
 | | `create_identity` | `name` | `IdentityStatus` |
 | | `export_recovery_backup` | | `RecoveryBackup` |
@@ -138,11 +140,25 @@ or `real`.
 **The real node is for listening** (`backend/src/real.rs`). It keeps
 its data in `SUPERSONIC_DATA_DIR`, or `supersonic` in the user's data
 directory. Built: following servers by link, their catalogues in the
-library, release and artist pages with covers, and playback (fetched
-as it plays, decoded by `apps/desktop/player`, ADR 0027). Not built,
-and answered with an error that says so: publishing and identity (the
-command line does those), pairing, pinning, and the sharing limits;
-the sharing figures are zeros. Covers reach the webview as files
+library, release and artist pages with covers, playback (fetched
+as it plays, decoded by `apps/desktop/player`, ADR 0027), backing an
+artist up, and the quality choice.
+
+- **Backing up** (`pin_artist`): everything of the artist that is out
+  is fetched whole, in the quality chosen, at once and whenever a
+  followed server lists something new of theirs (looked over every
+  minute). The list is the file `backed-up` in the data directory.
+  `unpin_artist` stops that and deletes nothing: eviction is not
+  built.
+- **Quality** applies from the next track started and is kept in the
+  file `quality`. "Held" always means: in the quality chosen. What is
+  here in the other one stays on disk and shows as not held.
+- **Storage used** counts whole tracks in the quality chosen. Parts of
+  tracks, covers and the other quality are not counted yet.
+
+Not built, and answered with an error that says so: publishing and
+identity (the command line does those), pairing, and the sharing
+limits; uploads and connected devices show as zero. Covers reach the webview as files
 through Tauri's asset protocol, limited to the covers folder; nothing
 listens on a port.
 

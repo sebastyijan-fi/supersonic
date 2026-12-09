@@ -298,6 +298,20 @@ pub fn remove_server(
     with(&app, &shared, |node| node.remove_server(&id))
 }
 
+/// The quality music is played and kept in.
+#[tauri::command]
+#[specta::specta]
+pub fn get_quality(app: AppHandle, shared: State<'_, Shared>) -> Quality {
+    with(&app, &shared, |node| node.quality())
+}
+
+/// Changes it, from the next track started.
+#[tauri::command]
+#[specta::specta]
+pub fn set_quality(app: AppHandle, shared: State<'_, Shared>, quality: Quality) -> Quality {
+    with(&app, &shared, |node| node.set_quality(quality))
+}
+
 /// The artist identity, if any.
 #[tauri::command]
 #[specta::specta]

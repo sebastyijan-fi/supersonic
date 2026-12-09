@@ -144,7 +144,25 @@ how long they are kept is a decision (below).
   what most listeners can find. Other indexes and links stay possible,
   and the removal list is public; that is the whole counterweight.
 
-## Questions for the architect
+## Decided by the architect, 2026-12-09
+
+1. **On by default.** The index is on and removable; starter picks
+   are offered, not on.
+2. **Who is listed:** any server that registers and passes automatic
+   checks: it is reachable, its catalogue is valid, and it gives an
+   abuse contact. No human review. Removal only on verified notices.
+   ("Hosts are accountable.")
+   *What this adds, to be specified before it is built (a wire
+   format, so flagged):* an origin has to publish an abuse contact,
+   which nothing carries today; the registration statement of section
+   4 is the natural place, and `supersonic origin` needs a setting for
+   it. What "verified" means for a notice is the operator's procedure,
+   not code.
+3. **Operator:** the architect, for now. The legal entity is still an
+   open decision.
+4. **Access logs:** one day.
+
+The questions as they were asked:
 
 1. **Default on, or offered?** The correction says the app uses
    Supersonic's index by default. The answer on starter feeds

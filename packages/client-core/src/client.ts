@@ -17,6 +17,7 @@ import type {
   ReleaseDetails,
   ServerDetails,
   ServerSummary,
+  Quality,
   SharingLimits,
   SharingUsage,
   Validation,
@@ -58,6 +59,8 @@ export interface NodeClient {
   getServers(): Promise<ServerSummary[]>;
   getServer(id: string): Promise<ServerDetails>;
   removeServer(id: string): Promise<null>;
+  getQuality(): Promise<Quality>;
+  setQuality(quality: Quality): Promise<Quality>;
 
   getIdentity(): Promise<IdentityStatus>;
   createIdentity(name: string): Promise<IdentityStatus>;

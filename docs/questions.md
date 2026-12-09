@@ -134,7 +134,14 @@ masters and encodes again.
 Names on the wire take the `supersonic.zone/...` form too. On the
 freeze checklist.
 
-## 15. Open: the central index (2026-12-09)
+## 15. Decided 2026-12-09: the central index
+
+Answers: (1) on by default and removable, starter picks offered;
+(2) any server that registers and passes automatic checks (reachable,
+valid catalogue, abuse contact), no human review, removal only on
+verified notices; (3) the architect operates it for now, the legal
+entity still open; (4) access logs one day. Written into ADR 0028 and
+the roadmap. As asked:
 
 Recorded: Supersonic runs a central index at launch (roadmap,
 "Correction, 2026-12-09"). ADR 0028 proposes how, and asks:

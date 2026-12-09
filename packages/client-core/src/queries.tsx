@@ -12,7 +12,7 @@ import { useStore } from "zustand";
 
 import type { NodeClient } from "./client";
 import { createNodeStore, type NodeState, type NodeStore } from "./store";
-import type { NodeEvent, SharingLimits } from "./types";
+import type { NodeEvent, Quality, SharingLimits } from "./types";
 
 export const keys = {
   library: ["library"] as const,
@@ -20,6 +20,7 @@ export const keys = {
   artist: (id: string) => ["artist", id] as const,
   origin: ["origin"] as const,
   limits: ["sharing", "limits"] as const,
+  quality: ["quality"] as const,
   usage: ["sharing", "usage"] as const,
   identity: ["identity"] as const,
   /** A music server, by its link. */
@@ -241,6 +242,20 @@ export function useSetSharingLimits() {
   return useMutation({
     mutationFn: (limits: SharingLimits) => node.setSharingLimits(limits),
     onSuccess: (limits) => queries.setQueryData(keys.limits, limits),
+  });
+}
+
+export function useQuality() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.quality, queryFn: () => node.getQuality() });
+}
+
+export function useSetQuality() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (quality: Quality) => node.setQuality(quality),
+    onSuccess: (quality) => queries.setQueryData(keys.quality, quality),
   });
 }
 

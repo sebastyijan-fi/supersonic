@@ -148,9 +148,11 @@ load is to be measured and documented.
      catalogue protocol of ADR 0024 is therefore the first thing this
      step builds, on the origin and in the node.
      *Built (2026-12-08):* the catalogue protocol, links and servers
-     in the app, covers, playback through the native player. *Left of
-     2b:* pinning, the sharing settings and figures, origin status,
-     media keys, a search of what servers list.
+     in the app, covers, playback through the native player. *Built
+     (2026-12-09):* backing an artist up, storage used, the quality
+     choice (64 or 128 kbit/s). *Left of 2b:* the sharing limits and
+     upload figures, origin status, media keys, a search of what
+     servers list, eviction.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).
@@ -205,6 +207,12 @@ correction replaces that.)
   a notice form under the DSA, statements of reasons and an abuse
   contact, as in the operator kit. **The legal entity that operates
   it has to be decided** (question 15).
+- Decided 2026-12-09 (question 15): the index is on by default and
+  removable, starter picks are offered; any server that registers and
+  passes automatic checks is listed (reachable, valid catalogue, an
+  abuse contact), with no human review and removal only on verified
+  notices; the architect operates it for now, the legal entity still
+  open; the index's access logs are kept one day.
 - Scene bundles, picks and links remain, as curation and starter
   discovery.
 - Order of work unchanged: the app's listening slice, then the

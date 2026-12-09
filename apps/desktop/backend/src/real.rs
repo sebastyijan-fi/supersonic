@@ -35,6 +35,8 @@ use crate::contract::*;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often followed servers are asked what they list.
 const REFRESH: Duration = Duration::from_secs(15 * 60);
+/// How often what is backed up is looked over for something missing.
+const KEEP: Duration = Duration::from_secs(60);
 /// How often the fetching follows the playhead.
 const FOLLOW: Duration = Duration::from_millis(400);
 /// How many releases of a server are looked up at once.
@@ -123,6 +125,9 @@ struct Known {
     sources: HashMap<ReleaseKey, Vec<PeerAddr>>,
     /// The cover files written so far, by manifest hash.
     covers: HashMap<Blake3Hash, PathBuf>,
+    /// The artists this device backs up: everything of theirs is
+    /// fetched whole and kept.
+    pinned: std::collections::HashSet<ArtistId>,
 }
 
 /// What the app has in common with the tasks it starts.
@@ -132,6 +137,35 @@ struct Common {
     data_dir: PathBuf,
     /// Something the library shows has changed.
     library_changed: AtomicBool,
+    /// The highest bitrate played and kept, in bits per second.
+    quality: std::sync::atomic::AtomicU32,
+    /// Wakes the task that fetches what is backed up.
+    keep: tokio::sync::Notify,
+}
+
+/// The bitrate to play or keep a release in: the best it has at or
+/// below `most`, otherwise its lowest.
+fn bitrate_of(manifest: &SignedManifest, most: u32) -> u32 {
+    let bitrates: Vec<u32> = manifest
+        .manifest()
+        .tracks
+        .first()
+        .map(|track| track.renditions.iter().map(|r| r.bitrate).collect())
+        .unwrap_or_default();
+    bitrates
+        .iter()
+        .copied()
+        .filter(|bitrate| *bitrate <= most)
+        .max()
+        .or(bitrates.iter().copied().min())
+        .unwrap_or(most)
+}
+
+fn bitrate_for(quality: Quality) -> u32 {
+    match quality {
+        Quality::Standard => 128_000,
+        Quality::DataSaver => 64_000,
+    }
 }
 
 /// What is playing.
@@ -166,11 +200,13 @@ pub struct RealNode {
     events: Vec<NodeEvent>,
     last_playback: Option<PlaybackState>,
     refresher: JoinHandle<()>,
+    keeper: JoinHandle<()>,
 }
 
 impl Drop for RealNode {
     fn drop(&mut self) {
         self.refresher.abort();
+        self.keeper.abort();
         self.session = None;
         self.player.stop();
         let common = self.common.clone();
@@ -264,6 +300,8 @@ impl Common {
             n0_join(fetches).await;
         }
         self.library_changed.store(true, Ordering::Release);
+        // Something new of an artist backed up may be listed.
+        self.keep.notify_one();
         Ok(())
     }
 
@@ -420,11 +458,79 @@ impl RealNode {
                 known.servers.insert(server.id(), server);
             }
         }
+        let backed_up = std::fs::read_to_string(data_dir.join("backed-up")).unwrap_or_default();
+        known.pinned = backed_up
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        let quality = std::fs::read_to_string(data_dir.join("quality"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(128_000);
         let common = Arc::new(Common {
             peer,
             known: Mutex::new(known),
             data_dir,
             library_changed: AtomicBool::new(false),
+            quality: std::sync::atomic::AtomicU32::new(quality),
+            keep: tokio::sync::Notify::new(),
+        });
+
+        // Backing up: everything of a pinned artist that is out is
+        // fetched whole, now and whenever something new of theirs is
+        // listed.
+        let keeping = common.clone();
+        let keeper = runtime.spawn(async move {
+            loop {
+                let pinned: Vec<ArtistId> = locked(&keeping.known).pinned.iter().copied().collect();
+                let most = keeping.quality.load(Ordering::Relaxed);
+                let mut keys: Vec<ReleaseKey> = keeping
+                    .peer
+                    .releases()
+                    .iter()
+                    .map(|info| info.key)
+                    .filter(|key| pinned.contains(&key.artist_id))
+                    .collect();
+                keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
+                keys.dedup();
+                for key in keys {
+                    let Some(manifest) = keeping.peer.latest_manifest(&key) else {
+                        continue;
+                    };
+                    let hash = manifest.hash();
+                    let bitrate = bitrate_of(&manifest, most);
+                    let tracks = manifest.manifest().tracks.len();
+                    let whole =
+                        (0..tracks).all(|track| keeping.peer.track_held(hash, bitrate, track));
+                    if whole || manifest.release_at().0 > now() {
+                        continue;
+                    }
+                    let mut sources = locked(&keeping.known)
+                        .sources
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    if sources.is_empty() {
+                        sources = keeping.peer.origins_of(&key.artist_id);
+                    }
+                    if sources.is_empty() {
+                        continue;
+                    }
+                    let changed = &keeping.library_changed;
+                    keeping
+                        .peer
+                        .fetch(hash, &sources, bitrate, &mut |_| {
+                            changed.store(true, Ordering::Release);
+                        })
+                        .await
+                        .ok();
+                    changed.store(true, Ordering::Release);
+                }
+                tokio::select! {
+                    () = keeping.keep.notified() => {}
+                    () = tokio::time::sleep(KEEP) => {}
+                }
+            }
         });
 
         let refreshing = common.clone();
@@ -480,6 +586,7 @@ impl RealNode {
             events: Vec::new(),
             last_playback: None,
             refresher,
+            keeper,
         })
     }
 
@@ -518,22 +625,65 @@ impl RealNode {
             .collect()
     }
 
-    /// The bitrate to play a release in: 128 kbit/s if it has it,
-    /// otherwise the best it has below that, otherwise its lowest.
-    fn bitrate(manifest: &SignedManifest) -> u32 {
-        let bitrates: Vec<u32> = manifest
+    /// The bitrate a release is played and kept in, by the quality
+    /// chosen.
+    fn bitrate(&self, manifest: &SignedManifest) -> u32 {
+        bitrate_of(manifest, self.common.quality.load(Ordering::Relaxed))
+    }
+
+    /// The bytes of a release that are wholly here: its complete
+    /// tracks, in the bitrate played.
+    fn held_bytes(&self, manifest: &SignedManifest) -> u64 {
+        let hash = manifest.hash();
+        let bitrate = self.bitrate(manifest);
+        manifest
             .manifest()
             .tracks
-            .first()
-            .map(|track| track.renditions.iter().map(|r| r.bitrate).collect())
-            .unwrap_or_default();
-        bitrates
             .iter()
-            .copied()
-            .filter(|bitrate| *bitrate <= 128_000)
-            .max()
-            .or(bitrates.iter().copied().min())
-            .unwrap_or(128_000)
+            .enumerate()
+            .filter(|(index, _)| self.peer().track_held(hash, bitrate, *index))
+            .filter_map(|(_, track)| track.renditions.iter().find(|r| r.bitrate == bitrate))
+            .map(|rendition| rendition.size)
+            .sum()
+    }
+
+    fn pinned(&self, artist: &ArtistId) -> bool {
+        locked(&self.common.known).pinned.contains(artist)
+    }
+
+    fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<ArtistSummary, NodeError> {
+        let missing = || NodeError::NotFound {
+            what: format!("artist {id}"),
+        };
+        let artist: ArtistId = id.parse().map_err(|_| missing())?;
+        self.peer().artist(&artist).ok_or_else(missing)?;
+        let list = {
+            let mut known = locked(&self.common.known);
+            if pinned {
+                known.pinned.insert(artist);
+            } else {
+                known.pinned.remove(&artist);
+            }
+            let mut list: Vec<String> = known.pinned.iter().map(ArtistId::to_string).collect();
+            list.sort();
+            list
+        };
+        let file = self.common.data_dir.join("backed-up");
+        let temporary = self.common.data_dir.join("backed-up.new");
+        std::fs::write(&temporary, list.join("\n") + "\n")
+            .and_then(|()| std::fs::rename(temporary, file))
+            .map_err(|error| NodeError::Busy {
+                what: format!("the list of artists backed up could not be written: {error}"),
+            })?;
+        self.common.keep.notify_one();
+        self.events.push(NodeEvent::LibraryChanged);
+        let releases: Vec<ReleaseSummary> = self
+            .manifests()
+            .iter()
+            .filter(|manifest| manifest.key().artist_id == artist)
+            .map(|manifest| self.summary(manifest))
+            .collect();
+        Ok(self.artist_summary(&artist, &releases))
     }
 
     fn summary(&self, manifest: &SignedManifest) -> ReleaseSummary {
@@ -546,7 +696,7 @@ impl RealNode {
             matches!(info.state, supersonic_core::release::ReleaseState::Revoked)
         });
         let copies = info.map(|info| info.copies.as_slice()).unwrap_or_default();
-        let bitrate = Self::bitrate(manifest);
+        let bitrate = self.bitrate(manifest);
         let whole =
             (0..body.tracks.len()).all(|track| self.peer().track_held(hash, bitrate, track));
         let some = (0..body.tracks.len()).any(|track| self.peer().track_held(hash, bitrate, track));
@@ -627,9 +777,14 @@ impl RealNode {
         let id = artist.to_string();
         ArtistSummary {
             name: self.artist_name(artist),
-            pinned: false,
+            pinned: self.pinned(artist),
             release_count: releases.iter().filter(|r| r.artist_id == id).count() as u32,
-            held_bytes: 0,
+            held_bytes: self
+                .manifests()
+                .iter()
+                .filter(|manifest| manifest.key().artist_id == *artist)
+                .map(|manifest| self.held_bytes(manifest))
+                .sum(),
             id,
         }
     }
@@ -725,7 +880,7 @@ impl RealNode {
             return Err(NodeError::Unavailable);
         }
         let hash = manifest.hash();
-        let bitrate = Self::bitrate(&manifest);
+        let bitrate = self.bitrate(&manifest);
         let mut items = Vec::new();
         for (index, track) in body.tracks.iter().enumerate().skip(first) {
             let Some(rendition) = track.renditions.iter().find(|r| r.bitrate == bitrate) else {
@@ -849,7 +1004,11 @@ impl Node for RealNode {
         artists.sort_by(|a, b| a.name.cmp(&b.name));
         Library {
             own_releases: all.iter().filter(|release| release.own).cloned().collect(),
-            pinned_artists: Vec::new(),
+            pinned_artists: artists
+                .iter()
+                .filter(|artist| artist.pinned)
+                .cloned()
+                .collect(),
             held_releases: all
                 .iter()
                 .filter(|release| !release.own && release.held != Held::None)
@@ -865,7 +1024,7 @@ impl Node for RealNode {
         let manifest = self.known_release(id)?;
         let body = manifest.manifest();
         let hash = manifest.hash();
-        let bitrate = Self::bitrate(&manifest);
+        let bitrate = self.bitrate(&manifest);
         let summary = self.summary(&manifest);
         let profile = self
             .peer()
@@ -905,7 +1064,7 @@ impl Node for RealNode {
                 .filter_map(|track| track.renditions.iter().find(|r| r.bitrate == bitrate))
                 .map(|rendition| rendition.size)
                 .sum(),
-            artist_pinned: false,
+            artist_pinned: self.pinned(&body.artist_id),
             description: None,
             liner_notes: None,
             support_links: profile
@@ -1024,12 +1183,38 @@ impl Node for RealNode {
         self.state()
     }
 
-    fn pin_artist(&mut self, _: &str) -> Result<ArtistSummary, NodeError> {
-        Err(not_built("backing up an artist"))
+    fn pin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_pinned(artist_id, true)
     }
 
-    fn unpin_artist(&mut self, _: &str) -> Result<ArtistSummary, NodeError> {
-        Err(not_built("backing up an artist"))
+    /// Stops keeping up with the artist. What is here stays until
+    /// eviction exists; nothing is deleted by this.
+    fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_pinned(artist_id, false)
+    }
+
+    fn quality(&self) -> Quality {
+        if self.common.quality.load(Ordering::Relaxed) <= 64_000 {
+            Quality::DataSaver
+        } else {
+            Quality::Standard
+        }
+    }
+
+    /// From the next track started. What is held in the other bitrate
+    /// stays, and shows as not held while this one is chosen.
+    fn set_quality(&mut self, quality: Quality) -> Quality {
+        self.common
+            .quality
+            .store(bitrate_for(quality), Ordering::Relaxed);
+        std::fs::write(
+            self.common.data_dir.join("quality"),
+            bitrate_for(quality).to_string(),
+        )
+        .ok();
+        self.common.keep.notify_one();
+        self.events.push(NodeEvent::LibraryChanged);
+        quality
     }
 
     fn create_draft(&mut self, _: DraftInput) -> Result<Draft, NodeError> {
@@ -1081,7 +1266,13 @@ impl Node for RealNode {
 
     fn sharing_usage(&self) -> SharingUsage {
         SharingUsage {
-            storage_used_bytes: 0,
+            // Whole tracks in the bitrate played; parts of tracks, covers
+            // and the other bitrate are not counted yet.
+            storage_used_bytes: self
+                .manifests()
+                .iter()
+                .map(|manifest| self.held_bytes(manifest))
+                .sum(),
             uploaded_bytes_this_month: 0,
             peers_connected: 0,
             paused: None,

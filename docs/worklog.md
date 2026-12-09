@@ -1128,3 +1128,11 @@ it with the protocol instead of a shortcut.
   static files; the app verifies every catalogue and searches locally.
   Four questions for the architect (question 15). Nothing of it is
   built.
+- **Question 15 decided** by the architect (index on by default; open
+  listing with automatic checks; he operates it for now; logs one
+  day). In ADR 0028 and the roadmap. The abuse contact an origin must
+  give is a new field, not yet specified.
+- **Real node:** backing an artist up (fetched whole in the
+  background, also when a server lists something new), storage used,
+  and a quality choice, 64 or 128 kbit/s, on the Sharing screen.
+  Stopping a backup deletes nothing: there is no eviction yet.

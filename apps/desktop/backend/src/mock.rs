@@ -128,6 +128,7 @@ pub struct Mock {
     was_online: bool,
     traffic: u64,
     limits: SharingLimits,
+    quality: Quality,
     uploaded: u64,
     since_sharing_ms: u64,
     identity: Option<(String, bool)>,
@@ -304,6 +305,7 @@ impl Mock {
                 wifi_only: true,
                 quiet_hours: None,
             },
+            quality: Quality::Standard,
             uploaded: 3_200_000_000,
             since_sharing_ms: 0,
             identity: None,
@@ -1344,6 +1346,15 @@ impl Node for Mock {
         self.servers[server].added = false;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(())
+    }
+
+    fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    fn set_quality(&mut self, quality: Quality) -> Quality {
+        self.quality = quality;
+        quality
     }
 
     fn identity(&self) -> IdentityStatus {

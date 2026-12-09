@@ -25,6 +25,7 @@ export type {
   PublishFailed,
   PublishProgress_Serialize as PublishProgress,
   PublishStage,
+  Quality,
   QuietHours,
   RecoveryBackup,
   ReleaseDetails_Serialize as ReleaseDetails,

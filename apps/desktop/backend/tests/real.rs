@@ -149,8 +149,10 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
     // audio, so nothing is heard; what the player does with audio is
     // tested where the player is.)
     let id = listed.id.clone();
-    let state = app.play(&id, 0).unwrap();
-    assert_eq!(state.track.as_ref().map(|track| track.track_index), Some(0));
+    // What comes back is not looked at: these bytes are fetched and
+    // found not to be audio within moments, and the player may have
+    // given both tracks up before it is asked what it plays.
+    app.play(&id, 0).unwrap();
     until("the track is on this device", || {
         app.tick(250);
         app.release(&id).unwrap().tracks[0].held

@@ -911,6 +911,10 @@ impl RealNode {
         let common = self.common.clone();
         let player = self.player.clone();
         let tracks = body.tracks.len();
+        // Before anything of this play is fetched.
+        let here_before: Vec<bool> = (0..tracks)
+            .map(|track| self.peer().track_held(hash, bitrate, track))
+            .collect();
         let follower = self.runtime.spawn(async move {
             let mut heard: Option<u64> = None;
             let mut listened = Duration::ZERO;
@@ -951,9 +955,6 @@ impl RealNode {
         });
         self.player.set_volume(f32::from(self.volume) / 100.0);
         self.player.play(items, 0);
-        let here_before = (0..tracks)
-            .map(|track| self.peer().track_held(hash, bitrate, track))
-            .collect();
         self.session = Some(Session {
             manifest,
             here_before,

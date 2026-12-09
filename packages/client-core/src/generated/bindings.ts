@@ -32,6 +32,10 @@ export const commands = {
 	pinArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("pin_artist", { artistId }, options),
 	/**  Stops backing an artist up. */
 	unpinArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("unpin_artist", { artistId }, options),
+	/**  Removes a release's audio from this device. */
+	removeRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("remove_release", { releaseId }, options),
+	/**  Removes everything of an artist from this device. */
+	removeArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("remove_artist", { artistId }, options),
 	/**  Starts a draft of a release. */
 	createDraft: (input: DraftInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Draft_Serialize>("create_draft", { input }, options),
 	/**  Replaces what a draft holds. */

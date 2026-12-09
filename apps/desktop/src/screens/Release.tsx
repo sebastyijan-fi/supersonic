@@ -6,6 +6,7 @@ import {
   formatMinutes,
   useNodeState,
   usePinArtist,
+  useRemoveFromDevice,
   usePlayer,
   useRelease,
 } from "@supersonic/client-core";
@@ -18,6 +19,7 @@ export function Release(props: { id: string }) {
   const player = usePlayer();
   const release = useRelease(props.id);
   const pin = usePinArtist();
+  const remove = useRemoveFromDevice();
   const playing = useNodeState((state) => state.playback.track);
   const [error, setError] = useState<string | null>(null);
   if (!release.data) return <Loading error={release.error} />;
@@ -65,6 +67,15 @@ export function Release(props: { id: string }) {
                 {artistPinned ? "✓ Backing up this artist" : "Back up this artist"}
               </button>
             )}
+            {summary.own || artistPinned || held === 0 ? null : (
+              <button
+                type="button"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate({ releaseId: summary.id })}
+              >
+                Remove from this computer
+              </button>
+            )}
           </div>
           {summary.own ? null : (
             <p className="muted small">
@@ -76,6 +87,7 @@ export function Release(props: { id: string }) {
       </header>
 
       {error ? <Notice kind="error">{error}</Notice> : null}
+      {remove.error ? <Notice kind="error">{describeError(remove.error)}</Notice> : null}
 
       <div className="release-body">
         <div>

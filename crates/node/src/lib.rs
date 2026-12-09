@@ -193,6 +193,11 @@ pub enum NodeError {
     /// signed in the artist's name can be checked.
     #[error("artist {0} is not known to this node")]
     UnknownArtist(ArtistId),
+    /// This node is where the release comes from (it holds the artist's
+    /// key or is an origin for the artist), so its audio is not removed
+    /// on request.
+    #[error("this node is a source of the release and keeps its audio")]
+    KeptAsSource,
     /// By the artist's profile as held here, the key that signed may not
     /// sign this for the artist.
     #[error("not signed by a key that may sign this for the artist")]
@@ -1051,6 +1056,33 @@ impl<T: BlobTransport> Node<T> {
         }
         self.transport.delete(&revoked.orphans).await?;
         Ok(revoked.new)
+    }
+
+    /// Removes a release's audio from this node, at once: for a listener
+    /// who wants the space back, and for a cache that is over its limit.
+    /// What the release is stays known (manifests, artwork, the artist),
+    /// so it shows as before and can be fetched again. Returns whether
+    /// there was anything to remove.
+    ///
+    /// Refused where this node is the release's source: it holds the
+    /// artist's key, or it is an origin for the artist. Those copies are
+    /// what everybody else's depend on.
+    pub async fn remove_audio(&self, release: ReleaseKey) -> Result<bool, NodeError> {
+        let removed = {
+            let mut state = self.state();
+            if !state.knows(&release) {
+                return Err(NodeError::UnknownRelease);
+            }
+            if state.is_authority(&release.artist_id) || state.is_origin_for(&release.artist_id) {
+                return Err(NodeError::KeptAsSource);
+            }
+            state.drop_audio(release)
+        };
+        for (manifest_hash, bitrate) in &removed.dropped {
+            storage::unmark_copy(&self.data_dir, *manifest_hash, *bitrate);
+        }
+        self.transport.delete(&removed.orphans).await?;
+        Ok(removed.new)
     }
 
     /// Every manifest held, with its state and local copies.

@@ -181,6 +181,25 @@ export function usePinArtist() {
   });
 }
 
+/** Removes music from this device, at once: a release, or everything of an artist. */
+export function useRemoveFromDevice() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: async (what: { releaseId: string } | { artistId: string }): Promise<null> => {
+      if ("releaseId" in what) await node.removeRelease(what.releaseId);
+      else await node.removeArtist(what.artistId);
+      return null;
+    },
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["release"] });
+      void queries.invalidateQueries({ queryKey: ["artist"] });
+      void queries.invalidateQueries({ queryKey: ["sharing"] });
+    },
+  });
+}
+
 /** Reads a link somebody pasted. */
 export function useOpenLink() {
   const node = useNode();

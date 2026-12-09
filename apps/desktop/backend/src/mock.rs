@@ -619,6 +619,22 @@ impl Mock {
         }
     }
 
+    fn forget(&mut self, release: usize) {
+        if self.playing.is_some_and(|(playing, _)| playing == release) {
+            self.playing = None;
+        }
+        if self
+            .fetch
+            .as_ref()
+            .is_some_and(|fetch| fetch.release == release)
+        {
+            self.fetch = None;
+        }
+        for track in &mut self.releases[release].tracks {
+            track.held = false;
+        }
+    }
+
     fn advance_fetch(&mut self, ms: u64) {
         let Some(fetch) = &mut self.fetch else {
             return;
@@ -1112,6 +1128,36 @@ impl Node for Mock {
         self.artists[index].pinned = false;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(self.artist_summary(index))
+    }
+
+    fn remove_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        let index = self.find_release(release_id)?;
+        let release = &self.releases[index];
+        if release.own {
+            return Err(NodeError::Busy {
+                what: "this computer is where that release comes from, so it stays".to_owned(),
+            });
+        }
+        if self.artists[release.artist].pinned {
+            return Err(NodeError::Busy {
+                what: "this artist is backed up; stop backing them up first".to_owned(),
+            });
+        }
+        self.forget(index);
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.summary(index))
+    }
+
+    fn remove_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        let artist = self.find_artist(artist_id)?;
+        self.artists[artist].pinned = false;
+        for index in 0..self.releases.len() {
+            if self.releases[index].artist == artist && !self.releases[index].own {
+                self.forget(index);
+            }
+        }
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.artist_summary(artist))
     }
 
     fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError> {

@@ -60,6 +60,8 @@ repository is not what the Rust would generate; regenerate it with
 | | `get_server` | `id` | `ServerDetails` |
 | | `remove_server` | `id` | nothing |
 | Pinning | `pin_artist`, `unpin_artist` | `artistId` | `ArtistSummary` |
+| Removing | `remove_release` | `releaseId` | `ReleaseSummary` |
+| | `remove_artist` | `artistId` | `ArtistSummary` |
 | Publishing | `create_draft` | `input` (`DraftInput`) | `Draft` |
 | | `update_draft` | `draftId`, `input` | `Draft` |
 | | `validate_draft` | `draftId` | `Validation` |
@@ -148,17 +150,34 @@ artist up, and the quality choice.
   is fetched whole, in the quality chosen, at once and whenever a
   followed server lists something new of theirs (looked over every
   minute). The list is the file `backed-up` in the data directory.
-  `unpin_artist` stops that and deletes nothing: eviction is not
-  built.
+  `unpin_artist` stops that and deletes nothing (decided
+  2026-12-09): the music becomes ordinary cache.
+- **The storage limit is kept to.** What is here is either protected
+  (of an artist backed up; the release playing; the user's own) or
+  cache. When the cache puts the device over the limit, the release
+  that has gone unplayed longest is removed, and so on until it fits
+  (`played` in the data directory keeps when each was last played;
+  never played counts as oldest). It is looked at when something
+  starts playing, after each backup fetch, when the limit changes, and
+  every minute, so the device can be over by about what one play
+  fetched. If what is protected is alone over the limit it stays, and
+  nothing more is fetched for backing up; playing still works. The
+  limit is at least 1 GB and is kept in the file `storage-limit`.
+- **Remove from this computer** (`remove_release`, `remove_artist`)
+  deletes audio at once. The release stays known and listed, with its
+  cover, and playing it fetches it again. A single release of an
+  artist backed up is refused; removing the artist ends the backup
+  too. The user's own releases are refused.
 - **Quality** applies from the next track started and is kept in the
   file `quality`. "Held" always means: in the quality chosen. What is
   here in the other one stays on disk and shows as not held.
-- **Storage used** counts whole tracks in the quality chosen. Parts of
-  tracks, covers and the other quality are not counted yet.
+- **Storage used** counts whole tracks, in both qualities. Parts of
+  tracks and covers are not counted yet, for the figure or the limit.
 
 Not built, and answered with an error that says so: publishing and
-identity (the command line does those), pairing, and the sharing
-limits; uploads and connected devices show as zero. Covers reach the webview as files
+identity (the command line does those), pairing, and the limits on
+uploading (changing one is refused, not accepted and ignored);
+uploads and connected devices show as zero. Covers reach the webview as files
 through Tauri's asset protocol, limited to the covers folder; nothing
 listens on a port.
 

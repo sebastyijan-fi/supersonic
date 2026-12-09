@@ -206,6 +206,67 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
     assert!(!app.unpin_artist(&listed.artist_id).unwrap().pinned);
     assert!(app.library().pinned_artists.is_empty());
     assert_eq!(app.sharing_usage().storage_used_bytes, whole);
+
+    // The limits on uploading are not connected, and say so; the
+    // storage limit has a floor.
+    let limits = app.sharing_limits();
+    let mut wifi = limits.clone();
+    wifi.wifi_only = !wifi.wifi_only;
+    assert!(matches!(
+        app.set_sharing_limits(wifi),
+        Err(NodeError::Busy { .. })
+    ));
+    let mut tiny = limits.clone();
+    tiny.storage_cap_bytes = 1;
+    assert!(matches!(
+        app.set_sharing_limits(tiny),
+        Err(NodeError::Invalid { .. })
+    ));
+    let mut more = limits.clone();
+    more.storage_cap_bytes = 2_000_000_000;
+    assert_eq!(app.set_sharing_limits(more.clone()), Ok(more));
+    assert_eq!(app.sharing_usage().storage_used_bytes, whole);
+
+    until("the server answered after the restart", || {
+        app.tick(250);
+        app.servers()[0].last_answered.is_some()
+    });
+    // Removed from this computer on request: the audio goes, the
+    // release stays listed, and playing it fetches it again.
+    let removed = app.remove_release(&id).unwrap();
+    assert_eq!(removed.held, Held::None);
+    assert_eq!(app.sharing_usage().storage_used_bytes, 0);
+    assert_eq!(app.library().listed_releases.len(), 1);
+    assert!(app.library().held_releases.is_empty());
+    app.play(&id, 0).unwrap();
+    until("the track is on this device again", || {
+        app.tick(250);
+        app.release(&id).unwrap().tracks[0].held
+    });
+    // Backed up, a single release is not removed; the artist is, and
+    // the backup ends with it.
+    app.pin_artist(&listed.artist_id).unwrap();
+    assert!(matches!(
+        app.remove_release(&id),
+        Err(NodeError::Busy { .. })
+    ));
+    until("the whole release is here again", || {
+        app.tick(250);
+        app.release(&id)
+            .unwrap()
+            .tracks
+            .iter()
+            .all(|track| track.held)
+    });
+    let gone = app.remove_artist(&listed.artist_id).unwrap();
+    assert!(!gone.pinned);
+    assert_eq!(gone.held_bytes, 0);
+    assert!(app.library().pinned_artists.is_empty());
+    app.play(&id, 0).unwrap();
+    until("the track is here a third time", || {
+        app.tick(250);
+        app.release(&id).unwrap().tracks[0].held
+    });
     assert_eq!(app.servers().len(), 1);
     until("the server answered again", || {
         app.tick(250);
@@ -224,6 +285,99 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
         app.remove_server(&server_id),
         Err(NodeError::NotFound { .. })
     ));
+
+    drop(app);
+    runtime.block_on(server.shutdown());
+}
+
+#[test]
+fn over_the_storage_limit_what_went_unplayed_longest_goes_first() {
+    use supersonic_core::types::ReleaseId;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = TestClock::at(now);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let first = make_release_with(&tmp.path().join("one"), ARTIST_SEED, |manifest| {
+        manifest.release_at = Timestamp(now - 86_400);
+    });
+    let second = make_release_salted(&tmp.path().join("two"), ARTIST_SEED, 90, |manifest| {
+        manifest.release_id = ReleaseId::from_bytes([6; 16]);
+        manifest.title = "Second".into();
+        manifest.release_at = Timestamp(now - 86_400);
+    });
+    let artist = artist_id(ARTIST_SEED);
+    let server = runtime.block_on(async {
+        let device = open(&tmp.path().join("device"), &clock).await;
+        add_artist(&device, ARTIST_SEED).await;
+        let mut record = device.artist(&artist).unwrap();
+        advance(
+            &mut record,
+            &SecretKey::from_seed(ARTIST_SEED),
+            now - 90_000,
+            |_| {},
+        );
+        device.adopt_artist(&record).await.unwrap();
+        let server = open(&tmp.path().join("server"), &clock).await;
+        let code = server.offer_pairing();
+        device.pair(&server.addr(), &code, artist).await.unwrap();
+        server.process_origin_work().await.unwrap();
+        for release in [&first, &second] {
+            device
+                .publish(&release.manifest, &release.files, &release.artwork)
+                .await
+                .unwrap();
+            device.push(release.manifest.hash()).await.unwrap();
+            server.process_origin_work().await.unwrap();
+        }
+        device.shutdown().await;
+        server
+    });
+    let port = server.addr().direct()[0].port();
+    let link = format!("https://127.0.0.1/s/{}?udp={port}", server.addr().id());
+    let id = |release: &Release| format!("{artist}-{}", release.manifest.key().release_id);
+    let (older, newer) = (id(&first), id(&second));
+
+    // Both releases, whole, by backing the artist up for a while.
+    // Then only the second is played.
+    let app_dir = tmp.path().join("app");
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    app.add_server(&link).unwrap();
+    let whole = |app: &RealNode, id: &str| {
+        let tracks = app.release(id).unwrap().tracks;
+        tracks.iter().all(|track| track.held)
+    };
+    app.pin_artist(&artist.to_string()).unwrap();
+    until("both releases are here", || {
+        app.tick(250);
+        whole(&app, &older) && whole(&app, &newer)
+    });
+    app.unpin_artist(&artist.to_string()).unwrap();
+    let both = app.sharing_usage().storage_used_bytes;
+    app.play(&newer, 0).unwrap();
+    // Not backed up any more, and within the limit: nothing goes.
+    for _ in 0..10 {
+        app.tick(250);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(whole(&app, &older) && whole(&app, &newer));
+    drop(app);
+
+    // With room for less than both, the one never played goes.
+    std::fs::write(app_dir.join("storage-limit"), (both - 1).to_string()).unwrap();
+    let mut app = RealNode::open_with(app_dir, false).unwrap();
+    assert_eq!(app.sharing_limits().storage_cap_bytes, both - 1);
+    until("the release never played made room", || {
+        app.tick(250);
+        app.release(&older).unwrap().summary.held == Held::None
+    });
+    assert!(whole(&app, &newer));
+    assert!(app.sharing_usage().storage_used_bytes < both);
+    // It is still listed, and can be played again.
+    assert!(app.release(&older).is_ok());
 
     drop(app);
     runtime.block_on(server.shutdown());

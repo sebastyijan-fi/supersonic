@@ -43,6 +43,15 @@ describe("each screen, against the mock node", () => {
     const releases = screen.getByRole("list", { name: "Releases by Aava" });
     expect(within(releases).getAllByRole("listitem")).toHaveLength(2);
 
+    // Removing their music from this computer also ends the backup.
+    expect(screen.getByRole("button", { name: /Backing up this artist/ })).toBeVisible();
+    await app.user.click(screen.getByRole("button", { name: /Remove from this computer \(/ }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Remove from this computer/ })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "Back up this artist" })).toBeVisible();
+    expect((await app.node.getArtist("artist-aava")).summary.heldBytes).toBe(0);
+
     // Support links open in the browser, never inside the app.
     await app.user.click(screen.getByRole("button", { name: "Merch ↗" }));
     expect(opened).toEqual(["https://example.com/aava/merch"]);

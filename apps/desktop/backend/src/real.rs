@@ -35,6 +35,10 @@ use crate::contract::*;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often followed servers are asked what they list.
 const REFRESH: Duration = Duration::from_secs(15 * 60);
+/// The storage limit until the person sets one.
+const DEFAULT_STORAGE_CAP: u64 = 10_000_000_000;
+/// The least the storage limit can be set to.
+const LEAST_STORAGE_CAP: u64 = 1_000_000_000;
 /// How often what is backed up is looked over for something missing.
 const KEEP: Duration = Duration::from_secs(60);
 /// How often the fetching follows the playhead.
@@ -128,6 +132,11 @@ struct Known {
     /// The artists this device backs up: everything of theirs is
     /// fetched whole and kept.
     pinned: std::collections::HashSet<ArtistId>,
+    /// When each release was last played, in Unix seconds: what has
+    /// gone unplayed longest is the first to go when space is needed.
+    played: HashMap<ReleaseKey, u64>,
+    /// The release playing now, which is not removed for space.
+    playing: Option<ReleaseKey>,
 }
 
 /// What the app has in common with the tasks it starts.
@@ -139,8 +148,102 @@ struct Common {
     library_changed: AtomicBool,
     /// The highest bitrate played and kept, in bits per second.
     quality: std::sync::atomic::AtomicU32,
-    /// Wakes the task that fetches what is backed up.
+    /// Wakes the task that fetches what is backed up and keeps the
+    /// music here within the storage limit.
     keep: tokio::sync::Notify,
+    /// The most music this device keeps, in bytes.
+    storage_cap: std::sync::atomic::AtomicU64,
+}
+
+impl Common {
+    /// The latest manifest of every release known here.
+    fn manifests(&self) -> Vec<SignedManifest> {
+        let mut keys: Vec<ReleaseKey> = self.peer.releases().iter().map(|info| info.key).collect();
+        keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
+        keys.dedup();
+        keys.iter()
+            .filter_map(|key| self.peer.latest_manifest(key))
+            .collect()
+    }
+
+    /// The bytes of a release that are here: its whole tracks, in
+    /// every bitrate. (Parts of tracks and covers are not counted.)
+    fn stored(&self, manifest: &SignedManifest) -> u64 {
+        let hash = manifest.hash();
+        let tracks = manifest.manifest().tracks.iter().enumerate();
+        tracks
+            .flat_map(|(index, track)| {
+                track
+                    .renditions
+                    .iter()
+                    .filter(move |r| self.peer.track_held(hash, r.bitrate, index))
+                    .map(|r| r.size)
+            })
+            .sum()
+    }
+
+    fn used(&self) -> u64 {
+        let manifests = self.manifests();
+        manifests.iter().map(|manifest| self.stored(manifest)).sum()
+    }
+
+    /// Brings what is kept here within the storage limit: while there
+    /// is too much, the release that has gone unplayed longest is
+    /// removed. Never one of an artist backed up, the one playing, or
+    /// one this device is the source of. If those alone are over the
+    /// limit, they stay, and nothing more is fetched for backing up.
+    async fn make_room(&self) {
+        let cap = self.storage_cap.load(Ordering::Relaxed);
+        let mut spared = std::collections::HashSet::new();
+        loop {
+            let manifests = self.manifests();
+            let sizes: Vec<u64> = manifests.iter().map(|m| self.stored(m)).collect();
+            if sizes.iter().sum::<u64>() <= cap {
+                return;
+            }
+            let oldest = {
+                let known = locked(&self.known);
+                manifests
+                    .iter()
+                    .zip(&sizes)
+                    .filter(|(_, size)| **size > 0)
+                    .map(|(manifest, _)| manifest.key())
+                    .filter(|key| {
+                        !known.pinned.contains(&key.artist_id)
+                            && known.playing != Some(*key)
+                            && !spared.contains(key)
+                    })
+                    .min_by_key(|key| {
+                        (
+                            known.played.get(key).copied().unwrap_or(0),
+                            *key.artist_id.as_bytes(),
+                            *key.release_id.as_bytes(),
+                        )
+                    })
+            };
+            let Some(key) = oldest else {
+                return;
+            };
+            if !matches!(self.peer.remove_audio(key).await, Ok(true)) {
+                spared.insert(key);
+            }
+            self.library_changed.store(true, Ordering::Release);
+        }
+    }
+
+    /// Writes down when each release was last played.
+    fn save_played(&self) {
+        let mut lines: Vec<String> = locked(&self.known)
+            .played
+            .iter()
+            .map(|(key, at)| format!("{} {at}", release_id(key)))
+            .collect();
+        lines.sort();
+        let temporary = self.data_dir.join("played.new");
+        if std::fs::write(&temporary, lines.join("\n") + "\n").is_ok() {
+            std::fs::rename(temporary, self.data_dir.join("played")).ok();
+        }
+    }
 }
 
 /// The bitrate to play or keep a release in: the best it has at or
@@ -463,6 +566,18 @@ impl RealNode {
             .lines()
             .filter_map(|line| line.trim().parse().ok())
             .collect();
+        let played = std::fs::read_to_string(data_dir.join("played")).unwrap_or_default();
+        known.played = played
+            .lines()
+            .filter_map(|line| {
+                let (id, at) = line.split_once(' ')?;
+                Some((release_key(id)?, at.trim().parse().ok()?))
+            })
+            .collect();
+        let storage_cap = std::fs::read_to_string(data_dir.join("storage-limit"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_STORAGE_CAP);
         let quality = std::fs::read_to_string(data_dir.join("quality"))
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
@@ -474,6 +589,7 @@ impl RealNode {
             library_changed: AtomicBool::new(false),
             quality: std::sync::atomic::AtomicU32::new(quality),
             keep: tokio::sync::Notify::new(),
+            storage_cap: std::sync::atomic::AtomicU64::new(storage_cap),
         });
 
         // Backing up: everything of a pinned artist that is out is
@@ -493,7 +609,12 @@ impl RealNode {
                     .collect();
                 keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
                 keys.dedup();
+                keeping.make_room().await;
                 for key in keys {
+                    // What is backed up is not fetched past the limit.
+                    if keeping.used() >= keeping.storage_cap.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let Some(manifest) = keeping.peer.latest_manifest(&key) else {
                         continue;
                     };
@@ -525,6 +646,7 @@ impl RealNode {
                         .await
                         .ok();
                     changed.store(true, Ordering::Release);
+                    keeping.make_room().await;
                 }
                 tokio::select! {
                     () = keeping.keep.notified() => {}
@@ -578,7 +700,7 @@ impl RealNode {
             session: None,
             volume: 80,
             limits: SharingLimits {
-                storage_cap_bytes: 10 * 1024 * 1024 * 1024,
+                storage_cap_bytes: storage_cap,
                 monthly_upload_cap_bytes: 50 * 1024 * 1024 * 1024,
                 wifi_only: false,
                 quiet_hours: None,
@@ -616,35 +738,36 @@ impl RealNode {
 
     /// The newest version this device knows of every release.
     fn manifests(&self) -> Vec<SignedManifest> {
-        let mut keys: Vec<ReleaseKey> =
-            self.peer().releases().iter().map(|info| info.key).collect();
-        keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
-        keys.dedup();
-        keys.iter()
-            .filter_map(|key| self.peer().latest_manifest(key))
-            .collect()
+        self.common.manifests()
+    }
+
+    /// Removes a release's audio from this device, stopping it first
+    /// if it is what plays.
+    fn remove(&mut self, key: ReleaseKey) -> Result<(), NodeError> {
+        if locked(&self.common.known).playing == Some(key) {
+            self.session = None;
+            self.player.stop();
+            locked(&self.common.known).playing = None;
+        }
+        let common = self.common.clone();
+        let removed = self
+            .runtime
+            .block_on(async move { common.peer.remove_audio(key).await });
+        match removed {
+            Ok(_) => Ok(()),
+            Err(PeerError::KeptAsSource) => Err(NodeError::Busy {
+                what: "this computer is where that release comes from, so it stays".to_owned(),
+            }),
+            Err(error) => Err(NodeError::Busy {
+                what: format!("it could not be removed: {error}"),
+            }),
+        }
     }
 
     /// The bitrate a release is played and kept in, by the quality
     /// chosen.
     fn bitrate(&self, manifest: &SignedManifest) -> u32 {
         bitrate_of(manifest, self.common.quality.load(Ordering::Relaxed))
-    }
-
-    /// The bytes of a release that are wholly here: its complete
-    /// tracks, in the bitrate played.
-    fn held_bytes(&self, manifest: &SignedManifest) -> u64 {
-        let hash = manifest.hash();
-        let bitrate = self.bitrate(manifest);
-        manifest
-            .manifest()
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| self.peer().track_held(hash, bitrate, *index))
-            .filter_map(|(_, track)| track.renditions.iter().find(|r| r.bitrate == bitrate))
-            .map(|rendition| rendition.size)
-            .sum()
     }
 
     fn pinned(&self, artist: &ArtistId) -> bool {
@@ -783,7 +906,7 @@ impl RealNode {
                 .manifests()
                 .iter()
                 .filter(|manifest| manifest.key().artist_id == *artist)
-                .map(|manifest| self.held_bytes(manifest))
+                .map(|manifest| self.common.stored(manifest))
                 .sum(),
             id,
         }
@@ -955,6 +1078,14 @@ impl RealNode {
         });
         self.player.set_volume(f32::from(self.volume) / 100.0);
         self.player.play(items, 0);
+        {
+            let mut known = locked(&self.common.known);
+            known.playing = Some(manifest.key());
+            known.played.insert(manifest.key(), now());
+        }
+        self.common.save_played();
+        // Room is made for what this play fetches.
+        self.common.keep.notify_one();
         self.session = Some(Session {
             manifest,
             here_before,
@@ -1188,9 +1319,38 @@ impl Node for RealNode {
         self.set_pinned(artist_id, true)
     }
 
-    /// Stops keeping up with the artist. What is here stays until
-    /// eviction exists; nothing is deleted by this.
+    /// Stops keeping up with the artist. Nothing is deleted by this:
+    /// their music becomes ordinary cache, and goes when space is
+    /// needed and it has gone unplayed longest.
     fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_pinned(artist_id, false)
+    }
+
+    fn remove_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        let manifest = self.known_release(release_id)?;
+        if self.pinned(&manifest.key().artist_id) {
+            return Err(NodeError::Busy {
+                what: "this artist is backed up; stop backing them up first".to_owned(),
+            });
+        }
+        self.remove(manifest.key())?;
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.summary(&manifest))
+    }
+
+    /// Everything of the artist, and the backup with it: otherwise it
+    /// would all be fetched again.
+    fn remove_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_pinned(artist_id, false)?;
+        let theirs: Vec<SignedManifest> = self
+            .manifests()
+            .into_iter()
+            .filter(|manifest| manifest.key().artist_id.to_string() == artist_id)
+            .collect();
+        for manifest in &theirs {
+            self.remove(manifest.key())?;
+        }
+        self.events.push(NodeEvent::LibraryChanged);
         self.set_pinned(artist_id, false)
     }
 
@@ -1261,19 +1421,50 @@ impl Node for RealNode {
         self.limits.clone()
     }
 
-    fn set_sharing_limits(&mut self, _: SharingLimits) -> Result<SharingLimits, NodeError> {
-        Err(not_built("limits on sharing"))
+    /// The storage limit is kept to. The limits on uploading are not
+    /// connected yet, and changing them is refused rather than
+    /// accepted and ignored.
+    fn set_sharing_limits(&mut self, limits: SharingLimits) -> Result<SharingLimits, NodeError> {
+        let rest = |limits: &SharingLimits| {
+            (
+                limits.monthly_upload_cap_bytes,
+                limits.wifi_only,
+                limits.quiet_hours,
+            )
+        };
+        if rest(&limits) != rest(&self.limits) {
+            return Err(not_built("limits on uploading"));
+        }
+        if limits.storage_cap_bytes < LEAST_STORAGE_CAP {
+            return Err(NodeError::Invalid {
+                problems: vec![Problem {
+                    field: "storageCapBytes".to_owned(),
+                    message: "Allow at least 1 GB of storage.".to_owned(),
+                    severity: Severity::Error,
+                }],
+            });
+        }
+        std::fs::write(
+            self.common.data_dir.join("storage-limit"),
+            limits.storage_cap_bytes.to_string(),
+        )
+        .map_err(|error| NodeError::Busy {
+            what: format!("the limit could not be written: {error}"),
+        })?;
+        self.common
+            .storage_cap
+            .store(limits.storage_cap_bytes, Ordering::Relaxed);
+        self.limits = limits;
+        self.common.keep.notify_one();
+        self.events.push(NodeEvent::Sharing(self.sharing_usage()));
+        Ok(self.limits.clone())
     }
 
     fn sharing_usage(&self) -> SharingUsage {
         SharingUsage {
-            // Whole tracks in the bitrate played; parts of tracks, covers
-            // and the other bitrate are not counted yet.
-            storage_used_bytes: self
-                .manifests()
-                .iter()
-                .map(|manifest| self.held_bytes(manifest))
-                .sum(),
+            // Whole tracks, in every bitrate; parts of tracks and covers
+            // are not counted yet.
+            storage_used_bytes: self.common.used(),
             uploaded_bytes_this_month: 0,
             peers_connected: 0,
             paused: None,

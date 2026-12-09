@@ -140,6 +140,28 @@ pub fn unpin_artist(
     with(&app, &shared, |node| node.unpin_artist(&artist_id))
 }
 
+/// Removes a release's audio from this device.
+#[tauri::command]
+#[specta::specta]
+pub fn remove_release(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    release_id: String,
+) -> Result<ReleaseSummary, NodeError> {
+    with(&app, &shared, |node| node.remove_release(&release_id))
+}
+
+/// Removes everything of an artist from this device.
+#[tauri::command]
+#[specta::specta]
+pub fn remove_artist(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    artist_id: String,
+) -> Result<ArtistSummary, NodeError> {
+    with(&app, &shared, |node| node.remove_artist(&artist_id))
+}
+
 /// Starts a draft of a release.
 #[tauri::command]
 #[specta::specta]

@@ -1142,3 +1142,12 @@ it with the protocol instead of a shortcut.
   extension in the profile, the origin setting, and a line on the
   freeze checklist. Not built: building it changes what the trial
   server must send, so it goes with the next server update.
+- **Storage limit enforced; removal on request.** Decision relayed:
+  stopping a backup does not delete, the music becomes cache, evicted
+  least recently played first under the limit; an explicit "Remove
+  from this computer" for a release and for an artist. Built so: the
+  node gained `remove_audio` (audio and copies go, manifests and cover
+  stay; refused where the node is the release's source), the app
+  keeps when each release was last played and makes room. The limits
+  on uploading are still not connected, and changing them is refused.
+  Not counted yet: parts of tracks and covers.

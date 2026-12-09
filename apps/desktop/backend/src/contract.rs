@@ -659,6 +659,13 @@ pub trait Node: Send {
     fn pin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
     /// Stops backing them up.
     fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// Removes a release's audio from this device, at once. It stays
+    /// known and can be played again, which fetches it again. Refused
+    /// while its artist is backed up, and for the user's own releases.
+    fn remove_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError>;
+    /// Removes everything of an artist from this device, at once, and
+    /// stops backing them up.
+    fn remove_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
 
     /// Starts a draft.
     fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError>;

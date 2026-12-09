@@ -1,6 +1,13 @@
-import { useArtist, useLibrary, usePinArtist } from "@supersonic/client-core";
+import {
+  describeError,
+  formatBytes,
+  useArtist,
+  useLibrary,
+  usePinArtist,
+  useRemoveFromDevice,
+} from "@supersonic/client-core";
 
-import { Crate, Loading, SupportLinks } from "../components/ui";
+import { Crate, Loading, Notice, SupportLinks } from "../components/ui";
 import { href } from "../router";
 
 export function Artists() {
@@ -30,6 +37,7 @@ export function Artists() {
 export function Artist(props: { id: string }) {
   const artist = useArtist(props.id);
   const pin = usePinArtist();
+  const remove = useRemoveFromDevice();
   if (!artist.data) return <Loading error={artist.error} />;
   const { summary, bio, supportLinks, releases } = artist.data;
   return (
@@ -51,7 +59,22 @@ export function Artist(props: { id: string }) {
         >
           {summary.pinned ? "✓ Backing up this artist" : "Back up this artist"}
         </button>
+        {summary.heldBytes > 0 ? (
+          <button
+            type="button"
+            disabled={remove.isPending}
+            onClick={() => remove.mutate({ artistId: summary.id })}
+          >
+            Remove from this computer ({formatBytes(summary.heldBytes)})
+          </button>
+        ) : null}
       </div>
+      {summary.pinned ? null : summary.heldBytes > 0 ? (
+        <p className="muted small">
+          Not backed up: this music stays until the space is needed for something else.
+        </p>
+      ) : null}
+      {remove.error ? <Notice kind="error">{describeError(remove.error)}</Notice> : null}
       <SupportLinks links={supportLinks} name={summary.name} />
       <section aria-labelledby="releases">
         <h2 id="releases">Releases</h2>

@@ -1534,6 +1534,45 @@ impl State {
         })
     }
 
+    /// Stops keeping the audio of a release: its copies go, and with them
+    /// the audio no other standing release names. The manifests, the
+    /// artwork and everything known about the release stay, so that it
+    /// can be shown and fetched again.
+    pub(crate) fn drop_audio(&mut self, key: ReleaseKey) -> Revoked {
+        let elsewhere: HashSet<Blake3Hash> = self
+            .records
+            .iter()
+            .filter(|(other, record)| **other != key && !record.is_revoked())
+            .flat_map(|(_, record)| record.manifests().iter().flat_map(audio_of))
+            .collect();
+        let mut orphans: Vec<Blake3Hash> = self
+            .records
+            .get(&key)
+            .into_iter()
+            .flat_map(|record| record.manifests().iter().flat_map(audio_of))
+            .filter(|blob| !elsewhere.contains(blob))
+            .collect();
+        orphans.sort_unstable();
+        orphans.dedup();
+        let dropped: Vec<(Blake3Hash, u32)> = self
+            .copies
+            .iter()
+            .filter(|(_, copy)| copy.key() == key)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &dropped {
+            self.copies.remove(id);
+        }
+        if !dropped.is_empty() {
+            self.hosted_changed = true;
+        }
+        Revoked {
+            new: !dropped.is_empty(),
+            orphans,
+            dropped,
+        }
+    }
+
     /// Whether this node has a reason to keep the blob: it is a manifest
     /// held in a record, content of a release that still stands, or an
     /// endorsement list in use. Such a blob must not be deleted on behalf

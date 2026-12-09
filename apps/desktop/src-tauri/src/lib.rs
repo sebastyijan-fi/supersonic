@@ -36,6 +36,8 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::get_playback,
             commands::pin_artist,
             commands::unpin_artist,
+            commands::remove_release,
+            commands::remove_artist,
             commands::create_draft,
             commands::update_draft,
             commands::validate_draft,

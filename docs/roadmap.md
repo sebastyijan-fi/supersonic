@@ -150,9 +150,13 @@ load is to be measured and documented.
      *Built (2026-12-08):* the catalogue protocol, links and servers
      in the app, covers, playback through the native player. *Built
      (2026-12-09):* backing an artist up, storage used, the quality
-     choice (64 or 128 kbit/s). *Left of 2b:* the sharing limits and
+     choice (64 or 128 kbit/s). *Built (2026-12-09):* the storage limit kept to
+     by removing what went unplayed longest, and "Remove from this
+     computer" for a release or an artist. Decided by the architect
+     with it: stopping a backup deletes nothing; the artist's music
+     becomes ordinary cache. *Left of 2b:* the limits on uploading and
      upload figures, origin status, media keys, a search of what
-     servers list, eviction.
+     servers list.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).

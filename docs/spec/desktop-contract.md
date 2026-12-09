@@ -60,6 +60,8 @@ repository is not what the Rust would generate; regenerate it with
 | | `get_server` | `id` | `ServerDetails` |
 | | `remove_server` | `id` | nothing |
 | Pinning | `pin_artist`, `unpin_artist` | `artistId` | `ArtistSummary` |
+| Keeping | `keep_release`, `unkeep_release` | `releaseId` | `ReleaseSummary` |
+| Search | `search` | `query` | `SearchResults` |
 | Removing | `remove_release` | `releaseId` | `ReleaseSummary` |
 | | `remove_artist` | `artistId` | `ArtistSummary` |
 | Publishing | `create_draft` | `input` (`DraftInput`) | `Draft` |
@@ -152,9 +154,20 @@ artist up, and the quality choice.
   minute). The list is the file `backed-up` in the data directory.
   `unpin_artist` stops that and deletes nothing (decided
   2026-12-09): the music becomes ordinary cache.
+- **Keep** (`keep_release`): the release goes on the shelf
+  (`Library.kept_releases`, `ReleaseSummary.kept`), is fetched whole
+  like a backup, and is protected. The list is the file `kept`.
+  `unkeep_release` deletes nothing. `Library.recent_releases` is what
+  was played lately and is still here.
+- **Search** (`search`) is over what this device knows: artists,
+  servers, and the verified manifests of releases (titles, track
+  titles, names in credits). Every word of the query must be in the
+  text, whatever the case; at most 20 results of each kind. It is
+  plain matching in memory; the full-text store comes with the index
+  (ADR 0028). Nothing typed leaves the device.
 - **The storage limit is kept to.** What is here is either protected
-  (of an artist backed up; the release playing; the user's own) or
-  cache. When the cache puts the device over the limit, the release
+  (kept; of an artist backed up; the release playing; the user's own)
+  or cache. When the cache puts the device over the limit, the release
   that has gone unplayed longest is removed, and so on until it fits
   (`played` in the data directory keeps when each was last played;
   never played counts as oldest). It is looked at when something

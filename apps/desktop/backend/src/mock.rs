@@ -114,6 +114,9 @@ pub struct Mock {
     artists: Vec<Artist>,
     releases: Vec<Release>,
     playing: Option<(usize, usize)>,
+    /// Releases on the shelf, and those played, last played last.
+    kept: Vec<usize>,
+    recent: Vec<usize>,
     status: PlaybackStatus,
     position_ms: u64,
     since_report_ms: u64,
@@ -286,6 +289,8 @@ impl Mock {
                 },
             ],
             playing: None,
+            kept: Vec::new(),
+            recent: Vec::new(),
             status: PlaybackStatus::Stopped,
             position_ms: 0,
             since_report_ms: 0,
@@ -520,6 +525,7 @@ impl Mock {
                 n if n == release.tracks.len() => Held::Complete,
                 _ => Held::Partial,
             },
+            kept: self.kept.contains(&index),
         }
     }
 
@@ -630,6 +636,7 @@ impl Mock {
         {
             self.fetch = None;
         }
+        self.kept.retain(|&kept| kept != release);
         for track in &mut self.releases[release].tracks {
             track.held = false;
         }
@@ -953,6 +960,15 @@ impl Node for Mock {
                 .filter(|&index| self.servers[index].added)
                 .map(|index| self.server_summary(index))
                 .collect(),
+            kept_releases: self.kept.iter().map(|&index| self.summary(index)).collect(),
+            recent_releases: self
+                .recent
+                .iter()
+                .rev()
+                .map(|&index| self.summary(index))
+                .filter(|release| release.held != Held::None && !release.own)
+                .take(24)
+                .collect(),
             listed_releases: {
                 // Two servers may list the same release: it shows once.
                 let mut listed: Vec<usize> = self
@@ -1020,6 +1036,8 @@ impl Node for Mock {
         if self.releases[release].release_at > self.now_secs() && !self.releases[release].own {
             return Err(NodeError::Unavailable);
         }
+        self.recent.retain(|&played| played != release);
+        self.recent.push(release);
         self.start_track(release, track);
         self.report_playback();
         Ok(self.playback())
@@ -1128,6 +1146,64 @@ impl Node for Mock {
         self.artists[index].pinned = false;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(self.artist_summary(index))
+    }
+
+    fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        let index = self.find_release(release_id)?;
+        if !self.kept.contains(&index) {
+            self.kept.push(index);
+        }
+        // Kept is fetched whole; here, at once.
+        for track in &mut self.releases[index].tracks {
+            track.held = true;
+        }
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.summary(index))
+    }
+
+    fn unkeep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        let index = self.find_release(release_id)?;
+        self.kept.retain(|&kept| kept != index);
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.summary(index))
+    }
+
+    fn search(&self, query: &str) -> SearchResults {
+        let mut found = SearchResults {
+            artists: (0..self.artists.len())
+                .filter(|&index| matches_query(&self.artists[index].name, query))
+                .map(|index| self.artist_summary(index))
+                .take(SEARCH_LIMIT)
+                .collect(),
+            servers: (0..self.servers.len())
+                .filter(|&index| matches_query(self.servers[index].host, query))
+                .map(|index| self.server_summary(index))
+                .take(SEARCH_LIMIT)
+                .collect(),
+            ..SearchResults::default()
+        };
+        for (index, release) in self.releases.iter().enumerate() {
+            let credited = release
+                .credits
+                .iter()
+                .any(|credit| matches_query(&credit.name, query));
+            if (credited || matches_query(&release.title, query))
+                && found.releases.len() < SEARCH_LIMIT
+            {
+                found.releases.push(self.summary(index));
+            }
+            for (track_index, track) in release.tracks.iter().enumerate() {
+                if found.tracks.len() < SEARCH_LIMIT && matches_query(&track.title, query) {
+                    found.tracks.push(TrackHit {
+                        release: self.summary(index),
+                        track_index: track_index as u32,
+                        title: track.title.clone(),
+                        duration_ms: track.duration_ms,
+                    });
+                }
+            }
+        }
+        found
     }
 
     fn remove_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {

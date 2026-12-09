@@ -81,6 +81,9 @@ pub struct ReleaseSummary {
     pub state: ReleaseState,
     /// How much of it is on this device.
     pub held: Held,
+    /// On the shelf: the user keeps it. Fetched whole, never removed
+    /// to make room.
+    pub kept: bool,
 }
 
 /// One track of a release.
@@ -190,6 +193,51 @@ pub struct Library {
     /// What those servers list, newest first, whether or not anything
     /// of it is on this device.
     pub listed_releases: Vec<ReleaseSummary>,
+    /// What the user keeps, by title.
+    pub kept_releases: Vec<ReleaseSummary>,
+    /// What was played lately and is here, last played first, at most
+    /// 24. Cache: it goes when the space is needed.
+    pub recent_releases: Vec<ReleaseSummary>,
+}
+
+/// A track found by a search.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackHit {
+    /// The release it is on.
+    pub release: ReleaseSummary,
+    /// Which track.
+    pub track_index: u32,
+    /// Its title.
+    pub title: String,
+    /// Its length.
+    pub duration_ms: u64,
+}
+
+/// What a search found among everything this device knows: at most 20
+/// of each.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    /// By name.
+    pub artists: Vec<ArtistSummary>,
+    /// By title, or by somebody credited on them.
+    pub releases: Vec<ReleaseSummary>,
+    /// By title.
+    pub tracks: Vec<TrackHit>,
+    /// By name.
+    pub servers: Vec<ServerSummary>,
+}
+
+/// How many results of each kind a search gives.
+pub const SEARCH_LIMIT: usize = 20;
+
+/// Whether `text` matches a search: every word of the query is in it,
+/// whatever the case.
+pub fn matches_query(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    let mut words = query.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| text.contains(&word.to_lowercase()))
 }
 
 /// How much data listening uses.
@@ -659,6 +707,12 @@ pub trait Node: Send {
     fn pin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
     /// Stops backing them up.
     fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// Puts a release on the shelf: fetched whole and kept.
+    fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError>;
+    /// Takes it off the shelf. Nothing is deleted: it becomes cache.
+    fn unkeep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError>;
+    /// Searches everything this device knows. Nothing leaves it.
+    fn search(&self, query: &str) -> SearchResults;
     /// Removes a release's audio from this device, at once. It stays
     /// known and can be played again, which fetches it again. Refused
     /// while its artist is backed up, and for the user's own releases.

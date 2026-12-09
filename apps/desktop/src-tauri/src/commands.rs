@@ -140,6 +140,35 @@ pub fn unpin_artist(
     with(&app, &shared, |node| node.unpin_artist(&artist_id))
 }
 
+/// Puts a release on the shelf.
+#[tauri::command]
+#[specta::specta]
+pub fn keep_release(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    release_id: String,
+) -> Result<ReleaseSummary, NodeError> {
+    with(&app, &shared, |node| node.keep_release(&release_id))
+}
+
+/// Takes a release off the shelf.
+#[tauri::command]
+#[specta::specta]
+pub fn unkeep_release(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    release_id: String,
+) -> Result<ReleaseSummary, NodeError> {
+    with(&app, &shared, |node| node.unkeep_release(&release_id))
+}
+
+/// Searches everything this device knows.
+#[tauri::command]
+#[specta::specta]
+pub fn search(app: AppHandle, shared: State<'_, Shared>, query: String) -> SearchResults {
+    with(&app, &shared, |node| node.search(&query))
+}
+
 /// Removes a release's audio from this device.
 #[tauri::command]
 #[specta::specta]

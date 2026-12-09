@@ -34,6 +34,12 @@ export const commands = {
 	unpinArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("unpin_artist", { artistId }, options),
 	/**  Removes a release's audio from this device. */
 	removeRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("remove_release", { releaseId }, options),
+	/**  Puts a release on the shelf. */
+	keepRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("keep_release", { releaseId }, options),
+	/**  Takes a release off the shelf. */
+	unkeepRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("unkeep_release", { releaseId }, options),
+	/**  Searches everything this device knows. */
+	search: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchResults_Serialize>("search", { query }, options),
 	/**  Removes everything of an artist from this device. */
 	removeArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("remove_artist", { artistId }, options),
 	/**  Starts a draft of a release. */
@@ -298,6 +304,13 @@ export type Library_Deserialize = {
 	 *  of it is on this device.
 	 */
 	listedReleases: ReleaseSummary_Deserialize[],
+	/**  What the user keeps, by title. */
+	keptReleases: ReleaseSummary_Deserialize[],
+	/**
+	 *  What was played lately and is here, last played first, at most
+	 *  24. Cache: it goes when the space is needed.
+	 */
+	recentReleases: ReleaseSummary_Deserialize[],
 };
 
 /**  What the library screen shows. */
@@ -317,6 +330,13 @@ export type Library_Serialize = {
 	 *  of it is on this device.
 	 */
 	listedReleases: ReleaseSummary_Serialize[],
+	/**  What the user keeps, by title. */
+	keptReleases: ReleaseSummary_Serialize[],
+	/**
+	 *  What was played lately and is here, last played first, at most
+	 *  24. Cache: it goes when the space is needed.
+	 */
+	recentReleases: ReleaseSummary_Serialize[],
 };
 
 /**  Why a command failed. */
@@ -741,6 +761,11 @@ export type ReleaseSummary_Deserialize = {
 	state: ReleaseState,
 	/**  How much of it is on this device. */
 	held: Held,
+	/**
+	 *  On the shelf: the user keeps it. Fetched whole, never removed
+	 *  to make room.
+	 */
+	kept: boolean,
 };
 
 /**  A release, as a list shows it. */
@@ -767,6 +792,47 @@ export type ReleaseSummary_Serialize = {
 	state: ReleaseState,
 	/**  How much of it is on this device. */
 	held: Held,
+	/**
+	 *  On the shelf: the user keeps it. Fetched whole, never removed
+	 *  to make room.
+	 */
+	kept: boolean,
+};
+
+/**
+ *  What a search found among everything this device knows: at most 20
+ *  of each.
+ */
+export type SearchResults = SearchResults_Serialize | SearchResults_Deserialize;
+
+/**
+ *  What a search found among everything this device knows: at most 20
+ *  of each.
+ */
+export type SearchResults_Deserialize = {
+	/**  By name. */
+	artists: ArtistSummary[],
+	/**  By title, or by somebody credited on them. */
+	releases: ReleaseSummary_Deserialize[],
+	/**  By title. */
+	tracks: TrackHit_Deserialize[],
+	/**  By name. */
+	servers: ServerSummary_Deserialize[],
+};
+
+/**
+ *  What a search found among everything this device knows: at most 20
+ *  of each.
+ */
+export type SearchResults_Serialize = {
+	/**  By name. */
+	artists: ArtistSummary[],
+	/**  By title, or by somebody credited on them. */
+	releases: ReleaseSummary_Serialize[],
+	/**  By title. */
+	tracks: TrackHit_Serialize[],
+	/**  By name. */
+	servers: ServerSummary_Serialize[],
 };
 
 /**  A server's page. */
@@ -922,6 +988,33 @@ export type SupportLink = {
 	label: string,
 	/**  Where it leads. */
 	url: string,
+};
+
+/**  A track found by a search. */
+export type TrackHit = TrackHit_Serialize | TrackHit_Deserialize;
+
+/**  A track found by a search. */
+export type TrackHit_Deserialize = {
+	/**  The release it is on. */
+	release: ReleaseSummary_Deserialize,
+	/**  Which track. */
+	trackIndex: number,
+	/**  Its title. */
+	title: string,
+	/**  Its length. */
+	durationMs: number,
+};
+
+/**  A track found by a search. */
+export type TrackHit_Serialize = {
+	/**  The release it is on. */
+	release: ReleaseSummary_Serialize,
+	/**  Which track. */
+	trackIndex: number,
+	/**  Its title. */
+	title: string,
+	/**  Its length. */
+	durationMs: number,
 };
 
 /**  One track of a release. */

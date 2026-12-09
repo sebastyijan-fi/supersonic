@@ -5,6 +5,7 @@ import {
   formatDuration,
   formatMinutes,
   useNodeState,
+  useKeepRelease,
   usePinArtist,
   useRemoveFromDevice,
   usePlayer,
@@ -20,6 +21,7 @@ export function Release(props: { id: string }) {
   const release = useRelease(props.id);
   const pin = usePinArtist();
   const remove = useRemoveFromDevice();
+  const keep = useKeepRelease();
   const playing = useNodeState((state) => state.playback.track);
   const [error, setError] = useState<string | null>(null);
   if (!release.data) return <Loading error={release.error} />;
@@ -58,6 +60,16 @@ export function Release(props: { id: string }) {
             <button type="button" className="primary" onClick={() => play(0)}>
               ▶ Play {kindName(summary.kind).toLowerCase()}
             </button>
+            {summary.own || summary.state === "scheduled" ? null : (
+              <button
+                type="button"
+                aria-pressed={summary.kept}
+                disabled={keep.isPending}
+                onClick={() => keep.mutate({ releaseId: summary.id, kept: !summary.kept })}
+              >
+                {summary.kept ? "✓ Kept" : "Keep"}
+              </button>
+            )}
             {summary.own ? null : (
               <button
                 type="button"

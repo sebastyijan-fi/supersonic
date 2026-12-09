@@ -1151,3 +1151,20 @@ it with the protocol instead of a shortcut.
   keeps when each release was last played and makes room. The limits
   on uploading are still not connected, and changing them is refused.
   Not counted yet: parts of tracks and covers.
+- **Change of approach** (architect): build the whole product surface
+  on the real node, choose UI defaults myself and list them in
+  `docs/ux-defaults.md`. Screens asked for. Shell: Listen/Studio
+  switch, sidebar, search, player bar, first run (welcome, starter
+  servers, how much you carry: Light / Regular / Supporter), empty,
+  offline and error states. Listen: Front Page, Browse, Search, Artist
+  page, Server page, Release page (play, keep, lyrics, credits, note,
+  share link, report), Shelf, Playlists with shuffle, Queue and Now
+  Playing, Follows. You: sharing settings and figures, filters and
+  blocks, playback and appearance, language (English, structured for
+  Finnish). Studio: Artist Pass (create, 12 words, rotate, recover),
+  Profile, New release, Catalogue, Your server and mirrors, Stats.
+  To try as defaults: Keep as the main gesture; playback stops at the
+  end of an album and suggests what next.
+- **First of those built:** Keep (a release on the shelf, fetched
+  whole, protected from eviction), "Recently played", and search over
+  everything known locally, with a search box in the sidebar.

@@ -157,6 +157,19 @@ load is to be measured and documented.
      becomes ordinary cache. *Left of 2b:* the limits on uploading and
      upload figures, origin status, media keys, a search of what
      servers list.
+   - **Change of approach (architect, 2026-12-09):** flesh out the
+     complete product now; detailed decisions come from using it. The
+     desktop app becomes a complete product on the real node (Listen
+     first, then Studio; the mock only for tests), in the zine look.
+     UI and UX details are the builder's to choose, written down in
+     `docs/ux-defaults.md` for review in use. Still asked first:
+     protocol or signed-format changes, anything on a server, deleting
+     user data, heavy dependencies. Order: (1) finish the listening
+     slice; (2) the screens, Listen then Studio; (3) then the transfer
+     layer (2c) with the app as acceptance test, then the index.
+     The screen list is in the worklog entry of that date.
+     *Built so far of (2):* Keep and the shelf, recently played,
+     local search.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).

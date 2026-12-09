@@ -121,7 +121,7 @@ export function Library() {
   if (!library.data) return <Loading error={library.error} />;
   const own = library.data.ownReleases.filter((release) => release.state !== "scheduled");
   const here = library.data.heldReleases.filter((release) => release.state !== "scheduled");
-  const { servers, listedReleases } = library.data;
+  const { servers, listedReleases, keptReleases, recentReleases } = library.data;
 
   return (
     <div className="library">
@@ -131,6 +131,22 @@ export function Library() {
         <section aria-labelledby="own">
           <h2 id="own">Your releases</h2>
           <Crate releases={own} label="Your releases" />
+        </section>
+      ) : null}
+      {keptReleases.length > 0 ? (
+        <section aria-labelledby="kept">
+          <h2 id="kept">Kept</h2>
+          <Crate releases={keptReleases} label="Kept" showArtist />
+        </section>
+      ) : null}
+      {recentReleases.length > 0 ? (
+        <section aria-labelledby="recent">
+          <h2 id="recent">Recently played</h2>
+          <p className="muted small">
+            Here for now. Keep a release to hold on to it; the rest makes room when space is
+            needed.
+          </p>
+          <Crate releases={recentReleases} label="Recently played" showArtist />
         </section>
       ) : null}
       <section aria-labelledby="servers">

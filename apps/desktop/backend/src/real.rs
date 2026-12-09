@@ -135,6 +135,8 @@ struct Known {
     /// When each release was last played, in Unix seconds: what has
     /// gone unplayed longest is the first to go when space is needed.
     played: HashMap<ReleaseKey, u64>,
+    /// The releases on the shelf: fetched whole and kept.
+    kept: std::collections::HashSet<ReleaseKey>,
     /// The release playing now, which is not removed for space.
     playing: Option<ReleaseKey>,
 }
@@ -210,6 +212,7 @@ impl Common {
                     .map(|(manifest, _)| manifest.key())
                     .filter(|key| {
                         !known.pinned.contains(&key.artist_id)
+                            && !known.kept.contains(key)
                             && known.playing != Some(*key)
                             && !spared.contains(key)
                     })
@@ -566,6 +569,8 @@ impl RealNode {
             .lines()
             .filter_map(|line| line.trim().parse().ok())
             .collect();
+        let kept = std::fs::read_to_string(data_dir.join("kept")).unwrap_or_default();
+        known.kept = kept.lines().filter_map(release_key).collect();
         let played = std::fs::read_to_string(data_dir.join("played")).unwrap_or_default();
         known.played = played
             .lines()
@@ -598,14 +603,17 @@ impl RealNode {
         let keeping = common.clone();
         let keeper = runtime.spawn(async move {
             loop {
-                let pinned: Vec<ArtistId> = locked(&keeping.known).pinned.iter().copied().collect();
+                let (pinned, kept) = {
+                    let known = locked(&keeping.known);
+                    (known.pinned.clone(), known.kept.clone())
+                };
                 let most = keeping.quality.load(Ordering::Relaxed);
                 let mut keys: Vec<ReleaseKey> = keeping
                     .peer
                     .releases()
                     .iter()
                     .map(|info| info.key)
-                    .filter(|key| pinned.contains(&key.artist_id))
+                    .filter(|key| pinned.contains(&key.artist_id) || kept.contains(key))
                     .collect();
                 keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
                 keys.dedup();
@@ -842,6 +850,14 @@ impl RealNode {
                 keys.iter().any(|key| key.public() == signer)
             })
             .unwrap_or(false);
+        // One look, let go of before anything else is asked.
+        let (artwork, kept) = {
+            let known = locked(&self.common.known);
+            (
+                known.covers.get(&hash).map(|path| asset_url(path)),
+                known.kept.contains(&key),
+            )
+        };
         ReleaseSummary {
             id: release_id(&key),
             artist_id: key.artist_id.to_string(),
@@ -853,10 +869,7 @@ impl RealNode {
                 supersonic_core::manifest::ReleaseKind::Album => ReleaseKind::Album,
             },
             release_at: body.release_at.0,
-            artwork: locked(&self.common.known)
-                .covers
-                .get(&hash)
-                .map(|path| asset_url(path)),
+            artwork,
             track_count: body.tracks.len() as u32,
             own,
             state: if revoked {
@@ -867,7 +880,32 @@ impl RealNode {
                 ReleaseState::Live
             },
             held,
+            kept,
         }
+    }
+
+    fn set_kept(&mut self, id: &str, kept: bool) -> Result<ReleaseSummary, NodeError> {
+        let manifest = self.known_release(id)?;
+        let list = {
+            let mut known = locked(&self.common.known);
+            if kept {
+                known.kept.insert(manifest.key());
+            } else {
+                known.kept.remove(&manifest.key());
+            }
+            let mut list: Vec<String> = known.kept.iter().map(release_id).collect();
+            list.sort();
+            list
+        };
+        let temporary = self.common.data_dir.join("kept.new");
+        std::fs::write(&temporary, list.join("\n") + "\n")
+            .and_then(|()| std::fs::rename(temporary, self.common.data_dir.join("kept")))
+            .map_err(|error| NodeError::Busy {
+                what: format!("the shelf could not be written: {error}"),
+            })?;
+        self.common.keep.notify_one();
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.summary(&manifest))
     }
 
     /// The releases a server lists that this device knows, newest first.
@@ -1149,6 +1187,25 @@ impl Node for RealNode {
             artists,
             servers,
             listed_releases: listed,
+            kept_releases: {
+                let mut kept: Vec<ReleaseSummary> =
+                    all.iter().filter(|release| release.kept).cloned().collect();
+                kept.sort_by(|a, b| a.title.cmp(&b.title));
+                kept
+            },
+            recent_releases: {
+                let played = locked(&self.common.known).played.clone();
+                let mut recent: Vec<(u64, ReleaseSummary)> = all
+                    .iter()
+                    .filter(|release| release.held != Held::None && !release.own)
+                    .filter_map(|release| {
+                        let at = played.get(&release_key(&release.id)?)?;
+                        Some((*at, release.clone()))
+                    })
+                    .collect();
+                recent.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.cmp(&b.1.title)));
+                recent.into_iter().take(24).map(|(_, r)| r).collect()
+            },
         }
     }
 
@@ -1326,6 +1383,68 @@ impl Node for RealNode {
         self.set_pinned(artist_id, false)
     }
 
+    fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        self.set_kept(release_id, true)
+    }
+
+    fn unkeep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
+        self.set_kept(release_id, false)
+    }
+
+    /// Plain matching over what is known here. The full-text store
+    /// comes with the index (ADR 0028).
+    fn search(&self, query: &str) -> SearchResults {
+        let mut found = SearchResults::default();
+        if query.trim().is_empty() {
+            return found;
+        }
+        let library = self.library();
+        found.artists = library
+            .artists
+            .into_iter()
+            .filter(|artist| matches_query(&artist.name, query))
+            .take(SEARCH_LIMIT)
+            .collect();
+        found.servers = self
+            .servers()
+            .into_iter()
+            .filter(|server| matches_query(&server.name, query))
+            .take(SEARCH_LIMIT)
+            .collect();
+        for manifest in self.manifests() {
+            let body = manifest.manifest();
+            let credited = body
+                .credits
+                .iter()
+                .any(|credit| matches_query(&credit.name, query));
+            let mut summary = None;
+            if (credited || matches_query(&body.title, query))
+                && found.releases.len() < SEARCH_LIMIT
+            {
+                found.releases.push(
+                    summary
+                        .get_or_insert_with(|| self.summary(&manifest))
+                        .clone(),
+                );
+            }
+            for (index, track) in body.tracks.iter().enumerate() {
+                if found.tracks.len() < SEARCH_LIMIT && matches_query(&track.title, query) {
+                    found.tracks.push(TrackHit {
+                        release: summary
+                            .get_or_insert_with(|| self.summary(&manifest))
+                            .clone(),
+                        track_index: index as u32,
+                        title: track.title.clone(),
+                        duration_ms: track.duration_ms,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// Removing is said outright, so it also takes the release off the
+    /// shelf.
     fn remove_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {
         let manifest = self.known_release(release_id)?;
         if self.pinned(&manifest.key().artist_id) {
@@ -1333,6 +1452,7 @@ impl Node for RealNode {
                 what: "this artist is backed up; stop backing them up first".to_owned(),
             });
         }
+        self.set_kept(release_id, false)?;
         self.remove(manifest.key())?;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(self.summary(&manifest))
@@ -1348,6 +1468,7 @@ impl Node for RealNode {
             .filter(|manifest| manifest.key().artist_id.to_string() == artist_id)
             .collect();
         for manifest in &theirs {
+            self.set_kept(&release_id(&manifest.key()), false)?;
             self.remove(manifest.key())?;
         }
         self.events.push(NodeEvent::LibraryChanged);

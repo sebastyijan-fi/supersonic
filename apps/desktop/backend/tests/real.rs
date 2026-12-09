@@ -163,6 +163,33 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
         .iter()
         .any(|event| matches!(event, NodeEvent::Playback(_))));
 
+    // Found by searching, on this device: by title, by track, by the
+    // artist's name, by the server's.
+    let found = app.search("test release");
+    assert_eq!(found.releases.len(), 1);
+    assert_eq!(found.releases[0].id, id);
+    assert_eq!(app.search("SONG 2").tracks[0].track_index, 1);
+    assert_eq!(app.search("test artist").artists.len(), 1);
+    assert_eq!(app.search("127.0").servers.len(), 1);
+    assert_eq!(app.search("nothing like it"), Default::default());
+    assert_eq!(app.search("  "), Default::default());
+    // What was played is in "recently played".
+    assert_eq!(app.library().recent_releases.len(), 1);
+
+    // Kept: on the shelf, fetched whole without playing, and it
+    // survives a restart (looked at below).
+    assert!(app.library().kept_releases.is_empty());
+    assert!(app.keep_release(&id).unwrap().kept);
+    until("the kept release is whole", || {
+        app.tick(250);
+        app.release(&id)
+            .unwrap()
+            .tracks
+            .iter()
+            .all(|track| track.held)
+    });
+    assert_eq!(app.library().kept_releases.len(), 1);
+
     // Backing the artist up fetches the rest, without playing it.
     // (The player may already have fetched ahead.)
     let one_track = app.sharing_usage().storage_used_bytes;
@@ -202,6 +229,8 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
     assert_eq!(app.quality(), Quality::DataSaver);
     app.set_quality(Quality::Standard);
     assert_eq!(app.library().pinned_artists.len(), 1);
+    assert_eq!(app.library().kept_releases.len(), 1);
+    assert!(!app.unkeep_release(&id).unwrap().kept);
     // Stopping the backup deletes nothing.
     assert!(!app.unpin_artist(&listed.artist_id).unwrap().pinned);
     assert!(app.library().pinned_artists.is_empty());

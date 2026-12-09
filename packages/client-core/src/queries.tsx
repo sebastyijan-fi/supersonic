@@ -181,6 +181,31 @@ export function usePinArtist() {
   });
 }
 
+/** Puts a release on the shelf, or takes it off. */
+export function useKeepRelease() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { releaseId: string; kept: boolean }) =>
+      change.kept ? node.keepRelease(change.releaseId) : node.unkeepRelease(change.releaseId),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["release"] });
+    },
+  });
+}
+
+/** Searches everything this device knows. Nothing leaves it. */
+export function useSearch(query: string) {
+  const node = useNode();
+  return useQuery({
+    queryKey: ["search", query] as const,
+    queryFn: () => node.search(query),
+    enabled: query.trim() !== "",
+    placeholderData: (previous) => previous,
+  });
+}
+
 /** Removes music from this device, at once: a release, or everything of an artist. */
 export function useRemoveFromDevice() {
   const node = useNode();

@@ -199,3 +199,5 @@ legend { font: 700 0.75rem var(--mono); letter-spacing: 0.14em; text-transform: 
   .sheet { border: none; box-shadow: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.nav form[role="search"] { margin: 0 0 1.25rem; }
+.nav input[type="search"] { width: 100%; font: inherit; padding: 0.4rem 0.55rem; border: 2px solid var(--ink); background: var(--paper); color: var(--ink); border-radius: 0; }

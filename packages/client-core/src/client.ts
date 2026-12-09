@@ -19,6 +19,7 @@ import type {
   ServerSummary,
   Quality,
   ReleaseSummary,
+  SearchResults,
   SharingLimits,
   SharingUsage,
   Validation,
@@ -41,6 +42,9 @@ export interface NodeClient {
   pinArtist(artistId: string): Promise<ArtistSummary>;
   unpinArtist(artistId: string): Promise<ArtistSummary>;
   removeRelease(releaseId: string): Promise<ReleaseSummary>;
+  keepRelease(releaseId: string): Promise<ReleaseSummary>;
+  unkeepRelease(releaseId: string): Promise<ReleaseSummary>;
+  search(query: string): Promise<SearchResults>;
   removeArtist(artistId: string): Promise<ArtistSummary>;
 
   createDraft(input: DraftInput): Promise<Draft>;

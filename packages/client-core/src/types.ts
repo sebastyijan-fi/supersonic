@@ -32,6 +32,8 @@ export type {
   ReleaseKind,
   ReleaseState,
   ReleaseSummary_Serialize as ReleaseSummary,
+  SearchResults_Serialize as SearchResults,
+  TrackHit_Serialize as TrackHit,
   ServerDetails_Serialize as ServerDetails,
   ServerSummary_Serialize as ServerSummary,
   Severity,

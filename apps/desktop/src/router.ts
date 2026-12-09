@@ -14,10 +14,12 @@ export type Route =
   // Somebody's server that lists music, by its link. "server" above is
   // the artist's own.
   | { name: "music-server"; link: string }
+  | { name: "search"; query: string }
   | { name: "sharing" }
   | { name: "identity" };
 
 export function href(route: Route): string {
+  if (route.name === "search") return `#/${route.name}/${encodeURIComponent(route.query)}`;
   if (route.name === "music-server") return `#/${route.name}/${encodeURIComponent(route.link)}`;
   return route.name === "release" || route.name === "artist"
     ? `#/${route.name}/${encodeURIComponent(route.id)}`
@@ -32,6 +34,8 @@ export function parse(hash: string): Route {
       return param ? { name, id: decodeURIComponent(param) } : { name: "library" };
     case "music-server":
       return param ? { name, link: decodeURIComponent(param) } : { name: "library" };
+    case "search":
+      return { name, query: param ? decodeURIComponent(param) : "" };
     case "artists":
     case "backed-up":
     case "out-soon":
@@ -57,4 +61,11 @@ export function useRoute(): Route {
 
 export function go(route: Route) {
   window.location.hash = href(route);
+}
+
+/** Goes there without a new step in the history: for what changes at
+ * every keystroke. */
+export function replace(route: Route) {
+  window.history.replaceState(null, "", href(route));
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
 }

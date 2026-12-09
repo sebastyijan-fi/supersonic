@@ -11,7 +11,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { PlayerBar } from "./components/PlayerBar";
 import { Bar, Loading } from "./components/ui";
 import { FilesProvider, type Files } from "./platform";
-import { href, useRoute, type Route } from "./router";
+import { href, replace, useRoute, type Route } from "./router";
 import { Artist, Artists } from "./screens/Artists";
 import { Identity } from "./screens/Identity";
 import { BackedUp, Library, OutSoon } from "./screens/Library";
@@ -19,6 +19,7 @@ import { MusicServer } from "./screens/MusicServer";
 import { Publish } from "./screens/Publish";
 import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
+import { Search } from "./screens/Search";
 import { Sharing } from "./screens/Sharing";
 
 type Item = { route: Route; label: string };
@@ -59,11 +60,31 @@ function Screen(props: { route: Route }) {
       return <Server />;
     case "music-server":
       return <MusicServer link={props.route.link} />;
+    case "search":
+      return <Search query={props.route.query} />;
     case "sharing":
       return <Sharing />;
     case "identity":
       return <Identity />;
   }
+}
+
+/** The search box: results follow what is typed. */
+function SearchBox(props: { current: Route }) {
+  const query = props.current.name === "search" ? props.current.query : "";
+  return (
+    <form role="search" onSubmit={(event) => event.preventDefault()}>
+      <input
+        type="search"
+        aria-label="Search"
+        placeholder="Search"
+        value={query}
+        onChange={(event) => replace({ name: "search", query: event.target.value })}
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </form>
+  );
 }
 
 function Links(props: { items: Item[]; current: Route }) {
@@ -137,6 +158,7 @@ function Shell() {
     <div className="shell">
       <nav className="nav" aria-label="Main">
         <div className="brand">SUPERSONIC</div>
+        <SearchBox current={route} />
         <div className="label">Listen</div>
         <div className="listen">
           <Links items={LISTEN} current={route} />

@@ -1,0 +1,46 @@
+# Defaults chosen while building the app
+
+The architect's instruction of 2026-12-09: build the whole product
+surface, choose sensible defaults without asking, and write them here
+so they can be reviewed in use. Each line is the builder's choice, not
+a decision; say what bothers you and it changes.
+
+Still asked first: protocol and signed-format changes, anything on a
+server, deleting user data, heavy dependencies.
+
+## Keeping music
+
+| # | Default | Why |
+|---|---|---|
+| 1 | Three depths: **played** music is cache ("Recently played"); **Keep** puts one release on the shelf; **Back up this artist** takes everything of theirs, also what comes later. | The proposal to try. |
+| 2 | Keep fetches the whole release at once, in the quality chosen, without playing it. | "Kept" should mean "works offline". |
+| 3 | Taking a release off the shelf deletes nothing; it becomes cache. As with stopping a backup. | One rule for both. |
+| 4 | "Remove from this computer" on a release also takes it off the shelf. On an artist it also ends the backup. No "are you sure": it can be fetched again. | Removal is said outright; the cost of a mistake is a download. |
+| 5 | A single release of a backed-up artist has no remove button. | It would be fetched straight back. |
+| 6 | "Recently played" shows at most 24 releases, last played first, only what is still here. | A shelf, not a history. |
+| 7 | Over the storage limit, what went unplayed longest goes first; never kept, backed up, playing or your own. | Decided for backups; extended to Keep. |
+| 8 | The storage limit starts at 10 GB, and cannot go below 1 GB. | |
+
+## Finding music
+
+| # | Default | Why |
+|---|---|---|
+| 20 | One search box at the top of the sidebar; results follow each keystroke; no search button. | It is local, so it is instant. |
+| 21 | Search covers everything this computer knows: the library and what followed servers list. It says so when it finds nothing. | The index comes later; the box should not pretend. |
+| 22 | Every word typed must be in the name or title, in any order, whatever the case. No fuzzy matching yet. | Predictable. |
+| 23 | Results in fixed order: artists, releases, tracks, servers; at most 20 of each. A release is also found by a name in its credits. | |
+| 24 | Typing in the search box does not fill the back button's history. | |
+
+## Playing
+
+| # | Default | Why |
+|---|---|---|
+| 40 | Sound quality: a single "Data saver" switch (64 instead of 128 kbit/s), on the Sharing screen for now. | Moves to Settings when there is one. |
+| 41 | At the end of a release playback stops. (Suggestions of what next: not built.) | The proposal to try. |
+
+## Words
+
+| # | Default |
+|---|---|
+| 60 | "Keep" / "✓ Kept"; "Back up this artist" / "✓ Backing up this artist"; "Remove from this computer"; "Recently played"; "Kept". |
+| 61 | "This computer", never "device" or "node". "Server", never "origin". |

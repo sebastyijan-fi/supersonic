@@ -1,4 +1,4 @@
-# 0024 — Catalogues and picks lists instead of a central index
+# 0024 — Catalogues and picks lists
 
 - **Status:** accepted by the architect, 2026-12-08, with the answers
   to its four questions written in below. **Built (2026-12-08):** the
@@ -7,8 +7,15 @@
   artist's opt-out, starter feeds, the search index. One departure:
   a subscription is the link of `docs/spec/links.md`, not the
   `supersonic:feed/…` form of section 1.
+- **Corrected 2026-12-09:** this ADR was written on the premise "no
+  central index at launch". The architect has corrected that: he did
+  not decide it, and **Supersonic runs a central index at launch**.
+  Catalogues stay as built and are the source of truth; the index is
+  an aggregator of them (ADR 0028, proposed). Picks lists and links
+  remain, as curation and discovery, not as the only way in. Where the
+  text below says there is no index, read it with this.
 - **Date:** 2026-12-08
-- **Milestone:** M5 (in place of the index)
+- **Milestone:** M5 (beside the index)
 
 ## Context
 
@@ -17,7 +24,8 @@ answer, and it makes whoever runs it the party that lists and links
 everything, with the duties that go with that, and the party that sees
 every search.
 
-The decision: none at launch. Origins say what they host; anyone may
+The premise when this was written (corrected, see above): none at
+launch. Origins say what they host; anyone may
 recommend; the app subscribes and searches on the device. Third
 parties may build aggregators, as the Podcast Index does for feeds, and
 then the index's duties are theirs.

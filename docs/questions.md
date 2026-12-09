@@ -133,3 +133,15 @@ masters and encodes again.
 
 Names on the wire take the `supersonic.zone/...` form too. On the
 freeze checklist.
+
+## 15. Open: the central index (2026-12-09)
+
+Recorded: Supersonic runs a central index at launch (roadmap,
+"Correction, 2026-12-09"). ADR 0028 proposes how, and asks:
+
+1. Is the index on by default in the app (my reading), while starter
+   picks stay "offered, never silent"?
+2. May any origin that registers be listed, or only after a look?
+3. Who operates it: the legal entity, the contact for notices, the
+   domain, the server?
+4. How long are the index's web access logs kept? Proposed: a day.

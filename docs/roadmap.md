@@ -38,7 +38,7 @@ unless it says so.**
 | Rights in the publish flow | Decided, not yet scheduled | A rights confirmation, and a note that members of a collecting society (Teosto and others) may need to notify their society, using their right to grant non-commercial licences. |
 | Recovery words: BIP-39 | Decided, not yet scheduled | In place of SLIP-39, which ADR 0017 chose: the Rust SLIP-39 crates are unmaintained. |
 | Takedowns reach every device | Decided | A device that learns of one stops serving and evicts. For an artist's own revocation this is the rule already (`spec/transfer.md`, "Revocation"). For compliance blocks it needs a channel that does not exist yet. |
-| Central index | **Under discussion, not decided** | One option is to launch without one: each origin publishes a signed catalogue, and listeners subscribe to catalogues and picks lists, as with podcast feeds. **No central index is built for now, and designs that work without one are preferred.** This puts the index part of M5 on hold, and with it what the first batch says the service's index does. |
+| Central index | **Decided 2026-12-09: Supersonic runs one at launch** (see "Correction, 2026-12-09"). What follows in this cell is the earlier state. Under discussion, not decided | One option is to launch without one: each origin publishes a signed catalogue, and listeners subscribe to catalogues and picks lists, as with podcast feeds. **No central index is built for now, and designs that work without one are preferred.** This puts the index part of M5 on hold, and with it what the first batch says the service's index does. |
 | Release pages on an origin | Idea, design only | An origin serves a small public web page per release that plays Ogg Opus with a plain `<audio>` element straight from the origin (current browsers, Safari from 18.4), as the artist's link to share. Related: ADR 0023. |
 
 What these mean for what is built now (the builder's reading; correct
@@ -76,7 +76,7 @@ of work below.
 
 | # | Decision | Status | What it means here |
 |---|---|---|---|
-| A1 | **No central index at launch** | Decided; proposed ADR first, then built (step 4) | Each origin publishes a signed catalogue of its artists' releases, over HTTPS and over iroh. Anyone (Supersonic, collectives, artists, fans) can publish signed picks lists. The app subscribes to catalogues and picks lists (a few starter ones bundled) and searches them locally (for example SQLite FTS5). The catalogue format is specified so that third parties can run aggregators in the manner of the Podcast Index: they take on an index's duties, not Supersonic. |
+| A1 | **No central index at launch** | **Corrected 2026-12-09: there is one** (see "Correction, 2026-12-09"). The catalogues and picks lists described here stay. Was: decided; proposed ADR first, then built (step 4) | Each origin publishes a signed catalogue of its artists' releases, over HTTPS and over iroh. Anyone (Supersonic, collectives, artists, fans) can publish signed picks lists. The app subscribes to catalogues and picks lists (a few starter ones bundled) and searches them locally (for example SQLite FTS5). The catalogue format is specified so that third parties can run aggregators in the manner of the Podcast Index: they take on an index's duties, not Supersonic. |
 | A2 | **Replace iroh-blobs with our own thin transfer layer** on iroh 1.x and bao-tree, before any public launch | Decided; proposed ADR, a migration plan and an honest estimate first (step 2) | Reasons: iroh-blobs is still marked non-production, has an open crash-recovery issue (#254: a hard kill during a fetch orphans files), and its store is opaque. Target: plain files on disk (`<hash>.opus` and an outboard), verified range requests over our own ALPN, partial copies tracked by a bitfield, atomic deletes (a takedown is a delete), the same files served by an origin's web pages. The `BlobTransport` boundary stays (ADR 0010, to be updated). |
 | A3 | **Two self-hosted iroh relays** in the EU (for example Helsinki and Germany) | Decided; the architect provisions the servers (step 3 prepares) | n0's public relays are for development and rate-limited. To prepare: configuration, a runbook, and relay URLs passed explicitly (artist profiles, holder answers) so that dialling never depends on n0's DNS discovery. |
 | A4 | **Limits per device are the primary control; per-address limits are a generous flood backstop** | Decided (step 3). **Changes what was accepted earlier the same day.** | Finnish mobile broadband puts many households behind one carrier address (CGNAT). Per device means per key or token. IPv6 is bucketed by /64. |
@@ -154,7 +154,9 @@ load is to be measured and documented.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).
-4. A1 (catalogues, picks lists, local search).
+4. A1 (catalogues, picks lists, local search), and with it the
+   central index (ADR 0028, proposed 2026-12-09), after the transfer
+   layer.
 5. A5, A6, B8, B9.
 6. The rest as time allows; distribution preparation last.
 
@@ -176,7 +178,40 @@ carrier NAT (the architect can try through a phone's hotspot); two
 listeners sharing with each other; a push from behind a home router,
 once relays exist (A3).
 
-**Where this batch changes what is written above or in an ADR:**
+### Correction, 2026-12-09: a central index at launch
+
+The architect: he did not decide "no central index". (The builder's
+record: the third batch as pasted on 2026-12-08 has A1 as "no central
+index at launch", and ADR 0024 was written and accepted on it. This
+correction replaces that.)
+
+- **Supersonic runs a central index at launch**, so that listeners can
+  find music across all listed servers.
+- Per-origin signed catalogues stay the source of truth, as built. The
+  index is an aggregator: it reads registered origins' catalogues and
+  combines them. The protocol stays independent of it; the app
+  supports several indexes, Supersonic's by default, and users add and
+  remove others.
+- Registration is opt-in per origin: the installer asks "List this
+  server in the Supersonic index?" (default yes, asked plainly). The
+  index reads again on a schedule and when an origin notifies it.
+- Privacy: the app downloads a signed, compressed snapshot, with
+  incremental updates, and searches on the device (SQLite FTS5). No
+  query reaches the server. A live query service may come later for
+  scale, with no query logging. No listening data, ever.
+- Metadata only: the index stores no audio and no artwork; covers come
+  from origins or the mesh. "Supersonic hosts no music" stays true.
+- Compliance: the index honours the blocklist by delisting, and needs
+  a notice form under the DSA, statements of reasons and an abuse
+  contact, as in the operator kit. **The legal entity that operates
+  it has to be decided** (question 15).
+- Scene bundles, picks and links remain, as curation and starter
+  discovery.
+- Order of work unchanged: the app's listening slice, then the
+  transfer layer. The index's design is ADR 0028 (proposed); it is
+  built after the transfer layer.
+
+**Where the third batch changes what is written above or in an ADR:**
 
 - The central index was "under discussion"; it is now decided: none at
   launch (A1). M5's index is replaced by catalogues and picks lists.
@@ -316,7 +351,7 @@ Still to do, in the order the end-to-end path needs them:
 | Publishing for real | Ingest, sign, and push to a paired origin: needs `supersonic origin` and pairing. |
 | Identity for real | Needs ADR 0017: genesis document, recovery key, the backup format (the mock's twelve words are a stand-in, not a design; SLIP-39 shares against BIP-39-style words is decided there). |
 | Tray icon, start at login, packaging, updates | |
-| Search | In the mockup; needs the release index (M5). |
+| Search | In the mockup; needs the index and the local search of ADR 0028. |
 | A dark version of the look; translations | |
 
 ## M3: simulator scope (accepted)

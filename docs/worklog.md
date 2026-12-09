@@ -1109,3 +1109,22 @@ it with the protocol instead of a shortcut.
   size (the trial's are 2 to 9 MB each); only Linux has been built.
 - **New dependencies:** `unsafe-libopus` (BSD-3-Clause), `cpal`
   (Apache-2.0; needs `libasound2-dev` to build on Linux, added to CI).
+
+## 2026-12-09, fourteenth session: the server updated; a correction on the index
+
+- **The architect played the trial albums in the app**, from the
+  server, after it was updated (with his go-ahead) to a build that
+  serves its catalogue. First sound from the native player.
+- Two faults he met, fixed: a server that answers without a catalogue
+  was called "not answering"; a track fetched while it played was
+  labelled "from this computer" once all of it had arrived.
+  `supersonic catalogue <server>` prints what a server lists.
+- **Correction recorded:** Supersonic runs a central index at launch.
+  My record had the opposite as decided (third batch, A1), and ADR
+  0024 says so; both now carry the correction. Catalogues, as built,
+  stay the source of truth.
+- **ADR 0028 (proposed):** the index as an aggregator whose snapshot
+  is the origins' own signed catalogues plus a signed table, served as
+  static files; the app verifies every catalogue and searches locally.
+  Four questions for the architect (question 15). Nothing of it is
+  built.

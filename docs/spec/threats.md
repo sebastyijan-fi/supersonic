@@ -82,6 +82,16 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   should have dropped. To evaluate in M4: a limit on view slots per
   network prefix, a preference for long-lived neighbours, and the signed
   server checkpoints as a channel the overlay cannot block.
+- **The central index** (ADR 0028, proposed; not built). What it can
+  do: leave an origin, artist or release out, for everyone who relies
+  on it, and show an old catalogue until an app has seen a newer one.
+  What it cannot: add or change an entry, since every catalogue in a
+  snapshot carries its origin's signature. What it learns: which
+  addresses fetch snapshots and when; never a search, since search
+  runs on the device. Open: spam origins that register in bulk; whoever
+  takes the index's key or web server can delist at will until the key
+  is replaced in the apps; removals must be published with reasons so
+  that delisting is visible.
 - **A compromised origin.** An origin paired with an artist's device
   ([`origin.md`](origin.md)) holds unreleased audio and can withhold
   revocations from listeners who ask only it. It holds no key. Listing

@@ -258,5 +258,8 @@ is fetched, served or played. Whatever has to be relied on becomes a real
 field in a later protocol version.
 
 Keys defined so far, all optional text: on a track, `isrc` and `iswc`; on
-a manifest, `upc`; on a profile, `name` (the artist's display name) and
-`about`.
+a manifest, `upc`; on a profile, `name` (the artist's display name),
+`about`, and `contact` (specified 2026-12-09, not built): where the
+artist receives notices about their music, a `mailto:` address or an
+`https://` URL as in [`feeds.md`](feeds.md), section 3a. A `contact`
+of any other form is ignored, not an error.

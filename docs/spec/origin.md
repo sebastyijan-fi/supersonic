@@ -179,3 +179,22 @@ before `release_at`: refused.
 It is not trusted with any key. It cannot publish, revoke, or change the
 artist's profile, and nothing it serves is believed without the artist's
 signature.
+
+## 6. The contact for notices (specified 2026-12-09, not built)
+
+An origin's operator is accountable for what it hosts, and says where
+a notice can be sent.
+
+- `supersonic origin` takes it as a setting (`--contact`, or
+  `SUPERSONIC_CONTACT` in the service's environment file, which the
+  installer asks for): an email address or an `https://` URL. An
+  address given bare is stored as `mailto:`.
+- **Required for listing.** Without one the origin still pairs,
+  receives and serves, and answers a request for its catalogue with
+  "not available": it lists nothing, and so is in no index. It says so
+  at start and in `supersonic origin status`.
+- It is published in the catalogue ([`feeds.md`](feeds.md), section
+  3a) and on the origin's legal page, once origins have pages (roadmap
+  B13).
+- It is the operator's, and applies to every artist on a shared
+  origin. An artist's own, optional contact is in their profile.

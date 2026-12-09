@@ -1136,3 +1136,9 @@ it with the protocol instead of a shortcut.
   background, also when a server lists something new), storage used,
   and a quality choice, 64 or 128 kbit/s, on the Sharing screen.
   Stopping a backup deletes nothing: there is no eviction yet.
+- **The contact for notices specified** (relayed as decided earlier;
+  it had not reached me): a required `mailto:` or `https://` contact
+  as a second element of the catalogue body, an optional `contact`
+  extension in the profile, the origin setting, and a line on the
+  freeze checklist. Not built: building it changes what the trial
+  server must send, so it goes with the next server update.

@@ -152,11 +152,10 @@ how long they are kept is a decision (below).
    checks: it is reachable, its catalogue is valid, and it gives an
    abuse contact. No human review. Removal only on verified notices.
    ("Hosts are accountable.")
-   *What this adds, to be specified before it is built (a wire
-   format, so flagged):* an origin has to publish an abuse contact,
-   which nothing carries today; the registration statement of section
-   4 is the natural place, and `supersonic origin` needs a setting for
-   it. What "verified" means for a notice is the operator's procedure,
+   *The abuse contact* is specified since (`spec/feeds.md`, section
+   3a): a required field of the catalogue itself, so the index reads
+   it where it reads everything else and the registration statement
+   need not carry it. What "verified" means for a notice is the operator's procedure,
    not code.
 3. **Operator:** the architect, for now. The legal entity is still an
    open decision.

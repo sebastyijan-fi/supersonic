@@ -137,6 +137,10 @@ struct Common {
 /// What is playing.
 struct Session {
     manifest: SignedManifest,
+    /// Which tracks were wholly on this device when this play began.
+    /// A track fetched while it plays came from elsewhere, and is said
+    /// to have, also once all of it has arrived.
+    here_before: Vec<bool>,
     /// Follows the playhead with fetching. Stopped when this is dropped.
     follower: JoinHandle<()>,
 }
@@ -223,7 +227,10 @@ impl Common {
             .peer
             .catalogue_of(&addr)
             .await
-            .map_err(|_| NodeError::OriginOffline)?;
+            .map_err(|error| match error {
+                PeerError::NoCatalogue => NodeError::NoCatalogue,
+                _ => NodeError::OriginOffline,
+            })?;
         server.catalogue = catalogue;
         server.last_answered = Some(now());
         let listed: Vec<(ReleaseKey, Blake3Hash)> = server
@@ -675,11 +682,7 @@ impl RealNode {
                     artwork: summary.artwork,
                 },
                 body.tracks.len(),
-                self.peer().track_held(
-                    session.manifest.hash(),
-                    Self::bitrate(&session.manifest),
-                    index,
-                ),
+                session.here_before.get(index).copied().unwrap_or(false),
             ))
         });
         let playing = track
@@ -793,7 +796,14 @@ impl RealNode {
         });
         self.player.set_volume(f32::from(self.volume) / 100.0);
         self.player.play(items, 0);
-        self.session = Some(Session { manifest, follower });
+        let here_before = (0..tracks)
+            .map(|track| self.peer().track_held(hash, bitrate, track))
+            .collect();
+        self.session = Some(Session {
+            manifest,
+            here_before,
+            follower,
+        });
         Ok(())
     }
 

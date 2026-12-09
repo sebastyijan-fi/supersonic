@@ -341,6 +341,11 @@ problems: Problem[] } |
 what: string } | 
 /**  The track is not on this device and nobody would send it. */
 { kind: "unavailable" } | 
+/**
+ *  The server a link names was reached, and lists nothing: it is
+ *  not a music server, or runs software from before catalogues.
+ */
+{ kind: "noCatalogue" } | 
 /**  The text is not a link to music (`docs/spec/links.md`). */
 { kind: "notALink"; 
 /**  Why, in words for the person who pasted it. */

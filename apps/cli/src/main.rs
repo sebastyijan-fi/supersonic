@@ -232,6 +232,13 @@ enum Command {
         #[arg(long, default_value = "./fetched")]
         out: PathBuf,
     },
+    /// Ask a server what it lists: its catalogue, signed by the server
+    /// and checked here. What it says of each release is a hint until
+    /// the release is fetched and verified.
+    Catalogue {
+        /// The server, as printed by `origin`.
+        server: PeerAddr,
+    },
     /// Write the Ogg files of a release already held by this node.
     PlayToFile {
         /// Hash of the signed manifest.
@@ -1071,6 +1078,19 @@ async fn main() -> Result<()> {
                 bitrate,
                 out,
             } => fetch(&node, *manifest, from, *bitrate, out).await?,
+            Command::Catalogue { server } => {
+                let (head, catalogue) = node.catalogue_of(server).await?;
+                println!("catalogue {} of {}", head.sequence, head.key);
+                for artist in &catalogue.artists {
+                    println!("{}  {}", artist.artist, artist.name);
+                    for release in &artist.releases {
+                        println!(
+                            "  {}  manifest {}  v{}  {}",
+                            release.release, release.manifest_hash, release.version, release.title
+                        );
+                    }
+                }
+            }
             Command::PlayToFile {
                 manifest,
                 bitrate,

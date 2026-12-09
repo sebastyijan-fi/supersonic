@@ -30,7 +30,7 @@ async fn a_listener_finds_a_release_in_a_servers_catalogue_and_plays_it() {
 
     // A node that hosts for nobody has no catalogue.
     let none = listener.catalogue_of(&server.addr()).await;
-    assert!(matches!(none, Err(NodeError::Catalogue(_))), "{none:?}");
+    assert!(matches!(none, Err(NodeError::NoCatalogue)), "{none:?}");
 
     // The artist has a profile, and so a name.
     let mut record = device.artist(&artist).unwrap();

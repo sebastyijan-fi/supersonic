@@ -82,6 +82,7 @@ const KINDS = new Set<NodeError["kind"]>([
   "busy",
   "unavailable",
   "notALink",
+  "noCatalogue",
 ]);
 
 /** Whether something thrown by a command is one of the node's own errors
@@ -123,6 +124,8 @@ export function describeError(thrown: unknown): string {
       return `Not now: ${thrown.what}.`;
     case "unavailable":
       return "Nobody has that track right now.";
+    case "noCatalogue":
+      return "That server answers, but lists no music.";
     case "notALink":
       // The node says why, in words: "a link begins with https://".
       return `${thrown.message.charAt(0).toUpperCase()}${thrown.message.slice(1)}.`;
@@ -137,6 +140,9 @@ export function describeLinkError(thrown: unknown): string {
       return "That server is not answering. Check the link, or try again later.";
     }
     if (thrown.kind === "notFound") return "That server does not list this release.";
+    if (thrown.kind === "noCatalogue") {
+      return "That server answers, but lists no music. It may need an update.";
+    }
   }
   return describeError(thrown);
 }

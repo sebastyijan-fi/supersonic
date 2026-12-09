@@ -541,6 +541,10 @@ pub enum NodeError {
     /// The track is not on this device and nobody would send it.
     #[error("nobody has that track right now")]
     Unavailable,
+    /// The server a link names was reached, and lists nothing: it is
+    /// not a music server, or runs software from before catalogues.
+    #[error("that server answers, and lists no music")]
+    NoCatalogue,
     /// The text is not a link to music (`docs/spec/links.md`).
     #[error("that is not a Supersonic link: {message}")]
     NotALink {

@@ -233,6 +233,10 @@ pub enum NodeError {
     /// not its catalogue.
     #[error("the server's catalogue: {0}")]
     Catalogue(String),
+    /// The server was reached and has no catalogue: it hosts for
+    /// nobody, or runs a build from before catalogues.
+    #[error("the server answers, and has no catalogue")]
+    NoCatalogue,
     /// The manifest is older than one this node already holds for the
     /// release and can never be on air again. It is not kept.
     #[error("the manifest is superseded by a version this node already holds")]
@@ -647,7 +651,12 @@ impl<T: BlobTransport> Node<T> {
             .transport
             .feed(origin, request)
             .await
-            .map_err(|error| NodeError::Catalogue(error.to_string()))?;
+            .map_err(|error| match error {
+                // Reached, and it said no (or does not know the
+                // protocol, which a peer also says by refusing).
+                supersonic_net::FetchError::Unavailable(_) => NodeError::NoCatalogue,
+                error => NodeError::Catalogue(error.to_string()),
+            })?;
         let signed = SignedFeedHead::decode(&answer)
             .map_err(|error| NodeError::Catalogue(error.to_string()))?;
         let head = signed.head().clone();

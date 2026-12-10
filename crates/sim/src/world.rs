@@ -323,6 +323,7 @@ impl World {
                     supersedes: None,
                     album_gain_centi_db: -700,
                     album_true_peak_centi_db: -100,
+                    note: String::new(),
                     extensions: Extensions::new(),
                 };
                 let signed: SignedManifest =

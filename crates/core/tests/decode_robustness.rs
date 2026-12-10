@@ -74,6 +74,7 @@ fn seeds() -> (Vec<u8>, Vec<u8>) {
         supersedes: Some(Blake3Hash::of(b"previous")),
         album_gain_centi_db: -410,
         album_true_peak_centi_db: -80,
+        note: String::new(),
         extensions: Extensions::new(),
     }
     .sign(&key)

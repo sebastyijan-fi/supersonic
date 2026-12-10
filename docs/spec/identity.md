@@ -50,14 +50,26 @@ that does not hash to the artist id asked about is not that artist's.
 | 8 | `previous_keys` | array of previous key | At most 32. Strictly ascending by `key`. No entry is the signing or recovery key. Always present; may be empty. |
 | 9 | `endorsed` | endorsed | The endorsement list (section 5). Required if there are previous keys; optional otherwise. |
 | 10 | `origins` | array of text | At most 8, each 1 to 512 bytes without control characters, no duplicates, in the order to try them. Always present; may be empty. |
-| 11 | `support_links` | array of link | At most 8. Always present; may be empty. |
+| 11 | `links` | array of link | At most 16, in display order. Always present; may be empty. (Until 2026-12-10: `support_links`, at most 8, without `kind`.) |
 | 12 | `name` | text | What the artist is called. 1 to 256 bytes, no control characters. Required in every profile; the artist may change it. A label, not an identity: names are not unique, and only the artist id tells two artists apart. |
 | 13 | `extensions` | extensions | As in [`manifest.md`](manifest.md), section 5. Absent when empty. |
 | 14 | `signer` | bytes(32) | The key that signed. |
-| 15 | `signature` | bytes(64) | By `signer`, over keys 0 to 14, in the profile domain. |
+| 15 | `signature` | bytes(64) | By `signer`, over every other key present, in the profile domain. |
+| 16 | `about` | text | What the artist says about themselves. 1 to 4096 bytes; no control characters but the line feed. Absent when there is nothing: present and empty is invalid. |
+| 17 | `photo` | photo | A picture of the artist. Optional. |
+| 18 | `gigs` | array of gig | Where the artist plays. 1 to 24, in display order. Absent when there are none: present and empty is invalid. |
+
+Keys 16 to 18 are the artist's voice (decided 2026-12-10, question
+16): all optional, and a client shows nothing where one is absent. They
+are real fields and not extensions because they are what a listener
+comes to an artist's page for, and the 1,024 bytes all extensions of a
+document share would not hold them. None of them decides whether a
+profile is valid for any other purpose, who may sign, or what is
+fetched, except that the photo names a blob.
 
 Domain tag: `supersonic/profile/v0`. A signed profile MUST NOT exceed
-16 KiB (16 384 bytes).
+48 KiB (49 152 bytes); it was 16 KiB before keys 16 to 18. The largest
+profile the field limits allow is about 37 KiB.
 
 Delegate:
 
@@ -87,6 +99,29 @@ Link:
 |---|---|---|---|
 | 0 | `label` | text | 1 to 64 bytes, no control characters. |
 | 1 | `url` | text | 1 to 512 bytes, no control characters. Clients decide which schemes they open. |
+| 2 | `kind` | uint | What the link is for: absent, somewhere to support the artist (a shop, donations); 1, where else the artist is (a website, a newsletter, an account); 2, anything else. Support is written only by leaving the key out; 0 and values above 2 are invalid. A client may show the kinds apart. |
+
+Photo:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `blake3_root` | bytes(32) | BLAKE3 root hash of the image, as for artwork. |
+| 1 | `size` | uint | 1 to 16 MiB. |
+
+How the image travels is not yet specified or built: until it is, a
+profile may name a photo that nothing serves, and a client shows none.
+
+Gig:
+
+| Key | Field | Type | Rules |
+|---|---|---|---|
+| 0 | `date` | text | The day, `YYYY-MM-DD`, as it is where the gig is: ten bytes, month 01 to 12, day 01 to 31. Whether the month has that day is not checked. |
+| 1 | `venue` | text | 1 to 96 bytes, no control characters. |
+| 2 | `city` | text | 1 to 64 bytes, no control characters. Absent when not given. |
+| 3 | `url` | text | Tickets or more. 1 to 512 bytes, no control characters, treated as a link's `url`. Absent when not given. |
+
+A client decides what to do with a gig whose day has passed; ours will
+not show it.
 
 A profile is untrusted input like a manifest: every limit is checked
 before anything is done on its account.

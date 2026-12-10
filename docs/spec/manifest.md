@@ -82,7 +82,8 @@ A release is named globally by the pair (`artist_id`, `release_id`).
 | 12 | `album_true_peak` | int | The highest true peak of any track, in hundredths of a dBTP. Between -6000 and 6000. |
 | 13 | `extensions` | extensions | Section 5. Absent when empty. |
 | 14 | `signer` | bytes(32) | The key that signed. |
-| 15 | `signature` | bytes(64) | By `signer`, over keys 0 to 14, per section 2. |
+| 15 | `signature` | bytes(64) | By `signer`, over every other key present, per section 2. |
+| 16 | `note` | text | What the artist says about the release. 1 to 2048 bytes; no control characters but the line feed. Absent when there is nothing: present and empty is invalid. Decided 2026-12-10 (question 16); changes nothing about what the release is or how it is fetched. |
 
 Artwork:
 
@@ -258,8 +259,9 @@ is fetched, served or played. Whatever has to be relied on becomes a real
 field in a later protocol version.
 
 Keys defined so far, all optional text: on a track, `isrc` and `iswc`; on
-a manifest, `upc`; on a profile, `name` (the artist's display name),
-`about`, and `contact` (specified 2026-12-09, not built): where the
+a manifest, `upc`; on a profile, `contact` (specified 2026-12-09, not built): where the
 artist receives notices about their music, a `mailto:` address or an
 `https://` URL as in [`feeds.md`](feeds.md), section 3a. A `contact`
-of any other form is ignored, not an error.
+of any other form is ignored, not an error. (`name` and `about` were
+extension keys once; they are fields 12 and 16 of the profile now, and
+as extensions they mean nothing.)

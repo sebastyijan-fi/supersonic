@@ -103,7 +103,7 @@ A versioned, signed **artist profile**:
 | `support_links` | Where to support the artist: a label and a URL each (shop, donations, merchandise, tickets). | 8 |
 | `extensions` | As in ADR 0018, same rules. | as there |
 
-A profile is at most 16 KiB. Like a manifest it is untrusted input, with
+A profile is at most 16 KiB (48 KiB since 2026-12-10, when the artist's text, photo and gigs became fields and `support_links` became `links`; see `spec/identity.md`). Like a manifest it is untrusted input, with
 hard limits checked before anything else (ADR 0013).
 
 ### Who may sign a profile

@@ -1498,7 +1498,7 @@ impl Node for RealNode {
             support_links: profile
                 .map(|profile| {
                     profile
-                        .support_links
+                        .links
                         .iter()
                         .map(|link| SupportLink {
                             label: link.label.clone(),
@@ -1531,7 +1531,7 @@ impl Node for RealNode {
                 .head()
                 .map(|head| {
                     head.profile()
-                        .support_links
+                        .links
                         .iter()
                         .map(|link| SupportLink {
                             label: link.label.clone(),

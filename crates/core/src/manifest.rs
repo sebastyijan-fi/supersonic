@@ -29,6 +29,8 @@ use crate::PROTOCOL_VERSION;
 pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
 /// Longest accepted title, credit name or credit role, in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 256;
+/// Longest note the artist writes on a release, in bytes.
+pub const MAX_NOTE_BYTES: usize = 2048;
 /// Most tracks in one release.
 pub const MAX_TRACKS: usize = 512;
 /// Most credits in one release.
@@ -110,6 +112,7 @@ mod key {
     pub const EXTENSIONS: u64 = 13;
     pub const SIGNER: u64 = 14;
     pub const SIGNATURE: u64 = 15;
+    pub const NOTE: u64 = 16;
 
     pub const CREDIT_NAME: u64 = 0;
     pub const CREDIT_ROLE: u64 = 1;
@@ -300,6 +303,8 @@ pub struct Manifest {
     pub album_gain_centi_db: i32,
     /// The highest true peak of any track, in hundredths of a dBTP.
     pub album_true_peak_centi_db: i32,
+    /// What the artist says about the release. Empty if nothing.
+    pub note: String,
     /// Extensions (`upc`, ...). Never change what the release is.
     pub extensions: Extensions,
 }
@@ -316,6 +321,10 @@ pub enum ValidationError {
     /// A title, credit name or credit role is empty or too long.
     #[error("text is empty or longer than {MAX_TEXT_BYTES} bytes")]
     BadText,
+    /// The note is too long or has control characters other than line
+    /// breaks.
+    #[error("the note is longer than {MAX_NOTE_BYTES} bytes or not well-formed")]
+    BadNote,
     /// More than [`MAX_CREDITS`] credits.
     #[error("too many credits")]
     TooManyCredits,
@@ -445,6 +454,9 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.version == 0 {
             return Err(ValidationError::ZeroVersion);
+        }
+        if !crate::identity::is_prose(&self.note, MAX_NOTE_BYTES) {
+            return Err(ValidationError::BadNote);
         }
         check_gain(self.album_gain_centi_db)?;
         check_gain(self.album_true_peak_centi_db)?;
@@ -671,6 +683,9 @@ impl Manifest {
         if let Some(supersedes) = &self.supersedes {
             fields.insert(key::SUPERSEDES, bytes(supersedes.as_bytes()));
         }
+        if !self.note.is_empty() {
+            fields.insert(key::NOTE, Value::Text(self.note.clone()));
+        }
         if let Some(extensions) = self.extensions.to_value() {
             fields.insert(key::EXTENSIONS, extensions);
         }
@@ -708,6 +723,13 @@ impl Manifest {
         let album_gain_centi_db = centi_db(&mut fields, key::ALBUM_GAIN)?;
         let album_true_peak_centi_db = centi_db(&mut fields, key::ALBUM_TRUE_PEAK)?;
         let extensions = Extensions::from_value(fields.optional(key::EXTENSIONS))?;
+        // Left out when empty: present and empty is not a way to write it.
+        let note = match fields.optional(key::NOTE) {
+            None => String::new(),
+            Some(Value::Text(text)) if !text.is_empty() => text,
+            Some(Value::Text(_)) => return Err(SchemaError::OutOfRange(key::NOTE).into()),
+            Some(_) => return Err(SchemaError::WrongType(key::NOTE).into()),
+        };
         fields.finish()?;
         Ok(Manifest {
             artist_id,
@@ -722,6 +744,7 @@ impl Manifest {
             supersedes,
             album_gain_centi_db,
             album_true_peak_centi_db,
+            note,
             extensions,
         })
     }
@@ -1165,6 +1188,11 @@ mod tests {
         check(|m| m.version = 2, ValidationError::SupersedesMismatch);
         check(|m| m.title.clear(), ValidationError::BadText);
         check(
+            |m| m.note = "x".repeat(MAX_NOTE_BYTES + 1),
+            ValidationError::BadNote,
+        );
+        check(|m| m.note = "bell\u{7}".into(), ValidationError::BadNote);
+        check(
             |m| m.title = "x".repeat(MAX_TEXT_BYTES + 1),
             ValidationError::BadText,
         );
@@ -1544,6 +1572,20 @@ mod tests {
             edit(&mut manifest);
             assert_eq!(manifest.validate(), Err(ValidationError::GainOutOfRange));
         }
+    }
+
+    /// The artist's note is signed and carried; without one the bytes
+    /// are what they were before there were notes.
+    #[test]
+    fn a_note_is_signed_and_carried() {
+        let key = secret(1);
+        let plain = sample_manifest(&key, 1);
+        let mut noted = plain.clone();
+        noted.note = "Recorded in a week.\nThank you for listening.".into();
+        let signed = noted.clone().sign(&key).unwrap();
+        let decoded = SignedManifest::decode(signed.as_bytes()).unwrap();
+        assert_eq!(decoded.manifest().note, noted.note);
+        assert_ne!(signed.hash(), plain.sign(&key).unwrap().hash());
     }
 
     /// ADR 0018: extensions are signed, carried, and change nothing.

@@ -31,7 +31,7 @@ use crate::PROTOCOL_VERSION;
 /// Largest accepted signed genesis document, in bytes.
 pub const MAX_GENESIS_BYTES: usize = 512;
 /// Largest accepted signed profile, in bytes: 16 KiB.
-pub const MAX_PROFILE_BYTES: usize = 16 * 1024;
+pub const MAX_PROFILE_BYTES: usize = 48 * 1024;
 /// Highest profile version. A chain is verified from the genesis document,
 /// so its length has to be bounded; see `docs/spec/identity.md`.
 pub const MAX_PROFILE_VERSION: u64 = 4096;
@@ -51,11 +51,21 @@ pub const MAX_PREVIOUS_KEYS: usize = 32;
 pub const MAX_ORIGINS: usize = 8;
 /// Longest origin address, in bytes.
 pub const MAX_ORIGIN_BYTES: usize = 512;
-/// Most support links in one profile.
-pub const MAX_SUPPORT_LINKS: usize = 8;
-/// Longest support link label, in bytes.
+/// Most links in one profile.
+pub const MAX_LINKS: usize = 16;
+/// Longest text the artist writes about themselves, in bytes.
+pub const MAX_ABOUT_BYTES: usize = 4096;
+/// Largest photo of the artist, in bytes: as for artwork.
+pub const MAX_PHOTO_BYTES: u64 = 16 << 20;
+/// Most gigs in one profile.
+pub const MAX_GIGS: usize = 24;
+/// Longest name of a gig's venue, in bytes.
+pub const MAX_VENUE_BYTES: usize = 96;
+/// Longest name of a gig's city, in bytes.
+pub const MAX_CITY_BYTES: usize = 64;
+/// Longest link label, in bytes.
 pub const MAX_LINK_LABEL_BYTES: usize = 64;
-/// Longest support link address, in bytes.
+/// Longest address of a link or of a gig's tickets, in bytes.
 pub const MAX_LINK_URL_BYTES: usize = 512;
 /// The furthest a `publish` delegation may reach beyond the date of the
 /// profile that grants it, in seconds: one year (366 days).
@@ -87,7 +97,7 @@ mod key {
     pub const PREVIOUS_KEYS: u64 = 8;
     pub const ENDORSED: u64 = 9;
     pub const ORIGINS: u64 = 10;
-    pub const SUPPORT_LINKS: u64 = 11;
+    pub const LINKS: u64 = 11;
     pub const NAME: u64 = 12;
     pub const EXTENSIONS: u64 = 13;
     pub const SIGNER: u64 = 14;
@@ -105,6 +115,19 @@ mod key {
 
     pub const LINK_LABEL: u64 = 0;
     pub const LINK_URL: u64 = 1;
+    pub const LINK_KIND: u64 = 2;
+
+    pub const ABOUT: u64 = 16;
+    pub const PHOTO: u64 = 17;
+    pub const GIGS: u64 = 18;
+
+    pub const PHOTO_HASH: u64 = 0;
+    pub const PHOTO_SIZE: u64 = 1;
+
+    pub const GIG_DATE: u64 = 0;
+    pub const GIG_VENUE: u64 = 1;
+    pub const GIG_CITY: u64 = 2;
+    pub const GIG_URL: u64 = 3;
 }
 
 /// Why a genesis document or a profile could not be signed or accepted.
@@ -171,10 +194,45 @@ pub enum ProfileError {
     /// characters, or one listed twice.
     #[error("origins are too many, repeated or not well-formed")]
     BadOrigins,
-    /// Too many support links, or a label or address that is empty, too
-    /// long or has control characters.
-    #[error("support links are too many or not well-formed")]
-    BadSupportLinks,
+    /// Too many links, or a label or address that is empty, too long or
+    /// has control characters.
+    #[error("links are too many or not well-formed")]
+    BadLinks,
+    /// The text about the artist is too long or has control characters
+    /// other than line breaks.
+    #[error("the text about the artist is too long or not well-formed")]
+    BadAbout,
+    /// A photo that is empty or larger than [`MAX_PHOTO_BYTES`].
+    #[error("the photo's size must be between 1 and {MAX_PHOTO_BYTES} bytes")]
+    BadPhoto,
+    /// Too many gigs, or one whose date is not a day of the calendar, or
+    /// whose venue, city or address is too long or not well-formed.
+    #[error("gigs are too many or not well-formed")]
+    BadGigs,
+}
+
+/// Text of several lines: within `max` bytes, and no control characters
+/// but the line feed. May be empty.
+pub(crate) fn is_prose(text: &str, max: usize) -> bool {
+    text.len() <= max && !text.chars().any(|c| c.is_control() && c != '\n')
+}
+
+/// Whether `text` is a day of the calendar written `YYYY-MM-DD`. Which
+/// months have 31 days is not checked: a reader shows what is written.
+fn is_date(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits = |range: std::ops::Range<usize>| b[range].iter().all(u8::is_ascii_digit);
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !digits(0..4)
+        || !digits(5..7)
+        || !digits(8..10)
+    {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| text[range].parse::<u32>().unwrap_or(0);
+    (1..=12).contains(&number(5..7)) && (1..=31).contains(&number(8..10))
 }
 
 fn public_key(fields: &mut Fields, key: u64) -> Result<PublicKey, SchemaError> {
@@ -425,13 +483,63 @@ pub struct Endorsed {
     pub size: u64,
 }
 
-/// Somewhere to support the artist: a shop, donations, tickets.
+/// What a link of the artist's is for. A client may show the kinds
+/// apart ("support the artist", "find them elsewhere").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    /// Somewhere to support the artist: a shop, donations, tickets.
+    #[default]
+    Support,
+    /// Where else the artist is: a website, a newsletter, an account.
+    Social,
+    /// Anything else.
+    Other,
+}
+
+impl LinkKind {
+    /// On the wire. Support is written by leaving the field out.
+    fn code(self) -> Option<u64> {
+        match self {
+            LinkKind::Support => None,
+            LinkKind::Social => Some(1),
+            LinkKind::Other => Some(2),
+        }
+    }
+}
+
+/// A link the artist shows: a shop, donations, a website, an account
+/// somewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SupportLink {
+pub struct ProfileLink {
     /// What the link is called.
     pub label: String,
     /// Where it leads. The artist's own text: a client decides which
     /// addresses it is willing to open (`https` only, in ours).
+    pub url: String,
+    /// What it is for.
+    pub kind: LinkKind,
+}
+
+/// A photo of the artist: a blob, named as artwork is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Photo {
+    /// BLAKE3 root hash of the image.
+    pub hash: Blake3Hash,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+/// Somewhere the artist plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gig {
+    /// The day, `YYYY-MM-DD`, as it is where the gig is.
+    pub date: String,
+    /// Where: the venue, or the name of the event.
+    pub venue: String,
+    /// The city or place. May be empty.
+    pub city: String,
+    /// Where tickets or more are found. May be empty. The artist's own
+    /// text, as a link's address is.
     pub url: String,
 }
 
@@ -461,8 +569,14 @@ pub struct Profile {
     pub endorsed: Option<Endorsed>,
     /// The artist's origins and mirrors, in the order to try them.
     pub origins: Vec<String>,
-    /// Where to support the artist, in display order.
-    pub support_links: Vec<SupportLink>,
+    /// The artist's links, in display order.
+    pub links: Vec<ProfileLink>,
+    /// What the artist says about themselves. Empty if nothing.
+    pub about: String,
+    /// A photo of the artist.
+    pub photo: Option<Photo>,
+    /// Where the artist plays, in display order.
+    pub gigs: Vec<Gig>,
     /// What the artist is called: 1 to [`MAX_NAME_BYTES`] bytes, no
     /// control characters. Every profile has one; the artist may change
     /// it. A name is a label, not an identity: two artists may have the
@@ -535,12 +649,32 @@ impl Profile {
         {
             return Err(ProfileError::BadOrigins.into());
         }
-        if self.support_links.len() > MAX_SUPPORT_LINKS
-            || !self.support_links.iter().all(|link| {
+        if self.links.len() > MAX_LINKS
+            || !self.links.iter().all(|link| {
                 is_line(&link.label, MAX_LINK_LABEL_BYTES) && is_line(&link.url, MAX_LINK_URL_BYTES)
             })
         {
-            return Err(ProfileError::BadSupportLinks.into());
+            return Err(ProfileError::BadLinks.into());
+        }
+        if !is_prose(&self.about, MAX_ABOUT_BYTES) {
+            return Err(ProfileError::BadAbout.into());
+        }
+        if self
+            .photo
+            .is_some_and(|photo| photo.size == 0 || photo.size > MAX_PHOTO_BYTES)
+        {
+            return Err(ProfileError::BadPhoto.into());
+        }
+        let line_or_empty = |text: &str, max: usize| text.is_empty() || is_line(text, max);
+        if self.gigs.len() > MAX_GIGS
+            || !self.gigs.iter().all(|gig| {
+                is_date(&gig.date)
+                    && is_line(&gig.venue, MAX_VENUE_BYTES)
+                    && line_or_empty(&gig.city, MAX_CITY_BYTES)
+                    && line_or_empty(&gig.url, MAX_LINK_URL_BYTES)
+            })
+        {
+            return Err(ProfileError::BadGigs.into());
         }
         self.extensions.validate()?;
         Ok(())
@@ -590,14 +724,18 @@ impl Profile {
                 ]))
             })
             .collect();
-        let support_links = self
-            .support_links
+        let links = self
+            .links
             .iter()
             .map(|link| {
-                Value::Map(BTreeMap::from([
+                let mut map = BTreeMap::from([
                     (key::LINK_LABEL, Value::Text(link.label.clone())),
                     (key::LINK_URL, Value::Text(link.url.clone())),
-                ]))
+                ]);
+                if let Some(code) = link.kind.code() {
+                    map.insert(key::LINK_KIND, Value::Uint(code));
+                }
+                Value::Map(map)
             })
             .collect();
         let mut fields = BTreeMap::from([
@@ -614,7 +752,7 @@ impl Profile {
                 key::ORIGINS,
                 Value::Array(self.origins.iter().cloned().map(Value::Text).collect()),
             ),
-            (key::SUPPORT_LINKS, Value::Array(support_links)),
+            (key::LINKS, Value::Array(links)),
             (key::NAME, Value::Text(self.name.clone())),
         ]);
         if let Some(endorsed) = &self.endorsed {
@@ -625,6 +763,40 @@ impl Profile {
                     (key::ENDORSED_SIZE, Value::Uint(endorsed.size)),
                 ])),
             );
+        }
+        // What the artist has not filled in is not there at all: there
+        // is one way to write each profile.
+        if !self.about.is_empty() {
+            fields.insert(key::ABOUT, Value::Text(self.about.clone()));
+        }
+        if let Some(photo) = &self.photo {
+            fields.insert(
+                key::PHOTO,
+                Value::Map(BTreeMap::from([
+                    (key::PHOTO_HASH, bytes(photo.hash.as_bytes())),
+                    (key::PHOTO_SIZE, Value::Uint(photo.size)),
+                ])),
+            );
+        }
+        if !self.gigs.is_empty() {
+            let gigs = self
+                .gigs
+                .iter()
+                .map(|gig| {
+                    let mut map = BTreeMap::from([
+                        (key::GIG_DATE, Value::Text(gig.date.clone())),
+                        (key::GIG_VENUE, Value::Text(gig.venue.clone())),
+                    ]);
+                    if !gig.city.is_empty() {
+                        map.insert(key::GIG_CITY, Value::Text(gig.city.clone()));
+                    }
+                    if !gig.url.is_empty() {
+                        map.insert(key::GIG_URL, Value::Text(gig.url.clone()));
+                    }
+                    Value::Map(map)
+                })
+                .collect();
+            fields.insert(key::GIGS, Value::Array(gigs));
         }
         if let Some(extensions) = self.extensions.to_value() {
             fields.insert(key::EXTENSIONS, extensions);
@@ -668,11 +840,26 @@ impl Profile {
                     _ => Err(SchemaError::WrongType(key::ORIGINS)),
                 })
                 .collect::<Result<_, _>>()?,
-            support_links: fields
-                .array(key::SUPPORT_LINKS)?
+            links: fields
+                .array(key::LINKS)?
                 .into_iter()
                 .map(link_from_value)
                 .collect::<Result<_, _>>()?,
+            about: optional_text(&mut fields, key::ABOUT)?,
+            photo: fields
+                .optional(key::PHOTO)
+                .map(photo_from_value)
+                .transpose()?,
+            gigs: match fields.optional(key::GIGS) {
+                None => Vec::new(),
+                // Written only when there are some.
+                Some(Value::Array(gigs)) if !gigs.is_empty() => gigs
+                    .into_iter()
+                    .map(gig_from_value)
+                    .collect::<Result<_, _>>()?,
+                Some(Value::Array(_)) => return Err(SchemaError::OutOfRange(key::GIGS).into()),
+                Some(_) => return Err(SchemaError::WrongType(key::GIGS).into()),
+            },
             name: fields.text(key::NAME)?,
             extensions: Extensions::from_value(fields.optional(key::EXTENSIONS))?,
         };
@@ -714,14 +901,54 @@ fn endorsed_from_value(value: Value) -> Result<Endorsed, SchemaError> {
     Ok(endorsed)
 }
 
-fn link_from_value(value: Value) -> Result<SupportLink, SchemaError> {
+/// A text that is left out when empty: present and empty is not a way
+/// to write it.
+fn optional_text(fields: &mut Fields, key: u64) -> Result<String, SchemaError> {
+    match fields.optional(key) {
+        None => Ok(String::new()),
+        Some(Value::Text(text)) if !text.is_empty() => Ok(text),
+        Some(Value::Text(_)) => Err(SchemaError::OutOfRange(key)),
+        Some(_) => Err(SchemaError::WrongType(key)),
+    }
+}
+
+fn link_from_value(value: Value) -> Result<ProfileLink, SchemaError> {
     let mut fields = Fields::new(value)?;
-    let link = SupportLink {
+    let link = ProfileLink {
         label: fields.text(key::LINK_LABEL)?,
         url: fields.text(key::LINK_URL)?,
+        kind: match fields.optional(key::LINK_KIND) {
+            None => LinkKind::Support,
+            Some(Value::Uint(1)) => LinkKind::Social,
+            Some(Value::Uint(2)) => LinkKind::Other,
+            Some(Value::Uint(_)) => return Err(SchemaError::OutOfRange(key::LINK_KIND)),
+            Some(_) => return Err(SchemaError::WrongType(key::LINK_KIND)),
+        },
     };
     fields.finish()?;
     Ok(link)
+}
+
+fn photo_from_value(value: Value) -> Result<Photo, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let photo = Photo {
+        hash: Blake3Hash::from_bytes(fields.bytes(key::PHOTO_HASH)?),
+        size: fields.uint(key::PHOTO_SIZE)?,
+    };
+    fields.finish()?;
+    Ok(photo)
+}
+
+fn gig_from_value(value: Value) -> Result<Gig, SchemaError> {
+    let mut fields = Fields::new(value)?;
+    let gig = Gig {
+        date: fields.text(key::GIG_DATE)?,
+        venue: fields.text(key::GIG_VENUE)?,
+        city: optional_text(&mut fields, key::GIG_CITY)?,
+        url: optional_text(&mut fields, key::GIG_URL)?,
+    };
+    fields.finish()?;
+    Ok(gig)
 }
 
 /// A profile that is well-formed and signed by the key it names as its
@@ -1096,7 +1323,10 @@ impl ArtistRecord {
                 previous_keys: Vec::new(),
                 endorsed: None,
                 origins: Vec::new(),
-                support_links: Vec::new(),
+                links: Vec::new(),
+                about: String::new(),
+                photo: None,
+                gigs: Vec::new(),
                 // The first profile has to be given one.
                 name: String::new(),
                 extensions: Extensions::new(),
@@ -1559,14 +1789,42 @@ mod tests {
         }];
         profile.endorsed = Some(EndorsementList::build([]).unwrap().named());
         profile.origins = vec!["https://origin.example".into(), "mirror.example".into()];
-        profile.support_links = vec![SupportLink {
-            label: "Shop".into(),
-            url: "https://shop.example/aava".into(),
-        }];
+        profile.links = vec![
+            ProfileLink {
+                label: "Shop".into(),
+                url: "https://shop.example/aava".into(),
+                kind: LinkKind::Support,
+            },
+            ProfileLink {
+                label: "Newsletter".into(),
+                url: "https://aava.example/letter".into(),
+                kind: LinkKind::Social,
+            },
+        ];
+        profile.about = "From the north.\nPlays what the weather suggests.".into();
+        profile.photo = Some(Photo {
+            hash: Blake3Hash::from_bytes([7; 32]),
+            size: 48_000,
+        });
+        profile.gigs = vec![
+            Gig {
+                date: "2027-03-14".into(),
+                venue: "Klubi".into(),
+                city: "Tampere".into(),
+                url: "https://tickets.example/klubi".into(),
+            },
+            Gig {
+                date: "2027-04-02".into(),
+                venue: "A living room".into(),
+                city: String::new(),
+                url: String::new(),
+            },
+        ];
         profile.name = "Aava Ääni".into();
-        profile
-            .extensions
-            .insert("about", ExtensionValue::Text("From the north.".into()));
+        profile.extensions.insert(
+            "contact",
+            ExtensionValue::Text("mailto:aava@example.org".into()),
+        );
         profile
     }
 
@@ -1722,24 +1980,69 @@ mod tests {
             |p| p.origins = (0..=MAX_ORIGINS).map(|n| format!("o{n}")).collect(),
             ProfileError::BadOrigins,
         );
+        check(|p| p.links[0].label.clear(), ProfileError::BadLinks);
         check(
-            |p| p.support_links[0].label.clear(),
-            ProfileError::BadSupportLinks,
+            |p| p.links[0].url = "x".repeat(MAX_LINK_URL_BYTES + 1),
+            ProfileError::BadLinks,
         );
         check(
-            |p| p.support_links[0].url = "x".repeat(MAX_LINK_URL_BYTES + 1),
-            ProfileError::BadSupportLinks,
-        );
-        check(
-            |p| p.support_links[0].label = "tab\there".into(),
-            ProfileError::BadSupportLinks,
+            |p| p.links[0].label = "tab\there".into(),
+            ProfileError::BadLinks,
         );
         check(
             |p| {
-                let link = p.support_links[0].clone();
-                p.support_links = vec![link; MAX_SUPPORT_LINKS + 1];
+                let link = p.links[0].clone();
+                p.links = vec![link; MAX_LINKS + 1];
             },
-            ProfileError::BadSupportLinks,
+            ProfileError::BadLinks,
+        );
+
+        check(
+            |p| p.about = "x".repeat(MAX_ABOUT_BYTES + 1),
+            ProfileError::BadAbout,
+        );
+        check(|p| p.about = "a\tb".into(), ProfileError::BadAbout);
+        check(
+            |p| p.photo.as_mut().unwrap().size = 0,
+            ProfileError::BadPhoto,
+        );
+        check(
+            |p| p.photo.as_mut().unwrap().size = MAX_PHOTO_BYTES + 1,
+            ProfileError::BadPhoto,
+        );
+        check(
+            |p| p.gigs[0].date = "2027-3-14".into(),
+            ProfileError::BadGigs,
+        );
+        check(
+            |p| p.gigs[0].date = "2027-13-01".into(),
+            ProfileError::BadGigs,
+        );
+        check(
+            |p| p.gigs[0].date = "2027-00-10".into(),
+            ProfileError::BadGigs,
+        );
+        check(
+            |p| p.gigs[0].date = "2027-01-32".into(),
+            ProfileError::BadGigs,
+        );
+        check(
+            |p| p.gigs[0].date = "14.3.2027".into(),
+            ProfileError::BadGigs,
+        );
+        check(|p| p.gigs[0].date.clear(), ProfileError::BadGigs);
+        check(|p| p.gigs[0].venue.clear(), ProfileError::BadGigs);
+        check(
+            |p| p.gigs[0].city = "x".repeat(MAX_CITY_BYTES + 1),
+            ProfileError::BadGigs,
+        );
+        check(|p| p.gigs[0].url = "a\nb".into(), ProfileError::BadGigs);
+        check(
+            |p| {
+                let gig = p.gigs[0].clone();
+                p.gigs = vec![gig; MAX_GIGS + 1];
+            },
+            ProfileError::BadGigs,
         );
 
         // A publish delegation may reach exactly a year; a status
@@ -1841,9 +2144,23 @@ mod tests {
         largest.origins = (0..MAX_ORIGINS)
             .map(|n| format!("{n}{}", "o".repeat(MAX_ORIGIN_BYTES - 1)))
             .collect();
-        largest.support_links = (0..MAX_SUPPORT_LINKS)
-            .map(|_| SupportLink {
+        largest.links = (0..MAX_LINKS)
+            .map(|_| ProfileLink {
                 label: "l".repeat(MAX_LINK_LABEL_BYTES),
+                url: "u".repeat(MAX_LINK_URL_BYTES),
+                kind: LinkKind::Other,
+            })
+            .collect();
+        largest.about = "a".repeat(MAX_ABOUT_BYTES);
+        largest.photo = Some(Photo {
+            hash: Blake3Hash::from_bytes([2; 32]),
+            size: MAX_PHOTO_BYTES,
+        });
+        largest.gigs = (0..MAX_GIGS)
+            .map(|_| Gig {
+                date: "2027-12-31".into(),
+                venue: "v".repeat(MAX_VENUE_BYTES),
+                city: "c".repeat(MAX_CITY_BYTES),
                 url: "u".repeat(MAX_LINK_URL_BYTES),
             })
             .collect();
@@ -1854,7 +2171,7 @@ mod tests {
         }
         let size = largest.sign(&secret(1)).unwrap().as_bytes().len();
         assert!(
-            (12_000..MAX_PROFILE_BYTES).contains(&size),
+            (32_000..MAX_PROFILE_BYTES).contains(&size),
             "largest profile is {size} bytes"
         );
     }
@@ -2660,9 +2977,35 @@ mod tests {
                         })
                         .collect(),
                     origins: origins.into_iter().collect(),
-                    support_links: links
+                    links: links
                         .into_iter()
-                        .map(|(label, url)| SupportLink { label, url })
+                        .enumerate()
+                        .map(|(n, (label, url))| ProfileLink {
+                            label,
+                            url,
+                            kind: [LinkKind::Support, LinkKind::Social, LinkKind::Other][n % 3],
+                        })
+                        .collect(),
+                    about: if version % 2 == 0 {
+                        String::new()
+                    } else {
+                        format!("About\n{version}")
+                    },
+                    photo: (version % 3 == 0).then_some(Photo {
+                        hash: Blake3Hash::from_bytes([version as u8; 32]),
+                        size: version + 1,
+                    }),
+                    gigs: (0..version % 3)
+                        .map(|n| Gig {
+                            date: format!("2027-01-{:02}", n + 1),
+                            venue: format!("Venue {n}"),
+                            city: if n == 0 { String::new() } else { "City".into() },
+                            url: if n == 1 {
+                                String::new()
+                            } else {
+                                "https://t.example".into()
+                            },
+                        })
                         .collect(),
                     name: format!("Artist \u{e4} {version}"),
                     extensions: Extensions::new(),

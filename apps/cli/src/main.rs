@@ -874,6 +874,7 @@ async fn publish(node: &Node, data_dir: &Path, args: &PublishArgs) -> Result<()>
         supersedes,
         album_gain_centi_db,
         album_true_peak_centi_db,
+        note: String::new(),
         extensions: Extensions::new(),
     }
     .sign(&key)?;

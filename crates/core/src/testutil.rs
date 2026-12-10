@@ -76,6 +76,7 @@ pub(crate) fn sample_manifest(key: &SecretKey, version: u64) -> Manifest {
         supersedes: (version > 1).then(|| Blake3Hash::from_bytes([version as u8; 32])),
         album_gain_centi_db: -400,
         album_true_peak_centi_db: -120,
+        note: String::new(),
         extensions: Extensions::new(),
     }
 }
@@ -192,6 +193,7 @@ pub(crate) fn arb_manifest() -> impl Strategy<Value = ([u8; 32], Manifest)> {
                     supersedes: (version > 1).then(|| Blake3Hash::from_bytes(supersedes)),
                     album_gain_centi_db,
                     album_true_peak_centi_db,
+                    note: String::new(),
                     extensions: Extensions::new(),
                 };
                 (seed, manifest)

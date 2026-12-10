@@ -15,8 +15,9 @@ use std::fmt::Write;
 
 use supersonic_core::extensions::{ExtensionValue, Extensions};
 use supersonic_core::identity::{
-    ArtistRecord, Delegate, DelegateScope, EndorsementList, Genesis, KeyState, PreviousKey,
-    ProfileOutcome, ProfileRank, SignedGenesis, SignedProfile, Standing, SupportLink,
+    ArtistRecord, Delegate, DelegateScope, EndorsementList, Genesis, Gig, KeyState, LinkKind,
+    Photo, PreviousKey, ProfileLink, ProfileOutcome, ProfileRank, SignedGenesis, SignedProfile,
+    Standing,
 };
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{
@@ -94,14 +95,42 @@ fn build() -> Vectors {
     delegated.sort_by_key(|delegate| (delegate.key, delegate.scope));
     profile.delegated = delegated;
     profile.origins = vec!["origin.example".into()];
-    profile.support_links = vec![SupportLink {
-        label: "Shop".into(),
-        url: "https://shop.example/".into(),
-    }];
+    profile.links = vec![
+        ProfileLink {
+            label: "Shop".into(),
+            url: "https://shop.example/".into(),
+            kind: LinkKind::Support,
+        },
+        ProfileLink {
+            label: "Website".into(),
+            url: "https://artist.example/".into(),
+            kind: LinkKind::Social,
+        },
+    ];
+    profile.about = "A fixture.\nTwo lines.".into();
+    profile.photo = Some(Photo {
+        hash: Blake3Hash::from_bytes([0x70; 32]),
+        size: 4096,
+    });
+    profile.gigs = vec![
+        Gig {
+            date: "2027-03-14".into(),
+            venue: "Test Hall".into(),
+            city: "Testville".into(),
+            url: "https://tickets.example/1".into(),
+        },
+        Gig {
+            date: "2027-04-02".into(),
+            venue: "A living room".into(),
+            city: String::new(),
+            url: String::new(),
+        },
+    ];
     profile.name = "Test Artist".into();
-    profile
-        .extensions
-        .insert("about", ExtensionValue::Text("A fixture.".into()));
+    profile.extensions.insert(
+        "contact",
+        ExtensionValue::Text("mailto:fixture@example.org".into()),
+    );
     let profile_1 = profile.sign(&signing).unwrap();
     assert_eq!(
         record.offer(std::slice::from_ref(&profile_1)),
@@ -163,6 +192,7 @@ fn build() -> Vectors {
         supersedes: None,
         album_gain_centi_db: -690,
         album_true_peak_centi_db: -31,
+        note: "A fixture release.\nSecond line.".into(),
         extensions: Extensions::new(),
     }
     .sign(&signing)

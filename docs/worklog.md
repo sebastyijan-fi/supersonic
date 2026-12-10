@@ -1395,3 +1395,22 @@ it with the protocol instead of a shortcut.
   the artists to go. The app is right as it is. Cause found by
   reading; not reproduced here (three runs on one core passed after
   the change, and I did not see it fail before it).
+- **`v0.1.0-alpha.1` tagged and published as a pre-release** (asked
+  for by the architect). Its files match their checksums; the
+  one-line installer was run from GitHub inside a local container with
+  stand-ins for systemd, and installed the binary and the unit files.
+  Not signed (no key yet). The binary says `supersonic 0.0.0`: the
+  crate version was never set.
+- **Artist voice in the signed formats** (core only; nothing shows or
+  edits it yet). Profile keys 16 `about`, 17 `photo`, 18 `gigs`; a
+  link's `kind`; `support_links` is `links`, up to 16; manifest key
+  16 `note`. Empty is written by absence, so a profile or manifest
+  without them has the bytes it had before, and old stores still
+  read. **Flagged:** the profile size limit went from 16 to 48 KiB
+  (the largest the field limits allow is 37.6 KiB); a server running
+  older software refuses a profile or release that uses the new
+  fields (unknown keys are rejected), so servers update before
+  artists use them. A gig's day is text, `YYYY-MM-DD`, not a moment:
+  a gig happens on a day where it is. The photo's transport is not
+  built. "Made with" (a self-label) was raised and is not decided:
+  not built.

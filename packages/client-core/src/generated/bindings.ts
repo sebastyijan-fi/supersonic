@@ -34,6 +34,12 @@ export const commands = {
 	unpinArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("unpin_artist", { artistId }, options),
 	/**  Removes a release's audio from this device. */
 	removeRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("remove_release", { releaseId }, options),
+	/**  Follows an artist. */
+	followArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("follow_artist", { artistId }, options),
+	/**  Stops following an artist. */
+	unfollowArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("unfollow_artist", { artistId }, options),
+	/**  What is new from what the user follows. */
+	getFrontPage: (options?: InvokeOptions) => __TAURI_INVOKE<FrontPage_Serialize>("get_front_page", undefined, options),
 	/**  Puts a release on the shelf. */
 	keepRelease: (releaseId: string, options?: InvokeOptions) => __TAURI_INVOKE<ReleaseSummary_Serialize>("keep_release", { releaseId }, options),
 	/**  Takes a release off the shelf. */
@@ -136,6 +142,11 @@ export type ArtistSummary = {
 	releaseCount: number,
 	/**  Bytes of their music on this device. */
 	heldBytes: number,
+	/**
+	 *  The user follows them: what they release shows on the front
+	 *  page. Backing an artist up counts as following too.
+	 */
+	followed: boolean,
 };
 
 /**  A name and what the person did. */
@@ -240,6 +251,29 @@ export type FetchProgress = {
 	source: Source,
 	/**  How many devices are sending. */
 	peers: number,
+};
+
+/**  What is new, for the first screen: at most 24 of each. */
+export type FrontPage = FrontPage_Serialize | FrontPage_Deserialize;
+
+/**  What is new, for the first screen: at most 24 of each. */
+export type FrontPage_Deserialize = {
+	/**  Out, by artists followed or backed up, newest first. */
+	fromArtists: ReleaseSummary_Deserialize[],
+	/**  Out, listed by servers followed, by anybody else, newest first. */
+	fromServers: ReleaseSummary_Deserialize[],
+	/**  Announced and not out yet, soonest first. */
+	outSoon: ReleaseSummary_Deserialize[],
+};
+
+/**  What is new, for the first screen: at most 24 of each. */
+export type FrontPage_Serialize = {
+	/**  Out, by artists followed or backed up, newest first. */
+	fromArtists: ReleaseSummary_Serialize[],
+	/**  Out, listed by servers followed, by anybody else, newest first. */
+	fromServers: ReleaseSummary_Serialize[],
+	/**  Announced and not out yet, soonest first. */
+	outSoon: ReleaseSummary_Serialize[],
 };
 
 /**  How much of a release this device holds. */

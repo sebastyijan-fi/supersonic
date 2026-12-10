@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contract::{Node, NodeError, Problem, Severity};
 
 /// Every command, by name.
-pub const COMMANDS: [&str; 40] = [
+pub const COMMANDS: [&str; 43] = [
     "get_library",
     "get_release",
     "get_artist",
@@ -27,6 +27,9 @@ pub const COMMANDS: [&str; 40] = [
     "pin_artist",
     "unpin_artist",
     "remove_release",
+    "follow_artist",
+    "unfollow_artist",
+    "get_front_page",
     "keep_release",
     "unkeep_release",
     "search",
@@ -86,6 +89,9 @@ pub fn dispatch(node: &mut dyn Node, command: &str, args: &Value) -> Result<Valu
         "get_playback" => out(node.playback()),
         "pin_artist" => out(node.pin_artist(&arg::<String>(args, "artistId")?)?),
         "unpin_artist" => out(node.unpin_artist(&arg::<String>(args, "artistId")?)?),
+        "follow_artist" => out(node.follow_artist(&arg::<String>(args, "artistId")?)?),
+        "unfollow_artist" => out(node.unfollow_artist(&arg::<String>(args, "artistId")?)?),
+        "get_front_page" => out(node.front_page()),
         "keep_release" => out(node.keep_release(&arg::<String>(args, "releaseId")?)?),
         "unkeep_release" => out(node.unkeep_release(&arg::<String>(args, "releaseId")?)?),
         "search" => out(node.search(&arg::<String>(args, "query")?)),

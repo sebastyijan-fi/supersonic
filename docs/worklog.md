@@ -1168,3 +1168,16 @@ it with the protocol instead of a shortcut.
 - **First of those built:** Keep (a release on the shelf, fetched
   whole, protected from eviction), "Recently played", and search over
   everything known locally, with a search box in the sidebar.
+
+## 2026-12-10, fifteenth session: inventory, the pilot order, discovery begun
+
+- A status inventory of the whole product was given to the architect
+  (not kept as a file; the tables are in the conversation). Five gaps
+  to a pilot, estimated at 26 to 36 sessions.
+- **Order for the pilot** recorded in the roadmap: discovery, transfer
+  layer, packaging, safety, Studio. Artists are onboarded by hand for
+  the pilot; BIP-39 words must exist before a real identity.
+- **Built:** following artists, and the Front page as the first
+  screen. A followed artist's own servers are asked for news. That
+  last part has no test of its own: nothing in the test set-up has an
+  artist on a server the listener does not follow.

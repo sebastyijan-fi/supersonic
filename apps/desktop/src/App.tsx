@@ -19,11 +19,13 @@ import { MusicServer } from "./screens/MusicServer";
 import { Publish } from "./screens/Publish";
 import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
+import { FrontPage } from "./screens/FrontPage";
 import { Search } from "./screens/Search";
 import { Sharing } from "./screens/Sharing";
 
 type Item = { route: Route; label: string };
 const LISTEN: Item[] = [
+  { route: { name: "front" }, label: "Front page" },
   { route: { name: "library" }, label: "Library" },
   { route: { name: "artists" }, label: "Artists" },
   { route: { name: "backed-up" }, label: "Backed up" },
@@ -42,6 +44,8 @@ const PAUSED = {
 
 function Screen(props: { route: Route }) {
   switch (props.route.name) {
+    case "front":
+      return <FrontPage />;
     case "library":
       return <Library />;
     case "artists":

@@ -174,7 +174,25 @@ pub struct ArtistSummary {
     pub release_count: u32,
     /// Bytes of their music on this device.
     pub held_bytes: u64,
+    /// The user follows them: what they release shows on the front
+    /// page. Backing an artist up counts as following too.
+    pub followed: bool,
 }
+
+/// What is new, for the first screen: at most 24 of each.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontPage {
+    /// Out, by artists followed or backed up, newest first.
+    pub from_artists: Vec<ReleaseSummary>,
+    /// Out, listed by servers followed, by anybody else, newest first.
+    pub from_servers: Vec<ReleaseSummary>,
+    /// Announced and not out yet, soonest first.
+    pub out_soon: Vec<ReleaseSummary>,
+}
+
+/// How many releases a section of the front page shows.
+pub const FRONT_PAGE_LIMIT: usize = 24;
 
 /// What the library screen shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -707,6 +725,12 @@ pub trait Node: Send {
     fn pin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
     /// Stops backing them up.
     fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// Follows an artist.
+    fn follow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// Stops following. Nothing else changes.
+    fn unfollow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
+    /// What is new from what the user follows.
+    fn front_page(&self) -> FrontPage;
     /// Puts a release on the shelf: fetched whole and kept.
     fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError>;
     /// Takes it off the shelf. Nothing is deleted: it becomes cache.

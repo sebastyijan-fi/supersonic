@@ -31,6 +31,18 @@ server, deleting user data, heavy dependencies.
 | 23 | Results in fixed order: artists, releases, tracks, servers; at most 20 of each. A release is also found by a name in its credits. | |
 | 24 | Typing in the search box does not fill the back button's history. | |
 
+## The front page and following
+
+| # | Default | Why |
+|---|---|---|
+| 30 | The app opens on the Front page, not the Library. | The proposal. |
+| 31 | Sections, in this order, each hidden when empty: New from artists you follow; Out soon; New on your servers; Pick up where you left off (the six last played). | What you chose first, then what is merely nearby. |
+| 32 | "New" has no age limit yet: the newest 24 by release date. | With few releases, a cutoff would leave the page empty. |
+| 33 | Backing an artist up counts as following; the Follow button is hidden then. | One fewer thing to press. |
+| 34 | Following is silent: no notifications yet. New releases just appear on the Front page. | Notifications are their own decision. |
+| 35 | A followed artist's own servers are asked for news even if you do not follow those servers. | Otherwise following would depend on which server you happened to add. |
+| 36 | An empty Front page says what to do next and links to the Library. | |
+
 ## Playing
 
 | # | Default | Why |

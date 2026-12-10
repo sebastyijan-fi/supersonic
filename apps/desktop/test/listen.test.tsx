@@ -33,6 +33,24 @@ describe("listening: keeping and finding, against the mock node", () => {
     expect(within(recent).getByRole("link", { name: /Shortwave/ })).toBeVisible();
   });
 
+  it("front page: what is new from artists followed, and what is out soon", async () => {
+    const app = await startApp({ route: { name: "front" } });
+    expect(await screen.findByRole("heading", { name: "Front page" })).toBeVisible();
+    const before = await app.node.getFrontPage();
+    // Aava and Kivi Kollektiv are backed up, which counts as following.
+    const followed = await screen.findByRole("list", { name: "New from artists you follow" });
+    expect(within(followed).getByRole("link", { name: /Tidelines/ })).toBeVisible();
+    expect(before.fromArtists.some((release) => release.title === "Shortwave")).toBe(false);
+
+    // Following Northern Static brings theirs in.
+    window.location.hash = "#/artist/artist-static";
+    await app.user.click(await screen.findByRole("button", { name: "Follow" }));
+    expect(await screen.findByRole("button", { name: "✓ Following" })).toBeVisible();
+    window.location.hash = "#/front";
+    const now = await screen.findByRole("list", { name: "New from artists you follow" });
+    expect(await within(now).findByRole("link", { name: /Shortwave/ })).toBeVisible();
+  });
+
   it("search: follows what is typed, over everything known here", async () => {
     const app = await startApp();
     await app.user.type(await screen.findByRole("searchbox", { name: "Search" }), "short");

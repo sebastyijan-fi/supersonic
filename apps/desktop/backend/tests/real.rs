@@ -163,6 +163,21 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
         .iter()
         .any(|event| matches!(event, NodeEvent::Playback(_))));
 
+    // The front page: listed by a followed server; once the artist is
+    // followed, under theirs.
+    let front = app.front_page();
+    assert_eq!(front.from_servers.len(), 1);
+    assert!(front.from_artists.is_empty() && front.out_soon.is_empty());
+    assert!(matches!(
+        app.follow_artist("nobody"),
+        Err(NodeError::NotFound { .. })
+    ));
+    assert!(app.follow_artist(&listed.artist_id).unwrap().followed);
+    let front = app.front_page();
+    assert_eq!(front.from_artists.len(), 1);
+    assert_eq!(front.from_artists[0].id, id);
+    assert!(front.from_servers.is_empty());
+
     // Found by searching, on this device: by title, by track, by the
     // artist's name, by the server's.
     let found = app.search("test release");
@@ -231,6 +246,8 @@ fn a_server_is_followed_by_link_and_its_release_is_shown_and_fetched_by_playing(
     assert_eq!(app.library().pinned_artists.len(), 1);
     assert_eq!(app.library().kept_releases.len(), 1);
     assert!(!app.unkeep_release(&id).unwrap().kept);
+    assert!(app.artist(&listed.artist_id).unwrap().summary.followed);
+    assert!(!app.unfollow_artist(&listed.artist_id).unwrap().followed);
     // Stopping the backup deletes nothing.
     assert!(!app.unpin_artist(&listed.artist_id).unwrap().pinned);
     assert!(app.library().pinned_artists.is_empty());

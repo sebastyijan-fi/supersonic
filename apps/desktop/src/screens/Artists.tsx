@@ -2,6 +2,7 @@ import {
   describeError,
   formatBytes,
   useArtist,
+  useFollowArtist,
   useLibrary,
   usePinArtist,
   useRemoveFromDevice,
@@ -24,7 +25,7 @@ export function Artists() {
             </a>
             <span className="muted small">
               {artist.releaseCount} {artist.releaseCount === 1 ? "release" : "releases"}
-              {artist.pinned ? " · backed up" : ""}
+              {artist.pinned ? " · backed up" : artist.followed ? " · following" : ""}
             </span>
           </li>
         ))}
@@ -38,6 +39,7 @@ export function Artist(props: { id: string }) {
   const artist = useArtist(props.id);
   const pin = usePinArtist();
   const remove = useRemoveFromDevice();
+  const follow = useFollowArtist();
   if (!artist.data) return <Loading error={artist.error} />;
   const { summary, bio, supportLinks, releases } = artist.data;
   return (
@@ -52,6 +54,16 @@ export function Artist(props: { id: string }) {
       <h1>{summary.name}</h1>
       {bio ? <p className="lede">{bio}</p> : null}
       <div className="actions">
+        {summary.pinned ? null : (
+          <button
+            type="button"
+            aria-pressed={summary.followed}
+            disabled={follow.isPending}
+            onClick={() => follow.mutate({ artistId: summary.id, followed: !summary.followed })}
+          >
+            {summary.followed ? "✓ Following" : "Follow"}
+          </button>
+        )}
         <button
           type="button"
           aria-pressed={summary.pinned}

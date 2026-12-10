@@ -60,6 +60,8 @@ repository is not what the Rust would generate; regenerate it with
 | | `get_server` | `id` | `ServerDetails` |
 | | `remove_server` | `id` | nothing |
 | Pinning | `pin_artist`, `unpin_artist` | `artistId` | `ArtistSummary` |
+| Following | `follow_artist`, `unfollow_artist` | `artistId` | `ArtistSummary` |
+| | `get_front_page` | | `FrontPage` |
 | Keeping | `keep_release`, `unkeep_release` | `releaseId` | `ReleaseSummary` |
 | Search | `search` | `query` | `SearchResults` |
 | Removing | `remove_release` | `releaseId` | `ReleaseSummary` |
@@ -154,6 +156,14 @@ artist up, and the quality choice.
   minute). The list is the file `backed-up` in the data directory.
   `unpin_artist` stops that and deletes nothing (decided
   2026-12-09): the music becomes ordinary cache.
+- **Following** (`follow_artist`; the file `followed`): the artist's
+  releases show first on the front page, and their own servers, as
+  their profile names them, are asked for their catalogue at every
+  refresh, also where the user follows none of those servers. Backing
+  an artist up counts as following. `get_front_page` gives, at most
+  24 each: releases out by artists followed, newest first; releases
+  out that followed servers list by anybody else; and what is
+  announced, soonest first.
 - **Keep** (`keep_release`): the release goes on the shelf
   (`Library.kept_releases`, `ReleaseSummary.kept`), is fetched whole
   like a backup, and is protected. The list is the file `kept`.

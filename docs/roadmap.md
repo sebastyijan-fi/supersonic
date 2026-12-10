@@ -169,7 +169,16 @@ load is to be measured and documented.
      layer (2c) with the app as acceptance test, then the index.
      The screen list is in the worklog entry of that date.
      *Built so far of (2):* Keep and the shelf, recently played,
-     local search.
+     local search, following artists, the Front page.
+   - **Order for the pilot (architect, 2026-12-10):** discovery
+     (follows, Front page, first run, the index) → the transfer layer
+     → packaging (macOS and Windows first; Linux exists) → safety
+     (relay support, per-device and upload limits, the contact,
+     unpublish, the minimum legal texts) → Studio in full. For the
+     pilot the architect onboards the first artists himself with the
+     command line, so Studio in the app does not block it. **One
+     exception:** the BIP-39 twelve-word backup must exist (the
+     command line is enough) before any real artist identity is made.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).

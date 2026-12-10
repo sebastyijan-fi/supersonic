@@ -117,6 +117,8 @@ pub struct Mock {
     /// Releases on the shelf, and those played, last played last.
     kept: Vec<usize>,
     recent: Vec<usize>,
+    /// Artists followed, as indexes.
+    followed: Vec<usize>,
     status: PlaybackStatus,
     position_ms: u64,
     since_report_ms: u64,
@@ -291,6 +293,7 @@ impl Mock {
             playing: None,
             kept: Vec::new(),
             recent: Vec::new(),
+            followed: Vec::new(),
             status: PlaybackStatus::Stopped,
             position_ms: 0,
             since_report_ms: 0,
@@ -535,6 +538,7 @@ impl Mock {
             id: self.artists[index].id.clone(),
             name: self.artists[index].name.clone(),
             pinned: self.artists[index].pinned,
+            followed: self.followed.contains(&index),
             release_count: of_artist.clone().count() as u32,
             held_bytes: of_artist
                 .flat_map(|release| &release.tracks)
@@ -1146,6 +1150,58 @@ impl Node for Mock {
         self.artists[index].pinned = false;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(self.artist_summary(index))
+    }
+
+    fn follow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        let index = self.find_artist(artist_id)?;
+        if !self.followed.contains(&index) {
+            self.followed.push(index);
+        }
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.artist_summary(index))
+    }
+
+    fn unfollow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        let index = self.find_artist(artist_id)?;
+        self.followed.retain(|&followed| followed != index);
+        self.events.push(NodeEvent::LibraryChanged);
+        Ok(self.artist_summary(index))
+    }
+
+    fn front_page(&self) -> FrontPage {
+        let theirs = |release: &Release| {
+            self.followed.contains(&release.artist) || self.artists[release.artist].pinned
+        };
+        let listed: Vec<usize> = self
+            .servers
+            .iter()
+            .filter(|server| server.added)
+            .flat_map(|server| server.releases.iter().copied())
+            .collect();
+        let mut all: Vec<usize> = (0..self.releases.len())
+            .filter(|&index| !self.releases[index].own)
+            .collect();
+        all.sort_by_key(|&index| std::cmp::Reverse(self.releases[index].release_at));
+        let out = |index: &usize| self.releases[*index].release_at <= self.now_secs();
+        let pick = |keep: &dyn Fn(usize) -> bool| -> Vec<ReleaseSummary> {
+            all.iter()
+                .filter(|index| out(index) && keep(**index))
+                .take(FRONT_PAGE_LIMIT)
+                .map(|&index| self.summary(index))
+                .collect()
+        };
+        let mut out_soon: Vec<ReleaseSummary> = all
+            .iter()
+            .filter(|index| !out(index))
+            .map(|&index| self.summary(index))
+            .collect();
+        out_soon.reverse();
+        out_soon.truncate(FRONT_PAGE_LIMIT);
+        FrontPage {
+            from_artists: pick(&|index| theirs(&self.releases[index])),
+            from_servers: pick(&|index| listed.contains(&index) && !theirs(&self.releases[index])),
+            out_soon,
+        }
     }
 
     fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {

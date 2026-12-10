@@ -140,6 +140,35 @@ pub fn unpin_artist(
     with(&app, &shared, |node| node.unpin_artist(&artist_id))
 }
 
+/// Follows an artist.
+#[tauri::command]
+#[specta::specta]
+pub fn follow_artist(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    artist_id: String,
+) -> Result<ArtistSummary, NodeError> {
+    with(&app, &shared, |node| node.follow_artist(&artist_id))
+}
+
+/// Stops following an artist.
+#[tauri::command]
+#[specta::specta]
+pub fn unfollow_artist(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    artist_id: String,
+) -> Result<ArtistSummary, NodeError> {
+    with(&app, &shared, |node| node.unfollow_artist(&artist_id))
+}
+
+/// What is new from what the user follows.
+#[tauri::command]
+#[specta::specta]
+pub fn get_front_page(app: AppHandle, shared: State<'_, Shared>) -> FrontPage {
+    with(&app, &shared, |node| node.front_page())
+}
+
 /// Puts a release on the shelf.
 #[tauri::command]
 #[specta::specta]

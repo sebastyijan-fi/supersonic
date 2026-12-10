@@ -17,6 +17,7 @@ import type {
   ReleaseDetails,
   ServerDetails,
   ServerSummary,
+  FrontPage,
   Quality,
   ReleaseSummary,
   SearchResults,
@@ -42,6 +43,9 @@ export interface NodeClient {
   pinArtist(artistId: string): Promise<ArtistSummary>;
   unpinArtist(artistId: string): Promise<ArtistSummary>;
   removeRelease(releaseId: string): Promise<ReleaseSummary>;
+  followArtist(artistId: string): Promise<ArtistSummary>;
+  unfollowArtist(artistId: string): Promise<ArtistSummary>;
+  getFrontPage(): Promise<FrontPage>;
   keepRelease(releaseId: string): Promise<ReleaseSummary>;
   unkeepRelease(releaseId: string): Promise<ReleaseSummary>;
   search(query: string): Promise<SearchResults>;

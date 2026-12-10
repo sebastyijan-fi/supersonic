@@ -181,6 +181,30 @@ export function usePinArtist() {
   });
 }
 
+/** What is new from what the user follows. */
+export function useFrontPage() {
+  const node = useNode();
+  // Under the library's key, so that whatever changes the library
+  // also asks for this again.
+  return useQuery({
+    queryKey: [...keys.library, "front"] as const,
+    queryFn: () => node.getFrontPage(),
+  });
+}
+
+export function useFollowArtist() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { artistId: string; followed: boolean }) =>
+      change.followed ? node.followArtist(change.artistId) : node.unfollowArtist(change.artistId),
+    onSuccess: () => {
+      void queries.invalidateQueries({ queryKey: keys.library });
+      void queries.invalidateQueries({ queryKey: ["artist"] });
+    },
+  });
+}
+
 /** Puts a release on the shelf, or takes it off. */
 export function useKeepRelease() {
   const node = useNode();

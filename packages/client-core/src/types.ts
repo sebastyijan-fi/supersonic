@@ -31,6 +31,7 @@ export type {
   ReleaseDetails_Serialize as ReleaseDetails,
   ReleaseKind,
   ReleaseState,
+  FrontPage_Serialize as FrontPage,
   ReleaseSummary_Serialize as ReleaseSummary,
   SearchResults_Serialize as SearchResults,
   TrackHit_Serialize as TrackHit,

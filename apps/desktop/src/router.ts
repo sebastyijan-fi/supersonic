@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
+  | { name: "front" }
   | { name: "library" }
   | { name: "artists" }
   | { name: "artist"; id: string }
@@ -36,6 +37,7 @@ export function parse(hash: string): Route {
       return param ? { name, link: decodeURIComponent(param) } : { name: "library" };
     case "search":
       return { name, query: param ? decodeURIComponent(param) : "" };
+    case "library":
     case "artists":
     case "backed-up":
     case "out-soon":
@@ -45,7 +47,7 @@ export function parse(hash: string): Route {
     case "identity":
       return { name };
     default:
-      return { name: "library" };
+      return { name: "front" };
   }
 }
 

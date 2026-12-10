@@ -135,6 +135,9 @@ struct Known {
     /// When each release was last played, in Unix seconds: what has
     /// gone unplayed longest is the first to go when space is needed.
     played: HashMap<ReleaseKey, u64>,
+    /// The artists followed: what they release is looked for and
+    /// shown first.
+    followed: std::collections::HashSet<ArtistId>,
     /// The releases on the shelf: fetched whole and kept.
     kept: std::collections::HashSet<ReleaseKey>,
     /// The release playing now, which is not removed for space.
@@ -411,6 +414,39 @@ impl Common {
         Ok(())
     }
 
+    /// Asks an artist's own servers, as their profile names them, what
+    /// they list of the artist, and fetches what each release is. Not
+    /// those in `asked`, which were asked already.
+    async fn look_for(&self, artist: ArtistId, asked: &[supersonic_core::types::PublicKey]) {
+        for addr in self.peer.origins_of(&artist) {
+            if asked.contains(&addr.id()) {
+                continue;
+            }
+            let Ok((_, catalogue)) = self.peer.catalogue_of(&addr).await else {
+                continue;
+            };
+            let theirs = catalogue.artists.iter().filter(|a| a.artist == artist);
+            for release in theirs.flat_map(|a| a.releases.iter()) {
+                let key = ReleaseKey {
+                    artist_id: artist,
+                    release_id: release.release,
+                };
+                {
+                    let mut known = locked(&self.known);
+                    let sources = known.sources.entry(key).or_default();
+                    if !sources.contains(&addr) {
+                        sources.push(addr.clone());
+                    }
+                }
+                self.describe(release.manifest_hash, std::slice::from_ref(&addr))
+                    .await
+                    .ok();
+            }
+            self.library_changed.store(true, Ordering::Release);
+            self.keep.notify_one();
+        }
+    }
+
     /// Makes sure what a release is, and its cover, are on this device.
     async fn describe(&self, manifest: Blake3Hash, sources: &[PeerAddr]) -> Result<(), PeerError> {
         let covered = locked(&self.known).covers.contains_key(&manifest);
@@ -569,6 +605,11 @@ impl RealNode {
             .lines()
             .filter_map(|line| line.trim().parse().ok())
             .collect();
+        let followed = std::fs::read_to_string(data_dir.join("followed")).unwrap_or_default();
+        known.followed = followed
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
         let kept = std::fs::read_to_string(data_dir.join("kept")).unwrap_or_default();
         known.kept = kept.lines().filter_map(release_key).collect();
         let played = std::fs::read_to_string(data_dir.join("played")).unwrap_or_default();
@@ -681,6 +722,23 @@ impl RealNode {
                             *kept = server;
                         }
                     }
+                }
+                // What artists followed or backed up have released, asked
+                // of their own servers where no followed server is one.
+                let (artists, asked): (Vec<ArtistId>, Vec<_>) = {
+                    let known = locked(&refreshing.known);
+                    (
+                        known.followed.union(&known.pinned).copied().collect(),
+                        known
+                            .servers
+                            .values()
+                            .filter(|server| server.added)
+                            .map(|server| server.link.key)
+                            .collect(),
+                    )
+                };
+                for artist in artists {
+                    refreshing.look_for(artist, &asked).await;
                 }
                 // What this device holds is told to the origins, so that
                 // others can find it here.
@@ -884,6 +942,39 @@ impl RealNode {
         }
     }
 
+    fn set_followed(&mut self, id: &str, followed: bool) -> Result<ArtistSummary, NodeError> {
+        let missing = || NodeError::NotFound {
+            what: format!("artist {id}"),
+        };
+        let artist: ArtistId = id.parse().map_err(|_| missing())?;
+        self.peer().artist(&artist).ok_or_else(missing)?;
+        let list = {
+            let mut known = locked(&self.common.known);
+            if followed {
+                known.followed.insert(artist);
+            } else {
+                known.followed.remove(&artist);
+            }
+            let mut list: Vec<String> = known.followed.iter().map(ArtistId::to_string).collect();
+            list.sort();
+            list
+        };
+        let temporary = self.common.data_dir.join("followed.new");
+        std::fs::write(&temporary, list.join("\n") + "\n")
+            .and_then(|()| std::fs::rename(temporary, self.common.data_dir.join("followed")))
+            .map_err(|error| NodeError::Busy {
+                what: format!("the list of artists followed could not be written: {error}"),
+            })?;
+        self.events.push(NodeEvent::LibraryChanged);
+        let releases: Vec<ReleaseSummary> = self
+            .manifests()
+            .iter()
+            .filter(|manifest| manifest.key().artist_id == artist)
+            .map(|manifest| self.summary(manifest))
+            .collect();
+        Ok(self.artist_summary(&artist, &releases))
+    }
+
     fn set_kept(&mut self, id: &str, kept: bool) -> Result<ReleaseSummary, NodeError> {
         let manifest = self.known_release(id)?;
         let list = {
@@ -939,6 +1030,7 @@ impl RealNode {
         ArtistSummary {
             name: self.artist_name(artist),
             pinned: self.pinned(artist),
+            followed: locked(&self.common.known).followed.contains(artist),
             release_count: releases.iter().filter(|r| r.artist_id == id).count() as u32,
             held_bytes: self
                 .manifests()
@@ -1381,6 +1473,57 @@ impl Node for RealNode {
     /// needed and it has gone unplayed longest.
     fn unpin_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
         self.set_pinned(artist_id, false)
+    }
+
+    fn follow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_followed(artist_id, true)
+    }
+
+    fn unfollow_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError> {
+        self.set_followed(artist_id, false)
+    }
+
+    fn front_page(&self) -> FrontPage {
+        let library = self.library();
+        let theirs: std::collections::HashSet<String> = library
+            .artists
+            .iter()
+            .filter(|artist| artist.followed || artist.pinned)
+            .map(|artist| artist.id.clone())
+            .collect();
+        let mut known: Vec<ReleaseSummary> = self
+            .manifests()
+            .iter()
+            .map(|manifest| self.summary(manifest))
+            .filter(|release| !release.own && release.state != ReleaseState::Revoked)
+            .collect();
+        known.sort_by(|a, b| b.release_at.cmp(&a.release_at).then(a.title.cmp(&b.title)));
+        let out = |release: &&ReleaseSummary| release.state == ReleaseState::Live;
+        let mut out_soon: Vec<ReleaseSummary> = known
+            .iter()
+            .filter(|release| release.state == ReleaseState::Scheduled)
+            .cloned()
+            .collect();
+        out_soon.reverse();
+        out_soon.truncate(FRONT_PAGE_LIMIT);
+        FrontPage {
+            from_artists: known
+                .iter()
+                .filter(out)
+                .filter(|release| theirs.contains(&release.artist_id))
+                .take(FRONT_PAGE_LIMIT)
+                .cloned()
+                .collect(),
+            from_servers: library
+                .listed_releases
+                .iter()
+                .filter(out)
+                .filter(|release| !theirs.contains(&release.artist_id))
+                .take(FRONT_PAGE_LIMIT)
+                .cloned()
+                .collect(),
+            out_soon,
+        }
     }
 
     fn keep_release(&mut self, release_id: &str) -> Result<ReleaseSummary, NodeError> {

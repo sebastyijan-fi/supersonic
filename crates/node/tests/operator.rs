@@ -14,7 +14,9 @@ use supersonic_node::NodeError;
 
 fn refused(result: Result<Answer, NodeError>, with: &str) {
     match result {
-        Err(NodeError::OriginRefused(why)) => assert!(why.contains(with), "{why}"),
+        Err(error @ NodeError::ServerRefused(_)) => {
+            assert!(error.to_string().contains(with), "{error}");
+        }
         other => panic!("expected a refusal with {with:?}, got {other:?}"),
     }
 }

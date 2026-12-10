@@ -85,6 +85,15 @@ struct Artist {
     links: &'static [(&'static str, &'static str)],
 }
 
+/// The server the mock's user runs.
+struct Operated {
+    link: supersonic_core::link::OriginLink,
+    paired_at_ms: u64,
+    profile: ServerProfileInput,
+    invites: Vec<ServerInvite>,
+    next_invite: u8,
+}
+
 /// A server somebody else runs, which lists music.
 struct Server {
     host: &'static str,
@@ -129,6 +138,8 @@ pub struct Mock {
     next_draft: u32,
     publishing: Option<Publishing>,
     paired: bool,
+    /// The server this app runs, once it paired as operator.
+    operated: Option<Operated>,
     last_seen: Option<u64>,
     was_online: bool,
     traffic: u64,
@@ -304,6 +315,7 @@ impl Mock {
             next_draft: 1,
             publishing: None,
             paired: false,
+            operated: None,
             last_seen: None,
             was_online: false,
             traffic: 0,
@@ -496,6 +508,14 @@ impl Mock {
             .into_iter()
             .map(|index| self.summary(index))
             .collect()
+    }
+
+    fn operated_server(&self, operated: &Operated) -> OperatedServer {
+        OperatedServer {
+            id: operated.link.key.to_string(),
+            address: operated.link.host.clone(),
+            link: Link::Origin(operated.link.clone()).to_string(),
+        }
     }
 
     fn server_details(&self, index: usize) -> ServerDetails {
@@ -1527,6 +1547,154 @@ impl Node for Mock {
         self.servers[server].added = false;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(())
+    }
+
+    fn operated_servers(&self) -> Vec<OperatedServer> {
+        self.operated
+            .iter()
+            .map(|operated| self.operated_server(operated))
+            .collect()
+    }
+
+    fn pair_operator(&mut self, address: &str, code: &str) -> Result<OperatedServer, NodeError> {
+        let link: Link =
+            address
+                .trim()
+                .parse()
+                .map_err(|error: LinkError| NodeError::NotALink {
+                    message: error.to_string(),
+                })?;
+        if code.trim().is_empty() || code.trim().starts_with("0000") {
+            return Err(NodeError::PairingRejected);
+        }
+        let operated = Operated {
+            link: link.origin().clone(),
+            paired_at_ms: self.now_ms,
+            profile: ServerProfileInput {
+                name: String::new(),
+                description: String::new(),
+                contact: String::new(),
+            },
+            invites: Vec::new(),
+            next_invite: 1,
+        };
+        let server = self.operated_server(&operated);
+        self.operated = Some(operated);
+        Ok(server)
+    }
+
+    fn operator_overview(&self, server_id: &str) -> Result<OperatorOverview, NodeError> {
+        let operated = self
+            .operated
+            .as_ref()
+            .filter(|operated| operated.link.key.to_string() == server_id)
+            .ok_or(NodeError::NotOperator)?;
+        let now = self.now_secs();
+        let mut invites = operated.invites.clone();
+        for invite in &mut invites {
+            invite.lapsed = invite.used_by.is_none() && invite.expires_at <= now;
+        }
+        Ok(OperatorOverview {
+            server: self.operated_server(operated),
+            name: operated.profile.name.clone(),
+            description: operated.profile.description.clone(),
+            contact: operated.profile.contact.clone(),
+            version: "0.0.0".to_owned(),
+            up_secs: (self.now_ms - operated.paired_at_ms) / 1000 + 3600,
+            // The mock's server hosts the first artist of the catalogue.
+            artists: self
+                .artists
+                .first()
+                .map(|artist| HostedArtist {
+                    artist_id: artist.id.clone(),
+                    name: artist.name.clone(),
+                    release_count: 2,
+                    complete_count: 2,
+                    bytes: 412_000_000,
+                })
+                .into_iter()
+                .collect(),
+            invites,
+        })
+    }
+
+    fn set_server_profile(
+        &mut self,
+        server_id: &str,
+        profile: ServerProfileInput,
+    ) -> Result<OperatorOverview, NodeError> {
+        self.operator_overview(server_id)?;
+        let mut problems = Vec::new();
+        if profile.name.trim().is_empty() || profile.name.contains('\n') {
+            problems.push(problem("name", "A name of one line.", Severity::Error));
+        }
+        let contact = supersonic_core::feed::contact_from(&profile.contact);
+        if contact.is_none() {
+            problems.push(problem(
+                "contact",
+                "An email address, or a web address that begins with https://.",
+                Severity::Error,
+            ));
+        }
+        if !problems.is_empty() {
+            return Err(NodeError::Invalid { problems });
+        }
+        if let Some(operated) = &mut self.operated {
+            operated.profile = ServerProfileInput {
+                name: profile.name.trim().to_owned(),
+                description: profile.description.trim().to_owned(),
+                contact: profile.contact.trim().to_owned(),
+            };
+        }
+        self.operator_overview(server_id)
+    }
+
+    fn create_invite(
+        &mut self,
+        server_id: &str,
+        note: &str,
+        days: u32,
+    ) -> Result<NewInvite, NodeError> {
+        self.operator_overview(server_id)?;
+        let expires_at = self.now_secs() + u64::from(days.clamp(1, 90)) * 24 * 60 * 60;
+        let operated = self.operated.as_mut().ok_or(NodeError::NotOperator)?;
+        let n = operated.next_invite;
+        operated.next_invite = n.wrapping_add(1);
+        let id = format!("{n:02x}").repeat(8);
+        operated.invites.push(ServerInvite {
+            id: id.clone(),
+            note: note.trim().to_owned(),
+            expires_at,
+            lapsed: false,
+            used_by: None,
+        });
+        let link = supersonic_core::link::InviteLink {
+            origin: operated.link.clone(),
+            // Not a secret: the mock has none.
+            token: [n; 32],
+        };
+        Ok(NewInvite {
+            id,
+            link: link.to_string(),
+            expires_at,
+        })
+    }
+
+    fn revoke_invite(
+        &mut self,
+        server_id: &str,
+        invite_id: &str,
+    ) -> Result<OperatorOverview, NodeError> {
+        self.operator_overview(server_id)?;
+        let operated = self.operated.as_mut().ok_or(NodeError::NotOperator)?;
+        let before = operated.invites.len();
+        operated
+            .invites
+            .retain(|invite| invite.id != invite_id || invite.used_by.is_some());
+        if operated.invites.len() == before {
+            return Err(NodeError::BadInvite);
+        }
+        self.operator_overview(server_id)
     }
 
     fn quality(&self) -> Quality {

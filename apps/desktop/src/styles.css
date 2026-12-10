@@ -76,6 +76,13 @@ button.quiet { border-color: transparent; background: none; padding: 0.25rem 0.5
 .inline-form > label { font-weight: 700; }
 .inline-form > input.wide { flex: 1; min-width: 16rem; max-width: 40rem; }
 .link-text { font: 400 0.8rem/1.6 var(--mono); overflow-wrap: anywhere; }
+.stack-form { display: grid; gap: 0.35rem; max-width: 40rem; margin: 0.75rem 0; }
+.stack-form > label { margin-top: 0.5rem; font-weight: 700; }
+.stack-form > div { margin-top: 0.6rem; }
+.plain-list { list-style: none; padding: 0; margin: 0.75rem 0; max-width: 70ch; }
+.plain-list > li { padding: 0.5rem 0; border-top: 1px solid var(--line); }
+.plain-list > li:last-child { border-bottom: 1px solid var(--line); }
+.invite-made { border: 2px solid var(--ink); background: var(--card); box-shadow: 5px 5px 0 var(--ink); padding: 0.4rem 1rem 0.9rem; margin: 1rem 0; max-width: 70ch; }
 fieldset { border: 2px solid var(--ink); margin: 1rem 0 0; padding: 0.75rem 1rem 1rem; }
 legend { font: 700 0.75rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; padding: 0 0.4rem; }
 .edit-list { padding-left: 1.5rem; margin: 0; }

@@ -21,6 +21,10 @@ import type {
   Quality,
   ReleaseSummary,
   SearchResults,
+  NewInvite,
+  OperatedServer,
+  OperatorOverview,
+  ServerProfileInput,
   SharingLimits,
   SharingUsage,
   Validation,
@@ -70,6 +74,12 @@ export interface NodeClient {
   getServers(): Promise<ServerSummary[]>;
   getServer(id: string): Promise<ServerDetails>;
   removeServer(id: string): Promise<null>;
+  getOperatedServers(): Promise<OperatedServer[]>;
+  pairOperator(address: string, code: string): Promise<OperatedServer>;
+  getOperatorOverview(serverId: string): Promise<OperatorOverview>;
+  setServerProfile(serverId: string, profile: ServerProfileInput): Promise<OperatorOverview>;
+  createInvite(serverId: string, note: string, days: number): Promise<NewInvite>;
+  revokeInvite(serverId: string, inviteId: string): Promise<OperatorOverview>;
   getQuality(): Promise<Quality>;
   setQuality(quality: Quality): Promise<Quality>;
 
@@ -97,6 +107,8 @@ const KINDS = new Set<NodeError["kind"]>([
   "unavailable",
   "notALink",
   "noCatalogue",
+  "notOperator",
+  "badInvite",
 ]);
 
 /** Whether something thrown by a command is one of the node's own errors
@@ -140,6 +152,10 @@ export function describeError(thrown: unknown): string {
       return "Nobody has that track right now.";
     case "noCatalogue":
       return "That server answers, but lists no music.";
+    case "notOperator":
+      return "This app does not run that server. If it used to, the server was reset: pair again with a new operator code.";
+    case "badInvite":
+      return "That invite cannot be used: it was used already, revoked, or its time is up.";
     case "notALink":
       // The node says why, in words: "a link begins with https://".
       return `${thrown.message.charAt(0).toUpperCase()}${thrown.message.slice(1)}.`;

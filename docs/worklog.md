@@ -1231,3 +1231,12 @@ it with the protocol instead of a shortcut.
   not built); quotas are recorded but not enforced; the overview has
   no storage, traffic or health figures yet.
 - A publish screen test failed once in CI (push run; the pull-request run of the same commit passed). Cause, found by reading and not reproduced here: the test advanced the fake clock right after clicking Publish, without waiting for the app to have asked the node, so the clock could pass the server-away window first. Both places now wait for the stages list, as the first test already did. 6 of 6 on one core.
+- **"Run a server" in the app, on the real node:** pair as operator
+  (link or printed address, and the code), the server's name,
+  description and contact, invites (make, copy link once, list,
+  revoke), hosted artists with stored releases and bytes, software
+  version and uptime. Six commands (49 in all) and two new errors in
+  the contract. Tested through the app's real node against a local
+  server, and as a screen against the mock. **Not seen by me in a
+  window.** Not built: storage, traffic and health figures; removing
+  an artist; several operators or devices; the admin log in the app.

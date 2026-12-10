@@ -79,6 +79,12 @@ repository is not what the Rust would generate; regenerate it with
 | | `get_sharing_usage` | | `SharingUsage` |
 | Quality | `get_quality` | | `Quality` (`standard`: 128 kbit/s, `dataSaver`: 64) |
 | | `set_quality` | `quality` | `Quality` |
+| Running a server | `get_operated_servers` | | `OperatedServer[]` |
+| | `pair_operator` | `address`, `code` | `OperatedServer` |
+| | `get_operator_overview` | `serverId` | `OperatorOverview` |
+| | `set_server_profile` | `serverId`, `profile` | `OperatorOverview` |
+| | `create_invite` | `serverId`, `note`, `days` | `NewInvite` |
+| | `revoke_invite` | `serverId`, `inviteId` | `OperatorOverview` |
 | Identity | `get_identity` | | `IdentityStatus` |
 | | `create_identity` | `name` | `IdentityStatus` |
 | | `export_recovery_backup` | | `RecoveryBackup` |
@@ -156,6 +162,21 @@ artist up, and the quality choice.
   minute). The list is the file `backed-up` in the data directory.
   `unpin_artist` stops that and deletes nothing (decided
   2026-12-09): the music becomes ordinary cache.
+- **Running a server** (`spec/origin.md`, section 7). `pair_operator`
+  takes the server's link or the address it printed
+  (`<key>@<ip>:<port>`) and the operator code; the code goes only to
+  the server whose key is in that address. A wrong code is
+  `pairingRejected`. The servers this app runs are kept in the file
+  `operated` in its data directory, and from the first one on the
+  node keeps its network key. `get_operator_overview` asks the server
+  each time (it is not cached by the node): `originOffline` if it does
+  not answer, `notOperator` if the operators were reset on the server.
+  `set_server_profile` takes the contact as typed (a bare address
+  becomes `mailto:`) and answers `invalid` with a problem on `contact`
+  or `name`. `create_invite` answers the link **once**
+  (`<server link>#invite=<token>`); neither the node nor the server
+  keeps it. `revoke_invite` on a used or unknown invite is
+  `badInvite`. Two new errors: `notOperator`, `badInvite`.
 - **A server's page** (`ServerDetails`) carries what the server says
   of itself: `description` and `contact`, and `address`, the host of
   its link. `ServerSummary.name` is the server's own name where it

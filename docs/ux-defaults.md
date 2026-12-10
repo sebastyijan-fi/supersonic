@@ -49,6 +49,14 @@ server, deleting user data, heavy dependencies.
 |---|---|---|
 | 50 | A server is shown under the name it gives itself, with its address (the host of its link) in small type right under it. | A name is only a claim; the address is where it really is. |
 | 51 | The contact for notices is shown as plain text, not as a link, and without "mailto:". | The app opens nothing on its own. |
+| 53 | Running a server is its own part of the menu, "Host → Run a server", shown to everyone, apart from Studio's "Your server" (where an artist's own music goes). | Running a server and being an artist are different things; one person may do either or both. |
+| 54 | Pairing asks for two things, "Server address" and "Operator code"; the address field takes the server's link or the address the installer printed. | Whatever the installer shows can be pasted. |
+| 55 | A refused code says what a code is (once, a day, five tries) and the command that makes a new one. | The only way out is on the server; say so. |
+| 56 | The operator's page asks the server again every 30 seconds while open, and says so when the server is silent. | It is a status page. |
+| 57 | Until the server has a contact for notices, a notice on the page says it will not be listed publicly; it is not blocked from anything. | Matches the rule: works by link, not listed. |
+| 58 | An invite is made with one optional field ("Who is it for?") and lasts 14 days; no quota field yet. | Quotas are not enforced, so the app does not offer them. |
+| 59 | The invite link is shown once in a box with "Copy link" and "Done", with the words that the server keeps no copy and that whoever has it can join. The list afterwards shows the note and state, never the link. | It is a secret until used. |
+| 59a | Open invites have "Revoke" with no confirmation; used ones have no button. | Revoking an unused invite loses nothing; a new one is one click. |
 | 52 | A server with no name and contact still works and shows under its address; its page says it gives no contact. | Decided when built; see `spec/feeds.md` 3a. |
 
 ## Playing

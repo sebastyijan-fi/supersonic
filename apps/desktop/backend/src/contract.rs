@@ -310,6 +310,101 @@ pub struct ServerDetails {
     pub contact: Option<String>,
 }
 
+/// A server this app runs, as its operator.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatedServer {
+    /// Its network key.
+    pub id: ServerId,
+    /// Where it is: the host or address it was paired at.
+    pub address: String,
+    /// Its link: what listeners are given.
+    pub link: String,
+}
+
+/// An invite to publish on a server, as its operator sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInvite {
+    /// What names it: 16 hex digits. Not the secret.
+    pub id: String,
+    /// The operator's note: whom it is for.
+    pub note: String,
+    /// Until when it can be used, in seconds since 1970.
+    pub expires_at: u64,
+    /// Whether its time is up, by the server's clock.
+    pub lapsed: bool,
+    /// The artist who used it, once somebody has.
+    pub used_by: Option<ArtistId>,
+}
+
+/// An artist a server hosts, as its operator sees them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedArtist {
+    /// Who.
+    pub artist_id: ArtistId,
+    /// Their name; empty if the server holds no profile of theirs yet.
+    pub name: String,
+    /// How many releases of theirs the server knows.
+    pub release_count: u32,
+    /// How many of those it holds whole.
+    pub complete_count: u32,
+    /// The bytes those whole ones come to.
+    pub bytes: u64,
+}
+
+/// A server, as it answers its operator. Asked of the server each time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorOverview {
+    /// Which server.
+    pub server: OperatedServer,
+    /// What it calls itself. Empty until set.
+    pub name: String,
+    /// What it says of itself.
+    pub description: String,
+    /// Its contact for notices as text, without `mailto:`. Empty until
+    /// set: no index lists the server until then.
+    pub contact: String,
+    /// The version of its software.
+    pub version: String,
+    /// How long it has been up, in seconds.
+    pub up_secs: u64,
+    /// Whom it hosts.
+    pub artists: Vec<HostedArtist>,
+    /// Its invites, open ones first.
+    pub invites: Vec<ServerInvite>,
+}
+
+/// What an operator says the server is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProfileInput {
+    /// What it is called.
+    pub name: String,
+    /// A few words about it. May be empty.
+    pub description: String,
+    /// Where notices go: an email address or an `https://` URL. PUBLIC.
+    pub contact: String,
+}
+
+/// An invite just made. The link is a secret until used, and is told
+/// once: the server keeps no copy.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewInvite {
+    /// What names it in the list.
+    pub id: String,
+    /// The link to hand to the artist.
+    pub link: String,
+    /// Until when it can be used, in seconds since 1970.
+    pub expires_at: u64,
+}
+
+/// How many days an invite is good for unless the operator says.
+pub const INVITE_DAYS: u32 = 14;
+
 /// What a link led to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
@@ -629,6 +724,13 @@ pub enum NodeError {
     /// not a music server, or runs software from before catalogues.
     #[error("that server answers, and lists no music")]
     NoCatalogue,
+    /// This app does not run that server: it never paired as its
+    /// operator, or the operators were reset on the server.
+    #[error("this app does not run that server")]
+    NotOperator,
+    /// The invite is unknown, used, revoked or out of time.
+    #[error("that invite cannot be used")]
+    BadInvite,
     /// The text is not a link to music (`docs/spec/links.md`).
     #[error("that is not a Supersonic link: {message}")]
     NotALink {
@@ -796,6 +898,33 @@ pub trait Node: Send {
     /// Stops following a server. What this device holds of its music
     /// stays, like anything held.
     fn remove_server(&mut self, id: &str) -> Result<(), NodeError>;
+
+    /// The servers this app runs.
+    fn operated_servers(&self) -> Vec<OperatedServer>;
+    /// Becomes the operator of the server at `address` (its link, or
+    /// the address it printed) with the code it printed.
+    fn pair_operator(&mut self, address: &str, code: &str) -> Result<OperatedServer, NodeError>;
+    /// Asks a server this app runs how it is.
+    fn operator_overview(&self, server_id: &str) -> Result<OperatorOverview, NodeError>;
+    /// Sets what the server says of itself.
+    fn set_server_profile(
+        &mut self,
+        server_id: &str,
+        profile: ServerProfileInput,
+    ) -> Result<OperatorOverview, NodeError>;
+    /// Makes an invite for one artist, good for `days`.
+    fn create_invite(
+        &mut self,
+        server_id: &str,
+        note: &str,
+        days: u32,
+    ) -> Result<NewInvite, NodeError>;
+    /// Voids an invite nobody used.
+    fn revoke_invite(
+        &mut self,
+        server_id: &str,
+        invite_id: &str,
+    ) -> Result<OperatorOverview, NodeError>;
 
     /// The quality music is played and kept in.
     fn quality(&self) -> Quality;

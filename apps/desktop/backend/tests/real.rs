@@ -428,3 +428,147 @@ fn over_the_storage_limit_what_went_unplayed_longest_goes_first() {
     drop(app);
     runtime.block_on(server.shutdown());
 }
+
+#[test]
+fn an_app_runs_a_server_as_its_operator_and_invites_an_artist() {
+    use supersonic_core::link::InviteLink;
+    use supersonic_desktop_backend::contract::{NodeError, ServerProfileInput};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = TestClock::at(now);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let artist = artist_id(ARTIST_SEED);
+    let (server, device) = runtime.block_on(async {
+        let device = open(&tmp.path().join("device"), &clock).await;
+        add_artist(&device, ARTIST_SEED).await;
+        let mut record = device.artist(&artist).unwrap();
+        advance(
+            &mut record,
+            &SecretKey::from_seed(ARTIST_SEED),
+            now - 90_000,
+            |_| {},
+        );
+        device.adopt_artist(&record).await.unwrap();
+        (open(&tmp.path().join("server"), &clock).await, device)
+    });
+    let port = server.addr().direct()[0].port();
+    let key = server.addr().id();
+    let link = format!("https://127.0.0.1/s/{key}?udp={port}");
+    // As the server prints its address: the key, and where it is.
+    let printed = format!("{key}@127.0.0.1:{port}");
+
+    let app_dir = tmp.path().join("app");
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    assert!(app.operated_servers().is_empty());
+    assert_eq!(
+        app.operator_overview(&key.to_string()),
+        Err(NodeError::NotOperator)
+    );
+
+    // A wrong code, then the right one, by the printed address.
+    let code = server.offer_operator();
+    assert_eq!(
+        app.pair_operator(&printed, "AAAA-AAAA-AAAA"),
+        Err(NodeError::PairingRejected)
+    );
+    assert!(app.operated_servers().is_empty());
+    assert!(matches!(
+        app.pair_operator("not an address", &code),
+        Err(NodeError::NotALink { .. })
+    ));
+    let paired = app.pair_operator(&printed, &code).unwrap();
+    assert_eq!(paired.id, key.to_string());
+    assert_eq!(paired.address, "127.0.0.1");
+    assert_eq!(paired.link, link);
+    assert_eq!(app.operated_servers(), vec![paired.clone()]);
+
+    // The server as it is: no name, nobody hosted, no invites.
+    let id = paired.id.clone();
+    let overview = app.operator_overview(&id).unwrap();
+    assert_eq!(
+        (overview.name.as_str(), overview.contact.as_str()),
+        ("", "")
+    );
+    assert!(overview.artists.is_empty() && overview.invites.is_empty());
+
+    // What it says of itself; a contact that is none is refused here.
+    let profile = |contact: &str| ServerProfileInput {
+        name: "TEST Server".to_owned(),
+        description: "For tests.".to_owned(),
+        contact: contact.to_owned(),
+    };
+    assert!(matches!(
+        app.set_server_profile(&id, profile("nobody")),
+        Err(NodeError::Invalid { .. })
+    ));
+    let overview = app
+        .set_server_profile(&id, profile("notices@example.org"))
+        .unwrap();
+    assert_eq!(overview.name, "TEST Server");
+    assert_eq!(overview.contact, "notices@example.org");
+    assert_eq!(
+        server.server_profile().unwrap().contact,
+        "mailto:notices@example.org"
+    );
+
+    // An invite, as a link the artist's device can use.
+    let invite = app.create_invite(&id, "TEST friend", 14).unwrap();
+    assert!(
+        invite.link.starts_with(&format!("{link}#invite=")),
+        "{}",
+        invite.link
+    );
+    let overview = app.operator_overview(&id).unwrap();
+    assert_eq!(overview.invites.len(), 1);
+    assert_eq!(overview.invites[0].id, invite.id);
+    assert_eq!(overview.invites[0].note, "TEST friend");
+    assert!(!overview.invites[0].lapsed && overview.invites[0].used_by.is_none());
+    let parsed: InviteLink = invite.link.parse().unwrap();
+    runtime.block_on(async {
+        device
+            .redeem_invite(&server.addr(), &parsed.token, artist)
+            .await
+            .unwrap();
+        server.process_origin_work().await.unwrap();
+    });
+    let overview = app.operator_overview(&id).unwrap();
+    assert_eq!(overview.invites[0].used_by, Some(artist.to_string()));
+    assert_eq!(overview.artists.len(), 1);
+    assert_eq!(overview.artists[0].artist_id, artist.to_string());
+    assert!(!overview.artists[0].name.is_empty());
+    // A used one cannot be revoked; an open one can.
+    assert_eq!(
+        app.revoke_invite(&id, &invite.id),
+        Err(NodeError::BadInvite)
+    );
+    assert_eq!(app.revoke_invite(&id, "zz"), Err(NodeError::BadInvite));
+    let second = app.create_invite(&id, "", 1).unwrap();
+    let overview = app.revoke_invite(&id, &second.id).unwrap();
+    assert_eq!(overview.invites.len(), 1);
+    // And the server's page, as any listener sees it, carries the name.
+    let Ok(Opened::Server(seen)) = app.open_link(&link) else {
+        panic!("the server's link did not open");
+    };
+    assert_eq!(seen.summary.name, "TEST Server");
+    assert_eq!(seen.contact.as_deref(), Some("mailto:notices@example.org"));
+
+    // After a restart the app still runs it, with the same key.
+    drop(app);
+    let app = RealNode::open_with(app_dir, false).unwrap();
+    assert_eq!(app.operated_servers(), vec![paired]);
+    assert_eq!(app.operator_overview(&id).unwrap().name, "TEST Server");
+
+    // Reset on the server: the app is told so in words it can show.
+    server.reset_operators().unwrap();
+    assert_eq!(app.operator_overview(&id), Err(NodeError::NotOperator));
+
+    drop(app);
+    runtime.block_on(async {
+        device.shutdown().await;
+        server.shutdown().await;
+    });
+}

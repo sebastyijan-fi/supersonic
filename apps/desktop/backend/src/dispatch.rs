@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contract::{Node, NodeError, Problem, Severity};
 
 /// Every command, by name.
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 49] = [
     "get_library",
     "get_release",
     "get_artist",
@@ -50,6 +50,12 @@ pub const COMMANDS: [&str; 43] = [
     "get_servers",
     "get_server",
     "remove_server",
+    "get_operated_servers",
+    "pair_operator",
+    "get_operator_overview",
+    "set_server_profile",
+    "create_invite",
+    "revoke_invite",
     "get_quality",
     "set_quality",
     "get_identity",
@@ -115,6 +121,24 @@ pub fn dispatch(node: &mut dyn Node, command: &str, args: &Value) -> Result<Valu
         "get_servers" => out(node.servers()),
         "get_server" => out(node.server(&arg::<String>(args, "id")?)?),
         "remove_server" => out(node.remove_server(&arg::<String>(args, "id")?)?),
+        "get_operated_servers" => out(node.operated_servers()),
+        "pair_operator" => out(node.pair_operator(
+            &arg::<String>(args, "address")?,
+            &arg::<String>(args, "code")?,
+        )?),
+        "get_operator_overview" => out(node.operator_overview(&arg::<String>(args, "serverId")?)?),
+        "set_server_profile" => {
+            out(node.set_server_profile(&arg::<String>(args, "serverId")?, arg(args, "profile")?)?)
+        }
+        "create_invite" => out(node.create_invite(
+            &arg::<String>(args, "serverId")?,
+            &arg::<String>(args, "note")?,
+            arg(args, "days")?,
+        )?),
+        "revoke_invite" => out(node.revoke_invite(
+            &arg::<String>(args, "serverId")?,
+            &arg::<String>(args, "inviteId")?,
+        )?),
         "get_quality" => out(node.quality()),
         "set_quality" => out(node.set_quality(arg(args, "quality")?)),
         "get_identity" => out(node.identity()),

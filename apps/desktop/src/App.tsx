@@ -20,6 +20,7 @@ import { Publish } from "./screens/Publish";
 import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
 import { FrontPage } from "./screens/FrontPage";
+import { Operate } from "./screens/Operate";
 import { Search } from "./screens/Search";
 import { Sharing } from "./screens/Sharing";
 
@@ -36,6 +37,7 @@ const STUDIO: Item[] = [
   { route: { name: "server" }, label: "Your server" },
   { route: { name: "identity" }, label: "Backup words" },
 ];
+const HOST: Item[] = [{ route: { name: "operate" }, label: "Run a server" }];
 const PAUSED = {
   quietHours: "Sharing paused · quiet hours",
   notOnWifi: "Sharing paused · not on Wi-Fi",
@@ -46,6 +48,8 @@ function Screen(props: { route: Route }) {
   switch (props.route.name) {
     case "front":
       return <FrontPage />;
+    case "operate":
+      return <Operate />;
     case "library":
       return <Library />;
     case "artists":
@@ -176,6 +180,9 @@ function Shell() {
           // app asks of everyone.
           <a href={href({ name: "identity" })}>Release your own music</a>
         )}
+        <hr />
+        <div className="label">Host</div>
+        <Links items={HOST} current={route} />
         <SharingBox />
       </nav>
       <main className="content">

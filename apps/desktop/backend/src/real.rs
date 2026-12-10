@@ -19,8 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use supersonic_core::chunk::CHUNK_SIZE;
 use supersonic_core::copy::CopyState;
 use supersonic_core::feed::Catalogue;
-use supersonic_core::link::{Link, OriginLink};
+use supersonic_core::link::{InviteLink, Link, OriginLink};
 use supersonic_core::manifest::SignedManifest;
+use supersonic_core::operator;
 use supersonic_core::playback::Timeline;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseKey};
 use supersonic_net::{PeerAddr, Reachability};
@@ -75,6 +76,72 @@ fn release_key(id: &str) -> Option<ReleaseKey> {
     })
 }
 
+/// Where a server's node is: the link's host, looked up now.
+fn addr_of(link: &OriginLink) -> Result<PeerAddr, NodeError> {
+    let host = link.host.trim_matches(|c| c == '[' || c == ']');
+    let found = (host, link.udp_port)
+        .to_socket_addrs()
+        .map_err(|_| NodeError::OriginOffline)?
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        return Err(NodeError::OriginOffline);
+    }
+    Ok(PeerAddr::new(link.key, found, Vec::new()))
+}
+
+/// A server as its operator names it: its link, or the address the
+/// server printed (`<key>@<ip>:<port>`).
+fn server_from(text: &str) -> Result<OriginLink, NodeError> {
+    let text = text.trim();
+    if let Ok(link) = text.parse::<Link>() {
+        return Ok(link.origin().clone());
+    }
+    let not_one = || NodeError::NotALink {
+        message: "give the server's link, or the address it printed".to_owned(),
+    };
+    let addr: PeerAddr = text.parse().map_err(|_| not_one())?;
+    let at = addr.direct().first().ok_or_else(not_one)?;
+    Ok(OriginLink {
+        host: match at.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        },
+        https_port: None,
+        key: addr.id(),
+        udp_port: at.port(),
+    })
+}
+
+/// What a server's refusal, or its silence, is to the person.
+fn operator_error(error: PeerError) -> NodeError {
+    match error {
+        PeerError::ServerRefused(why) => match why {
+            operator::Refusal::NotOperator => NodeError::NotOperator,
+            operator::Refusal::BadCode => NodeError::PairingRejected,
+            operator::Refusal::BadInvite => NodeError::BadInvite,
+            operator::Refusal::Invalid => NodeError::Busy {
+                what: "the server did not accept that".to_owned(),
+            },
+            operator::Refusal::Busy => NodeError::Busy {
+                what: "the server has too many of those, or too much to do".to_owned(),
+            },
+        },
+        _ => NodeError::OriginOffline,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn operated_server(link: &OriginLink) -> OperatedServer {
+    OperatedServer {
+        id: link.key.to_string(),
+        address: link.host.clone(),
+        link: Link::Origin(link.clone()).to_string(),
+    }
+}
+
 /// A server this device knows: followed, or only looked at.
 #[derive(Clone)]
 struct Server {
@@ -91,15 +158,7 @@ impl Server {
 
     /// Where its node is: the link's host, looked up now.
     fn addr(&self) -> Result<PeerAddr, NodeError> {
-        let host = self.link.host.trim_matches(|c| c == '[' || c == ']');
-        let found = (host, self.link.udp_port)
-            .to_socket_addrs()
-            .map_err(|_| NodeError::OriginOffline)?
-            .collect::<Vec<_>>();
-        if found.is_empty() {
-            return Err(NodeError::OriginOffline);
-        }
-        Ok(PeerAddr::new(self.link.key, found, Vec::new()))
+        addr_of(&self.link)
     }
 
     fn summary(&self) -> ServerSummary {
@@ -797,6 +856,40 @@ impl RealNode {
             tokio::time::timeout(PATIENCE, work)
                 .await
                 .unwrap_or(Err(NodeError::OriginOffline))
+        })
+    }
+
+    /// The servers this app runs, as written down when it paired.
+    fn operated(&self) -> Vec<OriginLink> {
+        std::fs::read_to_string(self.common.data_dir.join("operated"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| match line.trim().parse::<Link>() {
+                Ok(Link::Origin(link)) => Some(link),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn operated_link(&self, server_id: &str) -> Result<OriginLink, NodeError> {
+        self.operated()
+            .into_iter()
+            .find(|link| link.key.to_string() == server_id)
+            .ok_or(NodeError::NotOperator)
+    }
+
+    fn ask_operated(
+        &self,
+        link: &OriginLink,
+        request: operator::Request,
+    ) -> Result<operator::Answer, NodeError> {
+        let addr = addr_of(link)?;
+        self.wait(async {
+            self.common
+                .peer
+                .ask_server(&addr, request)
+                .await
+                .map_err(operator_error)
         })
     }
 
@@ -1633,6 +1726,183 @@ impl Node for RealNode {
         }
         self.events.push(NodeEvent::LibraryChanged);
         self.set_pinned(artist_id, false)
+    }
+
+    fn operated_servers(&self) -> Vec<OperatedServer> {
+        self.operated().iter().map(operated_server).collect()
+    }
+
+    fn pair_operator(&mut self, address: &str, code: &str) -> Result<OperatedServer, NodeError> {
+        let link = server_from(address)?;
+        let addr = addr_of(&link)?;
+        self.wait(async {
+            self.common
+                .peer
+                .pair_operator(&addr, code)
+                .await
+                .map_err(operator_error)
+        })?;
+        let mut links = self.operated();
+        links.retain(|known| known.key != link.key);
+        links.push(link.clone());
+        let text: String = links
+            .iter()
+            .map(|link| format!("{}\n", Link::Origin(link.clone())))
+            .collect();
+        std::fs::write(self.common.data_dir.join("operated"), text).map_err(|error| {
+            NodeError::Busy {
+                what: format!("the server could not be written down: {error}"),
+            }
+        })?;
+        Ok(operated_server(&link))
+    }
+
+    fn operator_overview(&self, server_id: &str) -> Result<OperatorOverview, NodeError> {
+        let link = self.operated_link(server_id)?;
+        let overview = self.ask_operated(&link, operator::Request::Overview)?;
+        let invites = self.ask_operated(&link, operator::Request::Invites)?;
+        let (operator::Answer::Overview(overview), operator::Answer::Invites(invites)) =
+            (overview, invites)
+        else {
+            return Err(NodeError::OriginOffline);
+        };
+        let mut invites: Vec<ServerInvite> = invites
+            .into_iter()
+            .map(|invite| ServerInvite {
+                id: hex(&invite.id),
+                note: invite.note,
+                expires_at: invite.expires_at.0,
+                lapsed: invite.redeemed_by.is_none() && invite.expires_at <= overview.now,
+                used_by: invite.redeemed_by.map(|artist| artist.to_string()),
+            })
+            .collect();
+        // Open ones first, the soonest to lapse on top; then used; then
+        // lapsed.
+        invites.sort_by_key(|invite| (invite.used_by.is_some(), invite.lapsed, invite.expires_at));
+        let profile = overview
+            .profile
+            .unwrap_or(supersonic_core::feed::ServerProfile {
+                name: String::new(),
+                description: String::new(),
+                contact: String::new(),
+            });
+        Ok(OperatorOverview {
+            server: operated_server(&link),
+            name: profile.name,
+            description: profile.description,
+            contact: profile
+                .contact
+                .strip_prefix("mailto:")
+                .unwrap_or(&profile.contact)
+                .to_owned(),
+            version: overview.version,
+            up_secs: overview.now.0.saturating_sub(overview.started_at.0),
+            artists: overview
+                .artists
+                .into_iter()
+                .map(|artist| HostedArtist {
+                    artist_id: artist.artist.to_string(),
+                    name: artist.name,
+                    release_count: artist.releases.min(u64::from(u32::MAX)) as u32,
+                    complete_count: artist.complete.min(u64::from(u32::MAX)) as u32,
+                    bytes: artist.bytes,
+                })
+                .collect(),
+            invites,
+        })
+    }
+
+    fn set_server_profile(
+        &mut self,
+        server_id: &str,
+        profile: ServerProfileInput,
+    ) -> Result<OperatorOverview, NodeError> {
+        let link = self.operated_link(server_id)?;
+        let mut problems = Vec::new();
+        let contact = supersonic_core::feed::contact_from(&profile.contact);
+        if contact.is_none() {
+            problems.push(Problem {
+                field: "contact".to_owned(),
+                message: "An email address, or a web address that begins with https://.".to_owned(),
+                severity: Severity::Error,
+            });
+        }
+        let profile = supersonic_core::feed::ServerProfile {
+            name: profile.name.trim().to_owned(),
+            description: profile.description.trim().to_owned(),
+            contact: contact.unwrap_or_else(|| "https://invalid.example".to_owned()),
+        };
+        if !profile.valid() && problems.is_empty() {
+            problems.push(Problem {
+                field: "name".to_owned(),
+                message: "A name of one line, and a description of at most 1,000 characters."
+                    .to_owned(),
+                severity: Severity::Error,
+            });
+        }
+        if !problems.is_empty() {
+            return Err(NodeError::Invalid { problems });
+        }
+        self.ask_operated(&link, operator::Request::SetProfile(profile))?;
+        self.operator_overview(server_id)
+    }
+
+    fn create_invite(
+        &mut self,
+        server_id: &str,
+        note: &str,
+        days: u32,
+    ) -> Result<NewInvite, NodeError> {
+        let link = self.operated_link(server_id)?;
+        let note: String = note.trim().chars().filter(|c| !c.is_control()).collect();
+        if note.len() > operator::MAX_NOTE_BYTES {
+            return Err(NodeError::Invalid {
+                problems: vec![Problem {
+                    field: "note".to_owned(),
+                    message: "The note is too long.".to_owned(),
+                    severity: Severity::Error,
+                }],
+            });
+        }
+        let days = u64::from(days.clamp(1, 90));
+        let request = operator::Request::CreateInvite {
+            note,
+            quota_bytes: 0,
+            ttl_secs: days * 24 * 60 * 60,
+        };
+        let operator::Answer::Invite { token, expires_at } = self.ask_operated(&link, request)?
+        else {
+            return Err(NodeError::OriginOffline);
+        };
+        Ok(NewInvite {
+            id: hex(&operator::invite_id(&token)),
+            link: InviteLink {
+                origin: link,
+                token,
+            }
+            .to_string(),
+            expires_at: expires_at.0,
+        })
+    }
+
+    fn revoke_invite(
+        &mut self,
+        server_id: &str,
+        invite_id: &str,
+    ) -> Result<OperatorOverview, NodeError> {
+        let link = self.operated_link(server_id)?;
+        let id: Option<operator::InviteId> = (invite_id.len() == 16)
+            .then(|| {
+                (0..16)
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(invite_id.get(at..at + 2)?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()
+            })
+            .flatten()
+            .and_then(|bytes| bytes.try_into().ok());
+        let id = id.ok_or(NodeError::BadInvite)?;
+        self.ask_operated(&link, operator::Request::RevokeInvite { id })?;
+        self.operator_overview(server_id)
     }
 
     fn quality(&self) -> Quality {

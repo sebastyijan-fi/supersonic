@@ -229,6 +229,15 @@ pub enum NodeError {
     /// An origin refused, or its answer made no sense.
     #[error("the origin refused: {0}")]
     OriginRefused(String),
+    /// A server said no to its operator's app, or to an invite.
+    #[error("the server refused: {}", match .0 {
+        operator::Refusal::NotOperator => "this app does not run that server",
+        operator::Refusal::BadCode => "the code is wrong, used or out of time",
+        operator::Refusal::Invalid => "what was sent does not check out",
+        operator::Refusal::Busy => "the server has too much of that, or too much to do",
+        operator::Refusal::BadInvite => "the invite is unknown, used, revoked or out of time",
+    })]
+    ServerRefused(operator::Refusal),
     /// The release has no rendition at that bitrate.
     #[error("the release has no {0} bit/s rendition for every track")]
     NoSuchBitrate(u32),
@@ -1306,18 +1315,7 @@ impl<T: BlobTransport> Node<T> {
         let answer = operator::Answer::decode(&answer)
             .map_err(|_| NodeError::OriginRefused("its answer is not one".into()))?;
         match answer {
-            operator::Answer::Refused(why) => Err(NodeError::OriginRefused(
-                match why {
-                    operator::Refusal::NotOperator => "this app does not run that server",
-                    operator::Refusal::BadCode => "the code is wrong, used or out of time",
-                    operator::Refusal::Invalid => "what was sent does not check out",
-                    operator::Refusal::Busy => "the server has too much of that, or too much to do",
-                    operator::Refusal::BadInvite => {
-                        "the invite is unknown, used, revoked or out of time"
-                    }
-                }
-                .into(),
-            )),
+            operator::Answer::Refused(why) => Err(NodeError::ServerRefused(why)),
             answer => Ok(answer),
         }
     }

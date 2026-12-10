@@ -83,6 +83,18 @@ export const commands = {
 	getServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerDetails_Serialize>("get_server", { id }, options),
 	/**  Stops following a server. */
 	removeServer: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_server", { id }, options),
+	/**  The servers this app runs. */
+	getOperatedServers: (options?: InvokeOptions) => __TAURI_INVOKE<OperatedServer[]>("get_operated_servers", undefined, options),
+	/**  Becomes a server's operator, with the code it printed. */
+	pairOperator: (address: string, code: string, options?: InvokeOptions) => __TAURI_INVOKE<OperatedServer>("pair_operator", { address, code }, options),
+	/**  Asks a server this app runs how it is. */
+	getOperatorOverview: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<OperatorOverview_Serialize>("get_operator_overview", { serverId }, options),
+	/**  Sets what the server says of itself. */
+	setServerProfile: (serverId: string, profile: ServerProfileInput, options?: InvokeOptions) => __TAURI_INVOKE<OperatorOverview_Serialize>("set_server_profile", { serverId, profile }, options),
+	/**  Makes an invite for one artist. */
+	createInvite: (serverId: string, note: string, days: number, options?: InvokeOptions) => __TAURI_INVOKE<NewInvite>("create_invite", { serverId, note, days }, options),
+	/**  Voids an invite nobody used. */
+	revokeInvite: (serverId: string, inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<OperatorOverview_Serialize>("revoke_invite", { serverId, inviteId }, options),
 	/**  The quality music is played and kept in. */
 	getQuality: (options?: InvokeOptions) => __TAURI_INVOKE<Quality>("get_quality", undefined, options),
 	/**  Changes it, from the next track started. */
@@ -285,6 +297,20 @@ export type Held =
 /**  All of it. */
 "complete";
 
+/**  An artist a server hosts, as its operator sees them. */
+export type HostedArtist = {
+	/**  Who. */
+	artistId: string,
+	/**  Their name; empty if the server holds no profile of theirs yet. */
+	name: string,
+	/**  How many releases of theirs the server knows. */
+	releaseCount: number,
+	/**  How many of those it holds whole. */
+	completeCount: number,
+	/**  The bytes those whole ones come to. */
+	bytes: number,
+};
+
 /**  The user's artist identity, if there is one. */
 export type IdentityStatus = IdentityStatus_Serialize | IdentityStatus_Deserialize;
 
@@ -373,6 +399,19 @@ export type Library_Serialize = {
 	recentReleases: ReleaseSummary_Serialize[],
 };
 
+/**
+ *  An invite just made. The link is a secret until used, and is told
+ *  once: the server keeps no copy.
+ */
+export type NewInvite = {
+	/**  What names it in the list. */
+	id: string,
+	/**  The link to hand to the artist. */
+	link: string,
+	/**  Until when it can be used, in seconds since 1970. */
+	expiresAt: number,
+};
+
 /**  Why a command failed. */
 export type NodeError = 
 /**  There is no such release, artist or draft. */
@@ -408,6 +447,13 @@ what: string } |
  *  not a music server, or runs software from before catalogues.
  */
 { kind: "noCatalogue" } | 
+/**
+ *  This app does not run that server: it never paired as its
+ *  operator, or the operators were reset on the server.
+ */
+{ kind: "notOperator" } | 
+/**  The invite is unknown, used, revoked or out of time. */
+{ kind: "badInvite" } | 
 /**  The text is not a link to music (`docs/spec/links.md`). */
 { kind: "notALink"; 
 /**  Why, in words for the person who pasted it. */
@@ -505,6 +551,65 @@ export type Opened_Serialize =
 { type: "release"; data: string } | 
 /**  A server and what it lists. Nothing is kept until `add_server`. */
 { type: "server"; data: ServerDetails_Serialize };
+
+/**  A server this app runs, as its operator. */
+export type OperatedServer = {
+	/**  Its network key. */
+	id: string,
+	/**  Where it is: the host or address it was paired at. */
+	address: string,
+	/**  Its link: what listeners are given. */
+	link: string,
+};
+
+/**  A server, as it answers its operator. Asked of the server each time. */
+export type OperatorOverview = OperatorOverview_Serialize | OperatorOverview_Deserialize;
+
+/**  A server, as it answers its operator. Asked of the server each time. */
+export type OperatorOverview_Deserialize = {
+	/**  Which server. */
+	server: OperatedServer,
+	/**  What it calls itself. Empty until set. */
+	name: string,
+	/**  What it says of itself. */
+	description: string,
+	/**
+	 *  Its contact for notices as text, without `mailto:`. Empty until
+	 *  set: no index lists the server until then.
+	 */
+	contact: string,
+	/**  The version of its software. */
+	version: string,
+	/**  How long it has been up, in seconds. */
+	upSecs: number,
+	/**  Whom it hosts. */
+	artists: HostedArtist[],
+	/**  Its invites, open ones first. */
+	invites: ServerInvite_Deserialize[],
+};
+
+/**  A server, as it answers its operator. Asked of the server each time. */
+export type OperatorOverview_Serialize = {
+	/**  Which server. */
+	server: OperatedServer,
+	/**  What it calls itself. Empty until set. */
+	name: string,
+	/**  What it says of itself. */
+	description: string,
+	/**
+	 *  Its contact for notices as text, without `mailto:`. Empty until
+	 *  set: no index lists the server until then.
+	 */
+	contact: string,
+	/**  The version of its software. */
+	version: string,
+	/**  How long it has been up, in seconds. */
+	upSecs: number,
+	/**  Whom it hosts. */
+	artists: HostedArtist[],
+	/**  Its invites, open ones first. */
+	invites: ServerInvite_Serialize[],
+};
 
 /**  The artist's own server. */
 export type OriginStatus = OriginStatus_Serialize | OriginStatus_Deserialize;
@@ -916,6 +1021,47 @@ export type ServerDetails_Serialize = {
 	 *  `https://` URL, as text. `None` if it gives none.
 	 */
 	contact: string | null,
+};
+
+/**  An invite to publish on a server, as its operator sees it. */
+export type ServerInvite = ServerInvite_Serialize | ServerInvite_Deserialize;
+
+/**  An invite to publish on a server, as its operator sees it. */
+export type ServerInvite_Deserialize = {
+	/**  What names it: 16 hex digits. Not the secret. */
+	id: string,
+	/**  The operator's note: whom it is for. */
+	note: string,
+	/**  Until when it can be used, in seconds since 1970. */
+	expiresAt: number,
+	/**  Whether its time is up, by the server's clock. */
+	lapsed: boolean,
+	/**  The artist who used it, once somebody has. */
+	usedBy?: string | null,
+};
+
+/**  An invite to publish on a server, as its operator sees it. */
+export type ServerInvite_Serialize = {
+	/**  What names it: 16 hex digits. Not the secret. */
+	id: string,
+	/**  The operator's note: whom it is for. */
+	note: string,
+	/**  Until when it can be used, in seconds since 1970. */
+	expiresAt: number,
+	/**  Whether its time is up, by the server's clock. */
+	lapsed: boolean,
+	/**  The artist who used it, once somebody has. */
+	usedBy: string | null,
+};
+
+/**  What an operator says the server is. */
+export type ServerProfileInput = {
+	/**  What it is called. */
+	name: string,
+	/**  A few words about it. May be empty. */
+	description: string,
+	/**  Where notices go: an email address or an `https://` URL. PUBLIC. */
+	contact: string,
 };
 
 /**  A server (an origin) and what it lists, in short. */

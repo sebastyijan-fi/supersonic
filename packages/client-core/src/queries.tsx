@@ -12,7 +12,7 @@ import { useStore } from "zustand";
 
 import type { NodeClient } from "./client";
 import { createNodeStore, type NodeState, type NodeStore } from "./store";
-import type { NodeEvent, Quality, SharingLimits } from "./types";
+import type { NodeEvent, Quality, ServerProfileInput, SharingLimits } from "./types";
 
 export const keys = {
   library: ["library"] as const,
@@ -21,6 +21,8 @@ export const keys = {
   origin: ["origin"] as const,
   limits: ["sharing", "limits"] as const,
   quality: ["quality"] as const,
+  operated: ["operated"] as const,
+  overview: (serverId: string) => ["operated", serverId] as const,
   usage: ["sharing", "usage"] as const,
   identity: ["identity"] as const,
   /** A music server, by its link. */
@@ -310,6 +312,62 @@ export function useSetSharingLimits() {
   return useMutation({
     mutationFn: (limits: SharingLimits) => node.setSharingLimits(limits),
     onSuccess: (limits) => queries.setQueryData(keys.limits, limits),
+  });
+}
+
+/** The servers this app runs. */
+export function useOperatedServers() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.operated, queryFn: () => node.getOperatedServers() });
+}
+
+export function usePairOperator() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { address: string; code: string }) =>
+      node.pairOperator(input.address, input.code),
+    onSuccess: () => queries.invalidateQueries({ queryKey: keys.operated }),
+  });
+}
+
+/** How a server this app runs is doing: asked of the server, and asked
+ * again every half minute while it is on screen. */
+export function useOperatorOverview(serverId: string) {
+  const node = useNode();
+  return useQuery({
+    queryKey: keys.overview(serverId),
+    queryFn: () => node.getOperatorOverview(serverId),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+export function useSetServerProfile(serverId: string) {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (profile: ServerProfileInput) => node.setServerProfile(serverId, profile),
+    onSuccess: (overview) => queries.setQueryData(keys.overview(serverId), overview),
+  });
+}
+
+export function useCreateInvite(serverId: string) {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { note: string; days: number }) =>
+      node.createInvite(serverId, input.note, input.days),
+    onSuccess: () => queries.invalidateQueries({ queryKey: keys.overview(serverId) }),
+  });
+}
+
+export function useRevokeInvite(serverId: string) {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (inviteId: string) => node.revokeInvite(serverId, inviteId),
+    onSuccess: (overview) => queries.setQueryData(keys.overview(serverId), overview),
   });
 }
 

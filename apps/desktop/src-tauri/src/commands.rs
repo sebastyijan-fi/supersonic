@@ -378,6 +378,79 @@ pub fn remove_server(
     with(&app, &shared, |node| node.remove_server(&id))
 }
 
+/// The servers this app runs.
+#[tauri::command]
+#[specta::specta]
+pub fn get_operated_servers(app: AppHandle, shared: State<'_, Shared>) -> Vec<OperatedServer> {
+    with(&app, &shared, |node| node.operated_servers())
+}
+
+/// Becomes a server's operator, with the code it printed.
+#[tauri::command]
+#[specta::specta]
+pub fn pair_operator(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    address: String,
+    code: String,
+) -> Result<OperatedServer, NodeError> {
+    with(&app, &shared, |node| node.pair_operator(&address, &code))
+}
+
+/// Asks a server this app runs how it is.
+#[tauri::command]
+#[specta::specta]
+pub fn get_operator_overview(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    server_id: String,
+) -> Result<OperatorOverview, NodeError> {
+    with(&app, &shared, |node| node.operator_overview(&server_id))
+}
+
+/// Sets what the server says of itself.
+#[tauri::command]
+#[specta::specta]
+pub fn set_server_profile(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    server_id: String,
+    profile: ServerProfileInput,
+) -> Result<OperatorOverview, NodeError> {
+    with(&app, &shared, |node| {
+        node.set_server_profile(&server_id, profile)
+    })
+}
+
+/// Makes an invite for one artist.
+#[tauri::command]
+#[specta::specta]
+pub fn create_invite(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    server_id: String,
+    note: String,
+    days: u32,
+) -> Result<NewInvite, NodeError> {
+    with(&app, &shared, |node| {
+        node.create_invite(&server_id, &note, days)
+    })
+}
+
+/// Voids an invite nobody used.
+#[tauri::command]
+#[specta::specta]
+pub fn revoke_invite(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    server_id: String,
+    invite_id: String,
+) -> Result<OperatorOverview, NodeError> {
+    with(&app, &shared, |node| {
+        node.revoke_invite(&server_id, &invite_id)
+    })
+}
+
 /// The quality music is played and kept in.
 #[tauri::command]
 #[specta::specta]

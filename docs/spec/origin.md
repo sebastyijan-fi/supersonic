@@ -189,8 +189,11 @@ hosts, and says where a notice can be sent.
   the first two also from `SUPERSONIC_SERVER_NAME` and
   `SUPERSONIC_CONTACT` in the service's environment. The contact is an
   email address or an `https://` URL; an address given bare is stored
-  as `mailto:`. What is given replaces what was kept (the file
+  as `mailto:`. A flag replaces what was kept (the file
   `server-profile` in the data directory); what is not given stays.
+  The environment counts only while nothing is kept: it is what the
+  installer was told, and what the operator has set from the app since
+  is not undone by a restart.
 - With a name and a contact, both are in the catalogue
   ([`feeds.md`](feeds.md), section 3a). Without, the origin pairs,
   receives, serves and lists as before, says at start that no index

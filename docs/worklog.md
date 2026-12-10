@@ -1261,3 +1261,17 @@ it with the protocol instead of a shortcut.
   serve it until its own clock gets there. **Not built:** release
   note (a new signed field: needs the architect), cancelling a
   publish, status per server beyond "your server holds N releases".
+- **Installer, for the operator flow:** `deploy/install.sh` works down
+  a pipe (fetches its service files from the same release, checked),
+  asks the server's name and contact, and ends by printing the server
+  address and the operator code for the app; `supersonic-operator-reset`
+  on the server. If a release key is set (`RELEASE_KEY` in the script)
+  the installer and the daily update verify `SHA256SUMS.minisig` with
+  minisign and refuse otherwise. `supersonic origin` prints the
+  server's link. The name and contact from the installer count only
+  until the server has a profile, so that a restart does not undo what
+  the operator set from the app. **Run only against stand-ins for
+  systemd in a local container; the signature path has not been run at
+  all** (no key, no minisign here). **Deferred** as not serving the
+  goal of walking the loop: default-deny firewall, SSH key-only,
+  unattended upgrades, swap, free-disk floor, traffic cap.

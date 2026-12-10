@@ -463,6 +463,24 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 }
 
 /// What `origin` prints so that an app can become the operator.
+/// The server's link, as people are given it: where it is and its key.
+/// `None` if the node has no address to be reached at.
+fn server_link(node: &Node) -> Option<String> {
+    use supersonic_core::link::{Link, OriginLink};
+    let addr = node.addr();
+    let at = addr.direct().first()?;
+    let origin = OriginLink {
+        host: match at.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        },
+        https_port: None,
+        key: addr.id(),
+        udp_port: at.port(),
+    };
+    Some(Link::Origin(origin).to_string())
+}
+
 fn print_operator_code(node: &Node) {
     println!("to run this server from the app (Run a server, Pair as operator):");
     println!("  address  {}", node.addr());
@@ -1205,14 +1223,22 @@ async fn main() -> Result<()> {
             } => {
                 println!("origin at:");
                 println!("  {}", node.addr());
+                if let Some(link) = server_link(&node) {
+                    println!("  link     {link}");
+                }
                 // What the server says of itself: as given now, over
                 // what was kept.
+                // A flag always counts. The environment (what the
+                // installer was told) only until something is kept:
+                // what the operator set from the app since is not
+                // undone by a restart.
+                let kept = node.server_profile();
+                let first = kept.is_none();
                 let given = |flag: &Option<String>, variable: &str| {
                     flag.clone()
-                        .or_else(|| std::env::var(variable).ok())
+                        .or_else(|| std::env::var(variable).ok().filter(|_| first))
                         .filter(|text| !text.trim().is_empty())
                 };
-                let kept = node.server_profile();
                 let name = given(name, "SUPERSONIC_SERVER_NAME")
                     .or(kept.as_ref().map(|profile| profile.name.clone()));
                 let contact = match given(contact, "SUPERSONIC_CONTACT") {

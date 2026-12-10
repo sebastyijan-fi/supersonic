@@ -3,9 +3,11 @@
 # supersonic, if it is not the one installed, and restarts the origin.
 # Run daily by supersonic-update.timer; safe to run by hand, as root.
 #
-# What this trusts: GitHub, over TLS. The binary is checked against the
-# SHA256SUMS file of the same release, which catches a damaged download,
-# not a compromised repository. Releases are not signed yet.
+# What this trusts: the release key in /etc/supersonic/release.pub, if
+# the installer put one there: the release's SHA256SUMS must be signed
+# with it (minisign), and the binary must match the list. Without that
+# file it trusts GitHub, over TLS, and the checksum catches a damaged
+# download only, not a compromised repository.
 set -eu
 
 REPO="${SUPERSONIC_REPO:-sebastyijan-fi/supersonic}"
@@ -35,6 +37,18 @@ trap 'rm -rf "$tmp"' EXIT
 base="https://github.com/$REPO/releases/download/$latest"
 curl -fsSL --proto '=https' --tlsv1.2 --max-time 600 -o "$tmp/$ASSET" "$base/$ASSET"
 curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+if [ -s /etc/supersonic/release.pub ]; then
+    curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 \
+        -o "$tmp/SHA256SUMS.minisig" "$base/SHA256SUMS.minisig" || {
+        echo "release $latest has no signature; nothing changed" >&2
+        exit 1
+    }
+    minisign -V -q -P "$(cat /etc/supersonic/release.pub)" \
+        -m "$tmp/SHA256SUMS" -x "$tmp/SHA256SUMS.minisig" || {
+        echo "the signature of release $latest does not check out; nothing changed" >&2
+        exit 1
+    }
+fi
 (cd "$tmp" && grep " $ASSET\$" SHA256SUMS | sha256sum -c - >/dev/null) || {
     echo "the download does not match its checksum; nothing changed" >&2
     exit 1

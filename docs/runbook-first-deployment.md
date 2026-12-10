@@ -13,6 +13,34 @@ What the server is and is not trusted with is in
 [`spec/origin.md`](spec/origin.md), section 5. In short: it holds the
 audio, also before the release date, and no key.
 
+## The short way (operator and app)
+
+Written 2026-12-10, with the operator's area of the app. **Not yet
+walked on a real server**: the steps below are what the code does, and
+the installer's logic was run only against stand-ins for systemd.
+
+1. On the server, as root, from a checkout or a release's files:
+   `./install.sh --binary ./supersonic --public-address SERVER_IP`
+   (or, once there is a release: the one line at the top of
+   `deploy/install.sh`). It asks what the server is called and where
+   notices go (public; may be skipped), and ends by printing a
+   **server address** and an **operator code**.
+2. In the app: **Run a server**, enter both, **Pair as operator**. The
+   code works for one app, for a day, and stops after five wrong tries;
+   `supersonic-operator-reset` on the server prints a new one.
+3. Still in the app: set the name and contact if you skipped them,
+   **Create invite**, and send the link to the artist yourself.
+4. The artist, in their app: **Release your own music** (name, twelve
+   words on paper), **Your server → Join with an invite**, then
+   **Publish a release → Choose a folder**. Their computer needs
+   `ffmpeg` with libopus.
+5. A listener: paste the server's link (the "link for listeners" on
+   the operator's page) into **Library → Paste a link**, **Add this
+   server**. The release is on the Front page.
+
+After step 1 nobody needs to log in to the server again. The older,
+command-line way follows; it still works.
+
 ## 0. Before you start
 
 - [ ] Root access to the server over SSH.

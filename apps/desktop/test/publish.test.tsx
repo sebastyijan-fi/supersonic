@@ -107,6 +107,29 @@ it("publish: warns when the server is away before the release date, and survives
   ]);
 });
 
+it("your server: an artist joins with an invite link", async () => {
+  const app = await startApp({ route: { name: "server" } });
+  await app.user.click(await screen.findByRole("button", { name: "Unpair this server" }));
+  await app.user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Unpair" }));
+  const server = `https://mine.example/s/${"b".repeat(64)}`;
+  const field = await screen.findByLabelText("Invite link");
+
+  // A server's plain link is no invite; a used invite says so.
+  await app.user.type(field, server);
+  await app.user.click(screen.getByRole("button", { name: "Join" }));
+  expect(await screen.findByText(/This is not an invite link/)).toBeVisible();
+  await app.user.clear(field);
+  await app.user.type(field, `${server}#invite=${"0".repeat(64)}`);
+  await app.user.click(screen.getByRole("button", { name: "Join" }));
+  expect(await screen.findByText(/That invite cannot be used/)).toBeVisible();
+  expect(screen.getByText(/never\s+leave this computer/)).toBeVisible();
+
+  await app.user.clear(field);
+  await app.user.type(field, `${server}#invite=${"ab".repeat(32)}`);
+  await app.user.click(screen.getByRole("button", { name: "Join" }));
+  expect(await screen.findByRole("button", { name: "Unpair this server" })).toBeVisible();
+});
+
 it("publish: without a paired server it says so and does not go ahead", async () => {
   const app = await startApp({ route: { name: "server" } });
   await app.user.click(await screen.findByRole("button", { name: "Unpair this server" }));

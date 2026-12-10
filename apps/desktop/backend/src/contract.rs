@@ -869,6 +869,10 @@ pub trait Node: Send {
 
     /// Pairs with the artist's server, using the code it printed.
     fn pair_origin(&mut self, code: &str) -> Result<OriginStatus, NodeError>;
+    /// Joins a server as the artist, with an invite link from its
+    /// operator. The link's token is sent to that server and nowhere
+    /// else, and is not kept.
+    fn join_server(&mut self, invite: &str) -> Result<OriginStatus, NodeError>;
     /// Forgets the server.
     fn unpair_origin(&mut self) -> OriginStatus;
     /// The server as it is.

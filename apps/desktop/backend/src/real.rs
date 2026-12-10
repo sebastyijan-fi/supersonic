@@ -32,6 +32,8 @@ use tokio::task::JoinHandle;
 
 use crate::contract::*;
 
+mod studio;
+
 /// How long a server is given to answer when a person is waiting.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often followed servers are asked what they list.
@@ -206,6 +208,8 @@ struct Known {
     kept: std::collections::HashSet<ReleaseKey>,
     /// The release playing now, which is not removed for space.
     playing: Option<ReleaseKey>,
+    /// The artist's own server, as last asked.
+    own_origin: studio::OriginSeen,
 }
 
 /// What the app has in common with the tasks it starts.
@@ -222,6 +226,8 @@ struct Common {
     keep: tokio::sync::Notify,
     /// The most music this device keeps, in bytes.
     storage_cap: std::sync::atomic::AtomicU64,
+    /// The artist's own server began or stopped answering.
+    origin_changed: AtomicBool,
 }
 
 impl Common {
@@ -700,6 +706,7 @@ impl RealNode {
             quality: std::sync::atomic::AtomicU32::new(quality),
             keep: tokio::sync::Notify::new(),
             storage_cap: std::sync::atomic::AtomicU64::new(storage_cap),
+            origin_changed: AtomicBool::new(false),
         });
 
         // Backing up: everything of a pinned artist that is out is
@@ -723,6 +730,9 @@ impl RealNode {
                 keys.sort_by_key(|key| (*key.artist_id.as_bytes(), *key.release_id.as_bytes()));
                 keys.dedup();
                 keeping.make_room().await;
+                if let Some(artist) = keeping.own_artist() {
+                    keeping.check_origin(artist).await;
+                }
                 for key in keys {
                     // What is backed up is not fetched past the limit.
                     if keeping.used() >= keeping.storage_cap.load(Ordering::Relaxed) {
@@ -857,6 +867,25 @@ impl RealNode {
                 .await
                 .unwrap_or(Err(NodeError::OriginOffline))
         })
+    }
+
+    /// Follows a server that lists nothing yet, without asking it.
+    fn remember_server(&mut self, link: &str) {
+        let Ok(Link::Origin(origin)) = link.parse::<Link>() else {
+            return;
+        };
+        locked(&self.common.known)
+            .servers
+            .entry(origin.key.to_string())
+            .or_insert(Server {
+                link: origin,
+                catalogue: Catalogue::default(),
+                last_answered: None,
+                added: false,
+            })
+            .added = true;
+        self.common.store_servers().ok();
+        self.events.push(NodeEvent::LibraryChanged);
     }
 
     /// The servers this app runs, as written down when it paired.
@@ -1949,23 +1978,27 @@ impl Node for RealNode {
         Err(not_built("publishing from the app"))
     }
 
+    /// A pairing code names no server, so the app cannot use one: an
+    /// artist joins with an invite link, which does.
     fn pair_origin(&mut self, _: &str) -> Result<OriginStatus, NodeError> {
-        Err(not_built("pairing a server"))
+        Err(NodeError::Busy {
+            what: "in the app a server is joined with an invite link; a pairing code is for \
+                   the command line"
+                .to_owned(),
+        })
     }
 
+    fn join_server(&mut self, invite: &str) -> Result<OriginStatus, NodeError> {
+        self.join(invite)
+    }
+
+    /// Leaving a server is not built: nothing changes.
     fn unpair_origin(&mut self) -> OriginStatus {
-        self.origin_status()
+        self.origin()
     }
 
     fn origin_status(&self) -> OriginStatus {
-        OriginStatus {
-            paired: false,
-            name: None,
-            online: false,
-            last_seen: None,
-            releases_served: 0,
-            traffic_bytes_this_month: 0,
-        }
+        self.origin()
     }
 
     fn sharing_limits(&self) -> SharingLimits {
@@ -2094,27 +2127,25 @@ impl Node for RealNode {
     }
 
     fn identity(&self) -> IdentityStatus {
-        IdentityStatus {
-            exists: false,
-            artist_id: None,
-            name: None,
-            backup_confirmed: false,
-        }
+        self.identity_status()
     }
 
-    fn create_identity(&mut self, _: &str) -> Result<IdentityStatus, NodeError> {
-        Err(not_built("making an artist identity in the app"))
+    fn create_identity(&mut self, name: &str) -> Result<IdentityStatus, NodeError> {
+        self.make_identity(name)
     }
 
     fn export_recovery_backup(&self) -> Result<RecoveryBackup, NodeError> {
-        Err(NodeError::NoIdentity)
+        self.backup()
     }
 
-    fn confirm_recovery_backup(&mut self, _: &[String]) -> Result<IdentityStatus, NodeError> {
-        Err(NodeError::NoIdentity)
+    fn confirm_recovery_backup(&mut self, words: &[String]) -> Result<IdentityStatus, NodeError> {
+        self.confirm_backup(words)
     }
 
     fn tick(&mut self, _: u64) {
+        if self.common.origin_changed.swap(false, Ordering::AcqRel) {
+            self.events.push(NodeEvent::Origin(self.origin()));
+        }
         if self.common.library_changed.swap(false, Ordering::AcqRel) {
             self.events.push(NodeEvent::LibraryChanged);
         }

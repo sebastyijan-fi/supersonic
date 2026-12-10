@@ -62,6 +62,7 @@ export interface NodeClient {
   discardDraft(draftId: string): Promise<null>;
 
   pairOrigin(code: string): Promise<OriginStatus>;
+  joinServer(invite: string): Promise<OriginStatus>;
   unpairOrigin(): Promise<OriginStatus>;
   getOriginStatus(): Promise<OriginStatus>;
 

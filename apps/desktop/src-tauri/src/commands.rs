@@ -287,6 +287,17 @@ pub fn pair_origin(
     with(&app, &shared, |node| node.pair_origin(&code))
 }
 
+/// Joins a server as the artist, with an invite link.
+#[tauri::command]
+#[specta::specta]
+pub fn join_server(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    invite: String,
+) -> Result<OriginStatus, NodeError> {
+    with(&app, &shared, |node| node.join_server(&invite))
+}
+
 /// Forgets the server.
 #[tauri::command]
 #[specta::specta]

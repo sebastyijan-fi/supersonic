@@ -60,6 +60,8 @@ export const commands = {
 	discardDraft: (draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_draft", { draftId }, options),
 	/**  Pairs with the artist's server, using the code it printed. */
 	pairOrigin: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<OriginStatus_Serialize>("pair_origin", { code }, options),
+	/**  Joins a server as the artist, with an invite link. */
+	joinServer: (invite: string, options?: InvokeOptions) => __TAURI_INVOKE<OriginStatus_Serialize>("join_server", { invite }, options),
 	/**  Forgets the server. */
 	unpairOrigin: (options?: InvokeOptions) => __TAURI_INVOKE<OriginStatus_Serialize>("unpair_origin", undefined, options),
 	/**  The server as it is. */

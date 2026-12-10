@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contract::{Node, NodeError, Problem, Severity};
 
 /// Every command, by name.
-pub const COMMANDS: [&str; 49] = [
+pub const COMMANDS: [&str; 50] = [
     "get_library",
     "get_release",
     "get_artist",
@@ -40,6 +40,7 @@ pub const COMMANDS: [&str; 49] = [
     "publish_draft",
     "discard_draft",
     "pair_origin",
+    "join_server",
     "unpair_origin",
     "get_origin_status",
     "get_sharing_limits",
@@ -111,6 +112,7 @@ pub fn dispatch(node: &mut dyn Node, command: &str, args: &Value) -> Result<Valu
         "publish_draft" => out(node.publish_draft(&arg::<String>(args, "draftId")?)?),
         "discard_draft" => out(node.discard_draft(&arg::<String>(args, "draftId")?)?),
         "pair_origin" => out(node.pair_origin(&arg::<String>(args, "code")?)?),
+        "join_server" => out(node.join_server(&arg::<String>(args, "invite")?)?),
         "unpair_origin" => out(node.unpair_origin()),
         "get_origin_status" => out(node.origin_status()),
         "get_sharing_limits" => out(node.sharing_limits()),

@@ -307,6 +307,16 @@ choice (questions, 3a).
 - **This does not change.** People keep it on paper. A later scheme
   takes another context string and another number of words, and
   readers keep reading this one.
+- **Where the words are.** A client that makes an identity shows the
+  words and asks some of them back before anything is published. The
+  command line prints them once and keeps nothing. The desktop app
+  keeps the 16 bytes in a file only its owner can read
+  (`recovery-pending`) so that closing the window does not lose them,
+  and **deletes it when three of the words have been given back**:
+  from then on they are on paper and nowhere else, and the app cannot
+  show them again. No client sends the words, or any key, to a server
+  or to anybody: joining a server sends a signed statement and the
+  identity's public chain.
 - Identities made before this have a recovery key that is no words:
   64 hex characters, which `supersonic recover` still reads.
 

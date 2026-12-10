@@ -2,6 +2,7 @@ import {
   describeError,
   formatBytes,
   normalizePairingCode,
+  useJoinServer,
   useOriginStatus,
   usePairOrigin,
 } from "@supersonic/client-core";
@@ -13,6 +14,8 @@ import { Loading, Notice } from "../components/ui";
 export function Server() {
   const origin = useOriginStatus();
   const pair = usePairOrigin();
+  const join = useJoinServer();
+  const [invite, setInvite] = useState("");
   const [code, setCode] = useState("");
   const [malformed, setMalformed] = useState(false);
   if (!origin.data) return <Loading error={origin.error} />;
@@ -33,14 +36,46 @@ export function Server() {
           Your music is served from a server of your own. Supersonic hosts no audio: when no
           listener nearby has a track, your server is what answers.
         </p>
-        <ol>
-          <li>Install Supersonic on your server. It prints a one-time pairing code.</li>
-          <li>Enter the code here.</li>
-        </ol>
-        <p className="muted">
-          Your keys stay on this computer. The server only ever receives finished, signed
-          releases.
+        <h2>Join with an invite</h2>
+        <p>
+          Whoever runs the server sends you an invite link. Paste it here. It works once, for
+          you.
         </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            join.mutate(invite.trim(), { onSuccess: () => setInvite("") });
+          }}
+          className="inline-form"
+        >
+          <label htmlFor="invite">Invite link</label>
+          <input
+            id="invite"
+            className="wide"
+            value={invite}
+            onChange={(event) => setInvite(event.target.value)}
+            placeholder="https://…#invite=…"
+            autoComplete="off"
+            spellCheck={false}
+            required
+          />
+          <button type="submit" className="primary" disabled={join.isPending}>
+            {join.isPending ? "Joining…" : "Join"}
+          </button>
+        </form>
+        {join.error ? (
+          <Notice kind="error">
+            {(join.error as { kind?: string }).kind === "originOffline"
+              ? "That server is not answering. Try again in a while; the invite is not used up."
+              : describeError(join.error)}
+          </Notice>
+        ) : null}
+        <p className="muted">
+          The invite goes to that server and nowhere else. Your keys and your backup words never
+          leave this computer: the server only ever receives finished, signed releases.
+        </p>
+        <h2>Or pair with a code</h2>
+        <p className="muted">For a server you installed yourself, from its command line.</p>
         <form onSubmit={submit} className="inline-form">
           <label htmlFor="code">Pairing code</label>
           <input

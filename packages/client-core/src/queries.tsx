@@ -306,6 +306,19 @@ export function usePairOrigin() {
   });
 }
 
+/** Joins a server as the artist, with an invite link. */
+export function useJoinServer() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (invite: string) => node.joinServer(invite),
+    onSuccess: (status) => {
+      queries.setQueryData(keys.origin, status);
+      void queries.invalidateQueries({ queryKey: keys.library });
+    },
+  });
+}
+
 export function useSetSharingLimits() {
   const node = useNode();
   const queries = useQueryClient();

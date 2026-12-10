@@ -72,6 +72,7 @@ repository is not what the Rust would generate; regenerate it with
 | | `publish_draft` | `draftId` | nothing; progress comes as events |
 | | `discard_draft` | `draftId` | nothing |
 | Origin | `pair_origin` | `code` | `OriginStatus` |
+| | `join_server` | `invite` | `OriginStatus` |
 | | `unpair_origin` | | `OriginStatus` |
 | | `get_origin_status` | | `OriginStatus` |
 | Sharing | `get_sharing_limits` | | `SharingLimits` |
@@ -162,6 +163,27 @@ artist up, and the quality choice.
   minute). The list is the file `backed-up` in the data directory.
   `unpin_artist` stops that and deletes nothing (decided
   2026-12-09): the music becomes ordinary cache.
+- **Being an artist** (`backend/src/real/studio.rs`).
+  `create_identity` makes the keys here and nowhere else: the signing
+  key is kept by the node, the recovery key is twelve words
+  (`identity.md`, section 8). `export_recovery_backup` shows them, with
+  three places (`checkPositions`, the same each time) to ask back;
+  `confirm_recovery_backup` with those three words deletes the kept
+  copy, after which `export_recovery_backup` answers `busy`. The QR
+  payload is the twelve words as text.
+  `join_server` takes an invite link (`links.md`, 4a): `noIdentity`
+  without an artist, `backupRequired` before the words are confirmed,
+  `notALink` for anything else than an invite, `badInvite` if the
+  server refuses it, `originOffline` if it does not answer (the invite
+  is then not used up). On success the device is paired as by a code,
+  the artist's profile lists the server, the server is followed, and
+  its link (never the token) is kept in the file `joined`.
+  `get_origin_status` is what the server last answered; it is asked
+  once a minute, and a change is an `origin` event. `releasesServed`
+  is how many releases it holds whole; traffic is always 0 (servers do
+  not count it yet). **Not on the real node:** `pair_origin` (a code
+  names no server: `busy`, with words saying so) and `unpair_origin`
+  (changes nothing).
 - **Running a server** (`spec/origin.md`, section 7). `pair_operator`
   takes the server's link or the address it printed
   (`<key>@<ip>:<port>`) and the operator code; the code goes only to

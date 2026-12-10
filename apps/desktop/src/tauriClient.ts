@@ -30,6 +30,7 @@ export const tauriClient: NodeClient = {
   publishDraft: (draftId) => commands.publishDraft(draftId),
   discardDraft: (draftId) => commands.discardDraft(draftId),
   pairOrigin: (code) => commands.pairOrigin(code),
+  joinServer: (invite) => commands.joinServer(invite),
   unpairOrigin: () => commands.unpairOrigin(),
   getOriginStatus: () => commands.getOriginStatus(),
   getSharingLimits: () => commands.getSharingLimits(),

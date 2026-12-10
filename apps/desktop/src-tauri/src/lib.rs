@@ -50,6 +50,7 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::publish_draft,
             commands::discard_draft,
             commands::pair_origin,
+            commands::join_server,
             commands::unpair_origin,
             commands::get_origin_status,
             commands::get_sharing_limits,

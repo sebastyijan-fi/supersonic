@@ -1240,3 +1240,10 @@ it with the protocol instead of a shortcut.
   server, and as a screen against the mock. **Not seen by me in a
   window.** Not built: storage, traffic and health figures; removing
   an artist; several operators or devices; the admin log in the app.
+- **An artist in the app, on the real node:** create the identity
+  (keys made on the computer; twelve words kept owner-readable until
+  three are given back, then deleted), and join a server with an
+  invite link. The joined server is followed and listed in the
+  artist's profile. One new command, `join_server` (50). Tested
+  through the real node against a local server and operator. **Not
+  built:** leaving a server; pairing by code in the app.

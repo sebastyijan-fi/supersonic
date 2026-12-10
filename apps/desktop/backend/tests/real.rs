@@ -572,3 +572,160 @@ fn an_app_runs_a_server_as_its_operator_and_invites_an_artist() {
         server.shutdown().await;
     });
 }
+
+#[test]
+fn an_artist_is_made_in_the_app_writes_down_the_words_and_joins_by_invite() {
+    use supersonic_core::link::InviteLink;
+    use supersonic_core::operator::{Answer, Request};
+    use supersonic_core::recovery_words::RecoveryWords;
+    use supersonic_desktop_backend::contract::NodeError;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = TestClock::at(now);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // A server, and an operator who makes invites.
+    let (server, operator) = runtime.block_on(async {
+        let server = open(&tmp.path().join("server"), &clock).await;
+        let operator = open(&tmp.path().join("operator"), &clock).await;
+        let code = server.offer_operator();
+        operator.pair_operator(&server.addr(), &code).await.unwrap();
+        (server, operator)
+    });
+    let invite = || {
+        let made = runtime.block_on(operator.ask_server(
+            &server.addr(),
+            Request::CreateInvite {
+                note: String::new(),
+                quota_bytes: 0,
+                ttl_secs: 3600,
+            },
+        ));
+        let Ok(Answer::Invite { token, .. }) = made else {
+            panic!("no invite: {made:?}");
+        };
+        let port = server.addr().direct()[0].port();
+        let key = server.addr().id();
+        format!(
+            "https://127.0.0.1/s/{key}?udp={port}#invite={}",
+            supersonic_core::types::Blake3Hash::from_bytes(token)
+        )
+    };
+    let link = invite();
+    assert!(link.parse::<InviteLink>().is_ok());
+
+    let app_dir = tmp.path().join("app");
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    assert!(!app.identity().exists);
+    assert_eq!(app.export_recovery_backup(), Err(NodeError::NoIdentity));
+    assert_eq!(app.join_server(&link), Err(NodeError::NoIdentity));
+    assert!(matches!(
+        app.create_identity("  "),
+        Err(NodeError::Invalid { .. })
+    ));
+
+    // Made: there is an artist with that name, and twelve words.
+    let made = app.create_identity("TEST Artist").unwrap();
+    assert!(made.exists && !made.backup_confirmed);
+    assert_eq!(made.name.as_deref(), Some("TEST Artist"));
+    assert_eq!(
+        app.create_identity("Another"),
+        Err(NodeError::IdentityExists)
+    );
+    let backup = app.export_recovery_backup().unwrap();
+    assert_eq!(backup.words.len(), 12);
+    assert_eq!(backup.artist_id, made.artist_id.clone().unwrap());
+    assert_eq!(backup.check_positions.len(), 3);
+    // They are the recovery key: the words give the key in the genesis.
+    let words = RecoveryWords::parse(&backup.words.join(" ")).unwrap();
+    let recovery = SecretKey::from_seed(*words.seed()).public();
+    // Kept owner-readable until confirmed, and the same when asked again.
+    let pending = app_dir.join("recovery-pending");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&pending).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_eq!(app.export_recovery_backup().unwrap(), backup);
+
+    // Nothing goes out before the words are written down.
+    assert_eq!(app.join_server(&link), Err(NodeError::BackupRequired));
+    let wrong = vec!["zoo".to_owned(); 3];
+    assert_eq!(
+        app.confirm_recovery_backup(&wrong),
+        Err(NodeError::BackupCheckFailed)
+    );
+    // After a restart the words are still to be confirmed.
+    drop(app);
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    assert!(app.identity().exists && !app.identity().backup_confirmed);
+    assert_eq!(app.export_recovery_backup().unwrap(), backup);
+    let asked: Vec<String> = backup
+        .check_positions
+        .iter()
+        .map(|place| backup.words[*place as usize - 1].to_uppercase())
+        .collect();
+    assert!(
+        app.confirm_recovery_backup(&asked)
+            .unwrap()
+            .backup_confirmed
+    );
+    // Now they are nowhere on this computer, and are not shown again.
+    assert!(!pending.exists());
+    assert!(matches!(
+        app.export_recovery_backup(),
+        Err(NodeError::Busy { .. })
+    ));
+    for entry in std::fs::read_dir(&app_dir).unwrap().flatten() {
+        if entry.path().is_file() {
+            let text = std::fs::read(entry.path()).unwrap();
+            let text = String::from_utf8_lossy(&text);
+            assert!(!text.contains(&backup.words[0..3].join(" ")), "{entry:?}");
+        }
+    }
+
+    // Joining: not with a server's plain link, not with a used invite.
+    assert!(!app.origin_status().paired);
+    let plain = link.split('#').next().unwrap();
+    assert!(matches!(
+        app.join_server(plain),
+        Err(NodeError::NotALink { .. })
+    ));
+    let status = app.join_server(&link).unwrap();
+    assert!(status.paired && status.online, "{status:?}");
+    assert_eq!(status.name.as_deref(), Some("127.0.0.1"));
+    assert_eq!(app.join_server(&link), Err(NodeError::BadInvite));
+    // The server knows the artist, by the right keys.
+    let artist = runtime.block_on(async {
+        server.process_origin_work().await.unwrap();
+        let paired = server.paired_artists();
+        assert_eq!(paired.len(), 1);
+        server.artist(&paired[0]).unwrap()
+    });
+    assert_eq!(artist.artist_id().to_string(), backup.artist_id);
+    assert_eq!(artist.genesis().genesis().recovery_key, recovery);
+    assert_eq!(artist.head().unwrap().profile().name, "TEST Artist");
+    // The artist's profile names the server, so listeners find it.
+    assert_eq!(artist.head().unwrap().profile().origins.len(), 1);
+    // The token is not kept: only the server's link is.
+    let joined = std::fs::read_to_string(app_dir.join("joined")).unwrap();
+    assert_eq!(joined.trim(), plain);
+    // The artist follows their own server.
+    assert!(app.library().servers.iter().any(|server| server.added));
+
+    // After a restart: still the artist, still joined.
+    drop(app);
+    let app = RealNode::open_with(app_dir, false).unwrap();
+    assert!(app.identity().backup_confirmed);
+    assert!(app.origin_status().paired);
+
+    drop(app);
+    runtime.block_on(async {
+        operator.shutdown().await;
+        server.shutdown().await;
+    });
+}

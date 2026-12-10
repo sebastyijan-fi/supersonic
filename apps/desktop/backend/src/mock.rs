@@ -1416,6 +1416,28 @@ impl Node for Mock {
         Ok(status)
     }
 
+    fn join_server(&mut self, invite: &str) -> Result<OriginStatus, NodeError> {
+        if self.identity.is_none() {
+            return Err(NodeError::NoIdentity);
+        }
+        let invite: supersonic_core::link::InviteLink =
+            invite.parse().map_err(|_| NodeError::NotALink {
+                message: "this is not an invite link".to_owned(),
+            })?;
+        // The mock's used-up invite.
+        if invite.token == [0; 32] {
+            return Err(NodeError::BadInvite);
+        }
+        self.paired = true;
+        self.was_online = self.origin_online();
+        if self.was_online {
+            self.last_seen = Some(self.now_secs());
+        }
+        let status = self.origin_status();
+        self.events.push(NodeEvent::Origin(status.clone()));
+        Ok(status)
+    }
+
     fn unpair_origin(&mut self) -> OriginStatus {
         self.paired = false;
         self.last_seen = None;

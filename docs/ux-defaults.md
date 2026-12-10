@@ -59,6 +59,17 @@ server, deleting user data, heavy dependencies.
 | 59a | Open invites have "Revoke" with no confirmation; used ones have no button. | Revoking an unused invite loses nothing; a new one is one click. |
 | 52 | A server with no name and contact still works and shows under its address; its page says it gives no contact. | Decided when built; see `spec/feeds.md` 3a. |
 
+## Studio
+
+| # | Default | Why |
+|---|---|---|
+| 70 | "Your server" offers the invite link first ("Join with an invite"), and the pairing code second, as "for a server you installed yourself, from its command line". On the real node the code form answers that the app joins by invite. | An invite names its server; a bare code does not. A wart: the code form is there for the mock and should go or grow an address field. |
+| 71 | Under the invite field: "The invite goes to that server and nowhere else. Your keys and your backup words never leave this computer". | The brief: the app never sends words or keys, and says so. |
+| 72 | A server that does not answer when joining: "Try again in a while; the invite is not used up." | True, and the worry people will have. |
+| 73 | Three of the twelve words are asked back, the same three each time the sheet is opened. Capitals do not matter. | Enough to show they were written down; a changing question would read as a trick. |
+| 74 | After the words are confirmed the app cannot show them again, and says so. | They are deleted from the computer at that moment. |
+| 75 | An artist follows the server they joined, automatically. | So that what they publish shows on their own Front page. |
+
 ## Playing
 
 | # | Default | Why |

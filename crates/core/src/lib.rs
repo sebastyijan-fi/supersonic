@@ -25,6 +25,7 @@ pub mod link;
 pub mod manifest;
 pub mod pairing;
 pub mod playback;
+pub mod recovery_words;
 pub mod release;
 pub mod revocation;
 mod schema;

@@ -15,6 +15,7 @@ use supersonic_core::identity::{Genesis, KeyState};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{Artwork, Credit, Manifest, ReleaseKind, Track};
 use supersonic_core::pairing::PushState;
+use supersonic_core::recovery_words::RecoveryWords;
 use supersonic_core::release::Anomaly;
 use supersonic_core::types::{ArtistId, Blake3Hash, ReleaseId, ReleaseKey, Timestamp, TrackId};
 use supersonic_net::{PeerAddr, Reachability};
@@ -162,7 +163,7 @@ enum Command {
     /// Take an artist's identity back with the recovery key, when the
     /// signing key is lost or stolen: a new signing key is made here.
     /// Without --yes it only shows what would be endorsed. With --yes it
-    /// reads the recovery key (64 hex characters) from standard input.
+    /// reads the twelve recovery words from standard input, on one line.
     Recover {
         /// The artist. Required when this node knows more than one.
         #[arg(long)]
@@ -338,7 +339,11 @@ fn own_artist(node: &Node, wanted: Option<ArtistId>) -> Result<(ArtistId, Secret
 /// the data directory. The recovery key is printed and stored nowhere.
 async fn keygen(node: &Node, data_dir: &Path, name: &str) -> Result<()> {
     let signing_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
-    let recovery_seed = zeroize::Zeroizing::new(supersonic_node::random_seed());
+    // The recovery key is twelve words to write down: 128 random bits.
+    let mut entropy = zeroize::Zeroizing::new([0u8; 16]);
+    entropy.copy_from_slice(&zeroize::Zeroizing::new(supersonic_node::random_seed())[..16]);
+    let words = RecoveryWords::from_entropy(*entropy);
+    let recovery_seed = words.seed();
     let signing = SecretKey::from_seed(*signing_seed);
     let recovery = SecretKey::from_seed(*recovery_seed);
     let mut nonce = [0u8; 16];
@@ -356,12 +361,6 @@ async fn keygen(node: &Node, data_dir: &Path, name: &str) -> Result<()> {
     node.set_name(artist, name)
         .await
         .context("the name was not accepted")?;
-    let recovery_hex: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
-        recovery_seed
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    );
     println!("artist        {artist}");
     println!("name          {name}");
     println!("signing key   {}", signing.public());
@@ -369,15 +368,16 @@ async fn keygen(node: &Node, data_dir: &Path, name: &str) -> Result<()> {
         "  stored in {}/artist-keys/ (owner-readable only).",
         data_dir.display()
     );
-    println!("recovery key  {}", *recovery_hex);
+    println!("recovery words (twelve, in this order):");
+    let shown = words.words();
+    for (n, word) in shown.split(' ').enumerate() {
+        println!("  {:>2}. {word}", n + 1);
+    }
     println!(
-        "  WRITE THIS DOWN NOW. It is shown once and stored nowhere. It is the only way \
-         to take the identity back if the signing key is lost or stolen, and whoever has \
-         it has the last word on the identity. Keep it off this machine."
-    );
-    println!(
-        "  (This developer tool prints the key as hex. The format artists will get, words \
-         on a printable sheet, comes with the app: ADR 0017.)"
+        "  WRITE THESE DOWN NOW, on paper, in order. They are shown once and stored \
+         nowhere. They are the only way to take the identity back if the signing key is \
+         lost or stolen, and whoever has them has the last word on the identity. Keep \
+         them off this machine. Nobody from Supersonic will ever ask for them."
     );
     Ok(())
 }
@@ -842,13 +842,19 @@ async fn main() -> Result<()> {
                 }
                 if !*yes {
                     println!("nothing was changed. Check the list; leave out what is not yours with");
-                    println!("--except <hash>; then run again with --yes and the recovery key on");
+                    println!("--except <hash>; then run again with --yes and the twelve recovery words on");
                     println!("standard input.");
                 } else {
                     let mut line = zeroize::Zeroizing::new(String::new());
                     std::io::stdin().read_line(&mut line)?;
-                    let seed = seed_from_hex(line.trim())
-                        .context("the recovery key is 64 hex characters")?;
+                    // Twelve words; or, for identities made before the
+                    // words existed, the key as 64 hex characters.
+                    let seed = match seed_from_hex(line.trim()) {
+                        Some(seed) => seed,
+                        None => RecoveryWords::parse(&line)
+                            .context("those are not an artist's twelve recovery words")?
+                            .seed(),
+                    };
                     let recovery = SecretKey::from_seed(*seed);
                     let state = if *stolen {
                         KeyState::Compromised
@@ -864,7 +870,7 @@ async fn main() -> Result<()> {
                         "  stored in {}/artist-keys/. This node is now the artist's.",
                         cli.data_dir.display()
                     );
-                    println!("  put the recovery key back where it was, off this machine.");
+                    println!("  put the recovery words back where they were, off this machine.");
                     print_origin_sync(&node, artist).await;
                 }
             }

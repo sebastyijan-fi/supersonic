@@ -82,7 +82,8 @@ Skip if the artist has one.
 supersonic --data-dir ~/supersonic keygen --name "Your Name"
 ```
 
-- [ ] **Write the recovery key down, on paper, now.** It is shown once.
+- [ ] **Write the twelve recovery words down, on paper, in order, now.**
+      They are shown once.
       With it and nothing else the identity can be taken back
       (`supersonic recover`); without it, a lost or stolen signing key
       is the end of the identity.

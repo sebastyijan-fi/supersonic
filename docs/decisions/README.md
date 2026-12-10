@@ -34,3 +34,4 @@ accepted; a later ADR supersedes an earlier one.
 | [0026](0026-fair-sharing-on-shared-origins.md) | Fair sharing on an origin that serves many artists | proposed |
 | [0027](0027-playback-in-the-desktop-app.md) | Playback in the desktop app: native, in Rust | accepted |
 | [0028](0028-a-central-index.md) | A central index, built from origins' catalogues | proposed |
+| [0029](0029-artists-servers-and-releases.md) | Artists, servers and releases: who lets what in | accepted |

@@ -1181,3 +1181,21 @@ it with the protocol instead of a shortcut.
   screen. A followed artist's own servers are asked for news. That
   last part has no test of its own: nothing in the test set-up has an
   artist on a server the listener does not follow.
+- **A larger hosting brief was put to me first; I argued for a small
+  slice** (most of it answers problems a hand-run pilot does not
+  have, and parts would be built twice across the transfer layer).
+  The architect replaced it with the "walk the whole pipeline" slice,
+  recorded in the roadmap.
+- **ADR 0029** (accepted, design only): roles, the release finds a
+  home, no open servers, operators manage from the app and Supersonic
+  has no way in; invites and trusted memberships now, approvals and
+  applications later.
+- **Twelve recovery words built** (`core::recovery_words`, spec
+  `identity.md` section 8, vectors). My choices, flagged: the words
+  are BIP-39's encoding of 128 bits, but the key is derived with
+  BLAKE3 under our own context, with no PBKDF2 and no passphrase; and
+  the format is declared unchangeable. New dependency: `bip39` (the
+  word list and checksum). `keygen` prints the words; `recover` reads
+  them, and still reads the old 64 hex characters. Tried by hand with
+  a test identity: made, recovered with its words, wrong words
+  refused.

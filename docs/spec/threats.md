@@ -92,6 +92,34 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   takes the index's key or web server can delist at will until the key
   is replaced in the apps; removals must be published with reasons so
   that delisting is visible.
+- **The hosting model** (ADR 0029; invites and operator pairing are
+  being built, the rest is later). What each part must hold against:
+  - *An operator code guessed:* five failed attempts in all, from any
+    source, burn it; a new one needs SSH.
+  - *An invite intercepted:* single use, expiring, bound to the first
+    artist key that redeems it, and carried in a URL fragment so that
+    link-preview crawlers never receive it. Whoever redeems first
+    wins; the operator sees who did and can remove them.
+  - *A trusted member's key stolen:* a quota bounds the damage, the
+    operator can suspend, the artist rotates. Until then the thief
+    publishes as the artist on that server.
+  - *Bait and switch* (with approvals): an approval names the manifest
+    by hash, and what was listened to is the audio under that hash.
+  - *Application spam* (with applications): small, rate-limited per
+    device key and per network, expiring, pausable.
+  - *Stolen music:* nothing yet. Fingerprints at acceptance are
+    planned; the same audio under another artist key would be flagged.
+  - *Impersonation:* names are not unique. The identity must be shown
+    wherever a name is; the index should flag duplicate names.
+  - *Coming back after a removal with a new key:* nothing yet; the
+    blocklist would have to match audio, not only keys.
+  - *Unreleased music leaking from a server:* nothing but the artist's
+    choice of server. The app must say plainly where it sends what.
+  - *Phishing for the twelve words:* the app never sends words or keys
+    anywhere and says so; no flow may ever ask for them except
+    recovery, on the artist's own machine.
+  - *The operator's app stolen:* whoever has it administers the
+    server until `supersonic operator reset` is run over SSH.
 - **A compromised origin.** An origin paired with an artist's device
   ([`origin.md`](origin.md)) holds unreleased audio and can withhold
   revocations from listeners who ask only it. It holds no key. Listing

@@ -19,6 +19,10 @@ origins. All of that is one document: the artist profile.
 Asked for by the review of ADR 0019 (2026-12-08): evaluate SLIP-39
 against plain BIP-39-style words and record the choice.
 
+**Superseded 2026-12-08, built 2026-12-10: BIP-39, twelve words**
+(the Rust SLIP-39 crates are unmaintained; `docs/spec/identity.md`,
+section 8). What follows is the earlier choice.
+
 **Chosen: SLIP-39, a 128-bit master secret, one share of 20 words now.**
 Decided by the engineer at implementation; to be confirmed by the
 architect before any artist is given a sheet, because sheets cannot be

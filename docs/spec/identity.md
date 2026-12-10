@@ -277,6 +277,34 @@ length cannot be told apart by any rule. That is the case in which the
 recovery key itself is in two hands, and it is fatal for the identity
 until recovery by a quorum of keys exists.
 
-The form in which an artist writes the recovery key down (words on a
-sheet) is a matter for the client and not part of the protocol, which sees
-one Ed25519 key. See ADR 0017.
+The form in which an artist writes the recovery key down is not part of
+the protocol, which sees one Ed25519 key. It is specified all the same,
+in section 8, because paper outlives programs.
+
+## 8. The recovery key as twelve words
+
+Built 2026-12-10 (`core::recovery_words`). BIP-39 was the architect's
+choice (questions, 3a).
+
+- A new identity's recovery key comes from **128 random bits**.
+- **The words** are those bits in BIP-39's English encoding: the bits,
+  then the first 4 bits of their SHA-256, cut into twelve groups of 11
+  bits, each a word of the 2048-word list. Any BIP-39 tool checks
+  them.
+- **The key** is not BIP-39's: the Ed25519 seed is
+  `BLAKE3.derive_key("supersonic.zone/recovery-key/v0", the 16 bytes)`.
+  No PBKDF2, no passphrase. (A passphrase forgotten is an identity
+  lost, and these words are not a wallet's.)
+- Read back in any letter case and with any space between words.
+  Refused, each with its own message: not twelve words; a word not on
+  the list, with its place; twelve listed words whose checksum fails.
+- 128 bits is the strength of Ed25519 itself; twelve words lose
+  nothing.
+- **This does not change.** People keep it on paper. A later scheme
+  takes another context string and another number of words, and
+  readers keep reading this one.
+- Identities made before this have a recovery key that is no words:
+  64 hex characters, which `supersonic recover` still reads.
+
+Vectors (`vectors-v0.txt`, `recovery_words.*`): the words are BIP-39's
+own test vectors; the seeds are ours.

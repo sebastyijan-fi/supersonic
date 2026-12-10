@@ -102,7 +102,8 @@ included, is outside the rule against serving before `release_at`;
 
 The architect decided BIP-39, because the Rust SLIP-39 crates are
 unmaintained. This replaces the choice recorded in ADR 0017 and in
-question 3 above. Not built. What goes with SLIP-39: its built-in way
+question 3 above. **Built 2026-12-10** (`docs/spec/identity.md`,
+section 8): twelve words; the key derived with BLAKE3, no passphrase. What goes with SLIP-39: its built-in way
 to split a key into shares. If splitting is wanted later it needs
 another mechanism.
 

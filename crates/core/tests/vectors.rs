@@ -253,6 +253,20 @@ fn render(vectors: &Vectors) -> String {
     line("profile_2", hex(vectors.profile_2.as_bytes()));
     line("profile_2.hash", vectors.profile_2.hash().to_string());
     line("chain_message", hex(&record.to_message()));
+    // The recovery key as twelve words (identity.md, section 8). The
+    // words are BIP-39's own vectors; the seeds are this protocol's.
+    for (n, byte) in [0x00u8, 0xff, 0x7f].into_iter().enumerate() {
+        let words = supersonic_core::recovery_words::RecoveryWords::from_entropy([byte; 16]);
+        line(&format!("recovery_words.{n}.entropy"), hex(&[byte; 16]));
+        line(
+            &format!("recovery_words.{n}.words"),
+            words.words().to_string(),
+        );
+        line(
+            &format!("recovery_words.{n}.seed"),
+            hex(words.seed().as_slice()),
+        );
+    }
     text
 }
 

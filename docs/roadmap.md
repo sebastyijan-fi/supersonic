@@ -179,6 +179,31 @@ load is to be measured and documented.
      command line, so Studio in the app does not block it. **One
      exception:** the BIP-39 twelve-word backup must exist (the
      command line is enough) before any real artist identity is made.
+   - **The "walk the whole pipeline" slice (architect, 2026-12-10;
+     before the index and the transfer layer).** The architect is
+     blocked because adding a server, an artist or a release needs
+     the command line. Goal: on a fresh cheap VPS he installs a server
+     with one command, pairs his app as operator, invites a test
+     artist, publishes an album from a folder as that artist, and sees
+     it on the Front page, with no SSH after installation. Parts:
+     (1) ADR 0029, the hosting model, design only *(written,
+     accepted)*; (2) the twelve-word backup *(built 2026-12-10)*, and
+     the app says it never sends words or keys; (3) the server: a
+     one-line installer that verifies a release signed with an offline
+     key, asks for name, contact and index listing, and hardens the
+     machine (own user, systemd sandbox, firewall, SSH keys only,
+     unattended security updates, swap, a free-disk floor), a signed
+     server profile in the catalogue, a monthly traffic cap; (4)
+     operator pairing with a one-time code and "Your server" in the
+     app on the real node (profile, invites, artists and releases,
+     storage, traffic, health), actions logged; (5) invites; (6) a
+     minimal Studio on the real node: create an artist, join a server
+     by invite, publish a release from a folder (tags and embedded
+     cover read), your releases with status; (7) the artist's voice in
+     Listen: photo, bio, links, gigs, a note per release. Then the
+     next slice: the index, several operator devices, self-updates,
+     then the transfer layer and packaging as planned. The whole loop
+     is tested on a fresh VPS the architect provides when asked.
    - **2c.** Then the transfer layer from step 2, with the real app as
      the acceptance test.
 3. A3 and A4 (relay support, the limits fix).

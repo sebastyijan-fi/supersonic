@@ -56,7 +56,9 @@ describe("listening: keeping and finding, against the mock node", () => {
     await app.user.type(await screen.findByRole("searchbox", { name: "Search" }), "short");
     const releases = await screen.findByRole("list", { name: "Releases found" });
     expect(within(releases).getByRole("link", { name: /Shortwave/ })).toBeVisible();
-    expect(screen.queryByRole("list", { name: "Artists found" })).toBeNull();
+    // The page shows what the letters typed so far found until the
+    // whole word's answer is in: "s" finds artists too.
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Artists found" })).toBeNull());
 
     // An artist by name; a track by title.
     await app.user.clear(screen.getByRole("searchbox", { name: "Search" }));

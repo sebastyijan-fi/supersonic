@@ -1388,3 +1388,10 @@ it with the protocol instead of a shortcut.
   (a container with fake ufw, sshd, apt and systemctl). Still not
   built: a free-disk floor, a traffic cap.
 - `docs/releasing.md`: the key, the steps, what a signature means.
+- **A second racing screen test, found by CI:** the search test read
+  the page as soon as the release list appeared, which can be the
+  answer to the first letters typed ("s" finds artists too), kept on
+  screen until the whole word's answer is in. The test now waits for
+  the artists to go. The app is right as it is. Cause found by
+  reading; not reproduced here (three runs on one core passed after
+  the change, and I did not see it fail before it).

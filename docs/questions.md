@@ -153,3 +153,27 @@ Recorded: Supersonic runs a central index at launch (roadmap,
 3. Who operates it: the legal entity, the contact for notices, the
    domain, the server?
 4. How long are the index's web access logs kept? Proposed: a day.
+
+## 16. Open (2026-12-10): after the pipeline slice
+
+Asked in the report at the top of `worklog.md`.
+
+1. **Artist voice as extensions.** May the specification define these
+   optional signed keys: on a profile `photo` (the BLAKE3 hash and size
+   of an image, fetched like artwork) and `gigs` (text, at most what an
+   extension holds); on a manifest `note` (the artist's words about the
+   release)? `about` is specified already. Extensions cannot decide
+   validity, and a reader that does not know them ignores them, so
+   this is the cheapest place; the cost is the 1,024-byte limit on all
+   extensions of one document together, which a bio and gigs will
+   meet. The alternative is real fields in the profile and manifest,
+   which is a format change to make before the freeze.
+2. **The release signing key:** who holds it, and whether CI may sign
+   (convenient; a compromised repository then signs too) or the
+   architect signs each release by hand (slower; what "offline key"
+   means).
+3. **The first release tag**, which publishes binaries.
+4. **Hardening the server** (firewall default-deny, SSH keys only,
+   unattended upgrades, swap): build into the installer as defaults,
+   as opt-in flags, or leave to the operator? The first two can lock
+   an operator out of their own machine.

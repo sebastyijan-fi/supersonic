@@ -179,6 +179,13 @@ load is to be measured and documented.
      command line, so Studio in the app does not block it. **One
      exception:** the BIP-39 twelve-word backup must exist (the
      command line is enough) before any real artist identity is made.
+   - **State of that slice, 2026-12-10:** built and passing as one
+     local test: server profile, operator pairing, invites, "Run a
+     server", an artist made in the app, join by invite, publish from
+     a folder, the installer's address-and-code ending. Not built:
+     artist voice (question 16), machine hardening, signed releases
+     (no key, no release yet). Not walked on a real server: the
+     architect does that. Report at the top of `worklog.md`.
    - **The "walk the whole pipeline" slice (architect, 2026-12-10;
      before the index and the transfer layer).** The architect is
      blocked because adding a server, an artist or a release needs

@@ -3,6 +3,102 @@
 Short entries, newest last, written while working. The report for the
 architect goes at the top when a session ends.
 
+## Report: 2026-12-10, the "walk the whole pipeline" slice
+
+Everything below is on `main` (PRs #35 to #40). The trail is at the
+end of this file.
+
+**Where it stands.** On one machine, in one automated test, the whole
+loop runs: an operator's server, an invite, an artist made in the app,
+an album published from a folder, and a listener who has only the
+server's link, sees the release on the Front page and gets the audio
+from the server (`apps/desktop/backend/tests/real.rs`,
+`an_album_is_published_from_a_folder_…`). **It has not been walked on
+a real server, and I have not seen any of it in a window.** The
+architect walks it himself; the steps are in
+`docs/runbook-first-deployment.md`, "The short way".
+
+### Built
+
+| Part of the slice | State |
+|---|---|
+| 1. Hosting model (ADR 0029) | Written, accepted. |
+| 2. Twelve-word backup; the app sends no words or keys and says so | Built. In the app the words are kept owner-readable until three are given back, then deleted. |
+| 3. Server: profile in the catalogue | Built (name, description, contact; signed). |
+| 3. Server: installer | **Partly.** One line down a pipe, asks name and contact, ends with the address and code for the app, verifies a signed release *if a key is set*. The unit was already sandboxed and under its own user. |
+| 4. Operator pairing and "Run a server" | Built: one-time code (a day, one app, five wrong tries in all), reset on the server, profile, invites, hosted artists, version and uptime; admin log on the server. |
+| 5. Invites | Built: 256-bit, single use, 14 days by default, server keeps the hash only, token in the link's fragment, redeemed only when the person says so. |
+| 6. Minimal Studio | Built: create an artist, join by invite, publish from a folder, the artist's releases in the library. |
+| 7. Artist voice | **Not built.** Waiting for a decision (below). |
+| 9. Walked on a fresh VPS | **Not done.** The architect's to do. |
+
+### Not built, of what the slice listed
+
+- Hardening beyond what the unit does: default-deny firewall, SSH
+  keys only, unattended upgrades with a night reboot, swap, a
+  free-disk floor, a monthly traffic cap. Deferred as not serving the
+  goal; the first two can lock a person out and should be walked with
+  the architect watching.
+- "Index listing" in the installer: there is no index to list on.
+- In the operator's area: storage, traffic and health figures; removing
+  an artist; quotas (recorded on an invite, not enforced); the admin
+  log in the app.
+- In Studio: profile bio, photo, links, gigs; a release note; status
+  per server beyond "your server holds N releases"; leaving a server;
+  cancelling a publish.
+- A signed release: there is no release at all yet, and no key.
+
+### Decisions I made that touch formats or security (flagged)
+
+Not signed formats unless said. All in the specs.
+
+1. **Signed:** the catalogue body's optional second element, the
+   server profile (`feeds.md` 3a). A server without one still serves.
+2. Wire: operator and invite messages, tags 16 to 22 on the origin
+   stream; the answer limit there raised from 1 KiB to 64 KiB
+   (`origin.md` 7).
+3. Wire: the invite link, `<server link>#invite=<64 hex>`
+   (`links.md` 4a).
+4. Security: an operator is a bare network key, proved once by the
+   code. An operator's app stops replacing its network key weekly.
+5. Security: the operator code is in the server's journal for whoever
+   can read it (root, and the `adm` and `systemd-journal` groups).
+6. Security: in the app the recovery words are on disk, owner-readable,
+   until confirmed (`identity.md` 8).
+7. Contract: 51 commands (was 43); errors `notOperator`, `badInvite`.
+8. The installer's name and contact count only at first start.
+9. The app needs `ffmpeg` with libopus on the artist's computer to
+   publish. Packaging will have to carry it or say so.
+10. CI: the desktop job installs ffmpeg.
+
+### Found on the way
+
+- A publish screen test raced its own clock (failed once in CI);
+  fixed, cause found by reading and not reproduced.
+- A release published "now" is dated by the artist's clock. A server
+  whose clock is behind does not serve it until its own clock gets
+  there. Seconds, with synchronised clocks; noted in the contract.
+- The pairing-code form on "Your server" does nothing on the real node
+  (a code names no server). It says so; it should go or grow an
+  address field.
+
+### What I need from the architect
+
+1. **The fresh VPS walk** is yours. To do it without a published
+   release you need a binary built for the server (runbook, section 1)
+   and the desktop app built from `main`.
+2. **Artist voice (part 7):** new optional signed fields. Proposed, as
+   extensions (`manifest.md` 5), which readers ignore if unknown:
+   on a profile `about` (already specified), `photo` (hash and size of
+   an image blob), `gigs` (text); on a manifest `note` (text). Say yes,
+   or say what instead. Links are the existing support links.
+3. **The release key.** When you want signed releases: make a minisign
+   key pair offline, keep the secret off every machine that builds or
+   serves, and give me the public key (one line). I put it in
+   `install.sh`; signing `SHA256SUMS` is then a step you do by hand per
+   release, or a secret in CI, which is your call and weaker.
+4. **The first release tag** (`v0.1.0`?) is a publication: say when.
+
 ## Report: third session of 2026-12-08, the external review
 
 Everything below is on `main` (PRs #14 and #15). The trail is under

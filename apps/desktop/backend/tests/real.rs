@@ -729,3 +729,248 @@ fn an_artist_is_made_in_the_app_writes_down_the_words_and_joins_by_invite() {
         server.shutdown().await;
     });
 }
+
+/// The whole pipeline on one machine: an operator's server, an artist
+/// made in the app who joins by invite and publishes a folder, and a
+/// listener who finds the release on the server. Needs ffmpeg.
+#[test]
+fn an_album_is_published_from_a_folder_and_a_listener_finds_it_on_the_server() {
+    use std::process::Command;
+    use supersonic_core::operator::{Answer, Request};
+    use supersonic_desktop_backend::contract::{
+        DraftInput, NodeError, NodeEvent, PublishStage, ReleaseKind, ReleaseState,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = TestClock::at(now);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    // A folder of masters, tagged, with a cover beside them.
+    let folder = tmp.path().join("TEST Harbour EP");
+    std::fs::create_dir_all(&folder).unwrap();
+    let ffmpeg = |args: &[&str]| {
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-v", "error"])
+            .args(args)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(status.success(), "{args:?}");
+    };
+    let at = |name: &str| folder.join(name).to_string_lossy().into_owned();
+    for (file, title, track, hz) in [
+        ("b.flac", "TEST First", "1", "330"),
+        ("a.flac", "TEST Second", "2", "440"),
+    ] {
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency={hz}:duration=2"),
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-metadata",
+            &format!("title={title}"),
+            "-metadata",
+            &format!("track={track}"),
+            "-metadata",
+            "album=TEST Harbour",
+            &at(file),
+        ]);
+    }
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=64x64",
+        "-frames:v",
+        "1",
+        &at("cover.png"),
+    ]);
+
+    // The server, run by an operator's node, which makes one invite.
+    let server = runtime.block_on(open(&tmp.path().join("server"), &clock));
+    let port = server.addr().direct()[0].port();
+    let key = server.addr().id();
+    let link = format!("https://127.0.0.1/s/{key}?udp={port}");
+    let invite = runtime.block_on(async {
+        let operator = open(&tmp.path().join("operator"), &clock).await;
+        let code = server.offer_operator();
+        operator.pair_operator(&server.addr(), &code).await.unwrap();
+        let made = operator
+            .ask_server(
+                &server.addr(),
+                Request::CreateInvite {
+                    note: String::new(),
+                    quota_bytes: 0,
+                    ttl_secs: 3600,
+                },
+            )
+            .await;
+        let Ok(Answer::Invite { token, .. }) = made else {
+            panic!("no invite: {made:?}");
+        };
+        operator.shutdown().await;
+        format!(
+            "{link}#invite={}",
+            supersonic_core::types::Blake3Hash::from_bytes(token)
+        )
+    });
+    // The server does its work as a service does: all the time.
+    let serving = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let server = std::sync::Arc::new(server);
+    let worker = {
+        let (server, serving) = (server.clone(), serving.clone());
+        runtime.spawn(async move {
+            while serving.load(std::sync::atomic::Ordering::Relaxed) {
+                server.process_origin_work().await.ok();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
+
+    // The artist's app.
+    let app_dir = tmp.path().join("artist");
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    let read = app.read_folder(&folder.to_string_lossy()).unwrap();
+    // Before there is an artist a folder can be looked at, not drafted.
+    assert_eq!(
+        app.create_draft(read.input.clone()),
+        Err(NodeError::NoIdentity)
+    );
+    app.create_identity("TEST Artist").unwrap();
+    let backup = app.export_recovery_backup().unwrap();
+    let asked: Vec<String> = backup
+        .check_positions
+        .iter()
+        .map(|place| backup.words[*place as usize - 1].clone())
+        .collect();
+    app.confirm_recovery_backup(&asked).unwrap();
+
+    // The folder as a draft: album tag, tag order, the cover file.
+    assert_eq!(read.input.title, "TEST Harbour");
+    assert_eq!(read.input.kind, ReleaseKind::Single);
+    let titles: Vec<&str> = read.input.tracks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["TEST First", "TEST Second"]);
+    assert_eq!(
+        read.input.artwork_path.as_deref(),
+        Some(at("cover.png").as_str())
+    );
+    assert!(read.lossy.is_empty());
+    assert!(matches!(
+        app.read_folder("/no/such/folder"),
+        Err(NodeError::NotFound { .. })
+    ));
+
+    // Not joined yet: the draft says so and does not go out.
+    let input = DraftInput {
+        kind: ReleaseKind::Ep,
+        ..read.input
+    };
+    let draft = app.create_draft(input.clone()).unwrap();
+    let validation = app.validate_draft(&draft.id).unwrap();
+    assert!(!validation.ok);
+    assert!(validation.problems.iter().any(|p| p.field == "origin"));
+    assert!(matches!(
+        app.publish_draft(&draft.id),
+        Err(NodeError::Invalid { .. })
+    ));
+    // The draft is still there after a restart.
+    drop(app);
+    let mut app = RealNode::open_with(app_dir.clone(), false).unwrap();
+    assert!(app.validate_draft(&draft.id).is_ok());
+
+    assert!(app.join_server(&invite).unwrap().online);
+    let validation = app.validate_draft(&draft.id).unwrap();
+    assert!(validation.ok, "{:?}", validation.problems);
+
+    // Published: through the stages, in order, to done.
+    app.publish_draft(&draft.id).unwrap();
+    assert!(matches!(
+        app.update_draft(&draft.id, input.clone()),
+        Err(NodeError::Busy { .. })
+    ));
+    let mut stages = Vec::new();
+    let mut release = None;
+    let started = Instant::now();
+    while release.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(120), "{stages:?}");
+        std::thread::sleep(Duration::from_millis(50));
+        app.tick(50);
+        for event in app.take_events() {
+            match event {
+                NodeEvent::PublishProgress(progress) => {
+                    if stages.last() != Some(&progress.stage) {
+                        stages.push(progress.stage);
+                    }
+                    release = release.or(progress.release_id);
+                }
+                NodeEvent::PublishFailed(failed) => panic!("{failed:?}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        stages,
+        [
+            PublishStage::Encoding,
+            PublishStage::Hashing,
+            PublishStage::Signing,
+            PublishStage::Pushing,
+            PublishStage::Done
+        ]
+    );
+    let release = release.unwrap();
+    // The draft became a release of the artist's own, out now.
+    assert!(matches!(
+        app.validate_draft(&draft.id),
+        Err(NodeError::NotFound { .. })
+    ));
+    let own = app.library().own_releases;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].id, release);
+    assert_eq!(own[0].title, "TEST Harbour");
+    assert_eq!(own[0].state, ReleaseState::Live);
+    assert_eq!(app.origin_status().releases_served, 1);
+    let details = app.release(&release).unwrap();
+    let tracks: Vec<&str> = details.tracks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(tracks, ["TEST First", "TEST Second"]);
+
+    // The artist goes away. A listener who has only the server's link
+    // finds the release there, and the audio comes from the server.
+    // (The test server's clock stands still at the start of the test,
+    // and the release is dated when it was signed, after that: moved
+    // on, as a real clock would have.)
+    clock.set(now + 3600);
+    drop(app);
+    let mut listener = RealNode::open_with(tmp.path().join("listener"), false).unwrap();
+    let seen = listener.add_server(&link).unwrap();
+    assert_eq!(seen.releases.len(), 1);
+    assert_eq!(seen.releases[0].title, "TEST Harbour");
+    assert_eq!(seen.releases[0].artist_name, "TEST Artist");
+    assert!(!seen.releases[0].own);
+    let front = listener.front_page();
+    assert!(
+        front.from_servers.iter().any(|r| r.id == release),
+        "{front:?}"
+    );
+    listener.play(&release, 0).unwrap();
+    until("the listener has the first track from the server", || {
+        listener.tick(50);
+        listener
+            .release(&release)
+            .is_ok_and(|details| details.tracks[0].held)
+    });
+
+    drop(listener);
+    serving.store(false, std::sync::atomic::Ordering::Relaxed);
+    runtime.block_on(async {
+        worker.await.ok();
+        server.shutdown().await;
+    });
+}

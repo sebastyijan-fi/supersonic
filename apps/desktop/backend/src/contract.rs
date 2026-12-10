@@ -511,6 +511,106 @@ pub struct DraftInput {
     pub tracks: Vec<DraftTrack>,
 }
 
+/// A folder read as a release to be: a suggestion to correct.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDraft {
+    /// What the folder suggests: the title from the tracks' album tag
+    /// or the folder's name, the tracks in tag order with their titles,
+    /// a cover from the folder or from a track's embedded picture.
+    pub input: DraftInput,
+    /// Audio files left out because they are not lossless.
+    pub lossy: Vec<String>,
+}
+
+fn has_extension(path: &str, allowed: &[&str]) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| allowed.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// What is wrong with what was entered for a release, whatever node it
+/// is entered on. `now` in seconds since 1970.
+pub fn check_input(input: &DraftInput, now: u64) -> Vec<Problem> {
+    let problem = |field: &str, message: &str, severity| Problem {
+        field: field.into(),
+        message: message.into(),
+        severity,
+    };
+    let mut problems = Vec::new();
+    let title = input.title.trim();
+    if title.is_empty() {
+        problems.push(problem(
+            "title",
+            "Give the release a title.",
+            Severity::Error,
+        ));
+    } else if title.chars().count() > 200 {
+        problems.push(problem(
+            "title",
+            "The title is too long (200 characters at most).",
+            Severity::Error,
+        ));
+    }
+    match &input.artwork_path {
+        None => problems.push(problem(
+            "artwork",
+            "Add cover art (PNG or JPEG).",
+            Severity::Error,
+        )),
+        Some(path) if !has_extension(path, &["png", "jpg", "jpeg"]) => problems.push(problem(
+            "artwork",
+            "Cover art has to be a PNG or JPEG file.",
+            Severity::Error,
+        )),
+        Some(_) => {}
+    }
+    if input.tracks.is_empty() {
+        problems.push(problem(
+            "tracks",
+            "Add at least one track.",
+            Severity::Error,
+        ));
+    }
+    for (index, track) in input.tracks.iter().enumerate() {
+        let field = format!("tracks.{index}");
+        if track.title.trim().is_empty() {
+            problems.push(problem(&field, "Give the track a title.", Severity::Error));
+        }
+        if !has_extension(&track.path, &["wav", "flac", "aif", "aiff"]) {
+            problems.push(problem(
+                &field,
+                "Tracks have to be lossless audio: WAV, FLAC or AIFF.",
+                Severity::Error,
+            ));
+        }
+        if input.tracks[..index]
+            .iter()
+            .any(|other| other.path == track.path)
+        {
+            problems.push(problem(
+                &field,
+                "This file is in the release twice.",
+                Severity::Error,
+            ));
+        }
+    }
+    if input.kind == ReleaseKind::Single && input.tracks.len() > 3 {
+        problems.push(problem(
+            "tracks",
+            "A single has three tracks at most. Is this an EP?",
+            Severity::Warning,
+        ));
+    }
+    if input.release_at.is_some_and(|at| at < now) {
+        problems.push(problem(
+            "releaseAt",
+            "That date has passed: the release will be out as soon as it is published.",
+            Severity::Warning,
+        ));
+    }
+    problems
+}
+
 /// A release being prepared.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -855,6 +955,9 @@ pub trait Node: Send {
     /// stops backing them up.
     fn remove_artist(&mut self, artist_id: &str) -> Result<ArtistSummary, NodeError>;
 
+    /// Reads a folder on this machine as a release to be. Nothing is
+    /// kept: the answer is for the form.
+    fn read_folder(&self, path: &str) -> Result<FolderDraft, NodeError>;
     /// Starts a draft.
     fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError>;
     /// Replaces what a draft holds.

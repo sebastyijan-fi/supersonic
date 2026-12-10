@@ -16,7 +16,7 @@ workspace = true
 # never a dependency of the app: see ADR 0019.
 test-bridge = ["dep:getrandom"]
 # The contract on a real node (`SUPERSONIC_NODE=real`).
-real = ["dep:supersonic-node", "dep:supersonic-net", "dep:supersonic-player", "dep:tokio", "dep:zeroize"]
+real = ["dep:supersonic-node", "dep:supersonic-net", "dep:supersonic-player", "dep:tokio", "dep:zeroize", "dep:supersonic-ingest"]
 # Sound output for the real node. Needs the system's sound headers to
 # build (libasound2-dev on Linux), so the app's shell turns it on and
 # nothing else does.
@@ -35,6 +35,7 @@ supersonic-net = { workspace = true, optional = true }
 supersonic-player = { path = "../player", optional = true }
 tokio = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
+supersonic-ingest = { workspace = true, optional = true }
 
 [[bin]]
 name = "supersonic-desktop-bridge"

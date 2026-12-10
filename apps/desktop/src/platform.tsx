@@ -5,6 +5,8 @@ import { createContext, useContext } from "react";
 export interface Files {
   chooseAudio(): Promise<string[]>;
   chooseImage(): Promise<string | null>;
+  /** A folder of masters, to read as a release. */
+  chooseFolder(): Promise<string | null>;
   /** Calls `dropped` with the paths of files dropped on the window.
    * Returns a function that stops it. */
   onDrop(dropped: (paths: string[]) => void): () => void;
@@ -28,6 +30,10 @@ export const tauriFiles: Files = {
       multiple: false,
       filters: [{ name: "Cover art", extensions: ["png", "jpg", "jpeg"] }],
     });
+  },
+  async chooseFolder() {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    return await open({ multiple: false, directory: true });
   },
   openExternal(url) {
     void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(url));
@@ -57,6 +63,7 @@ export const tauriFiles: Files = {
 export const sampleFiles: Files = {
   chooseAudio: async () => ["/music/harbour/01 Harbour.wav", "/music/harbour/02 Breakwater.flac"],
   chooseImage: async () => "/music/harbour/cover.png",
+  chooseFolder: async () => "/music/Night Ferry",
   onDrop: () => () => {},
   openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 };

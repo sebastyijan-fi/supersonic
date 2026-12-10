@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 
 use crate::contract::*;
 
+mod publish;
 mod studio;
 
 /// How long a server is given to answer when a person is waiting.
@@ -228,6 +229,8 @@ struct Common {
     storage_cap: std::sync::atomic::AtomicU64,
     /// The artist's own server began or stopped answering.
     origin_changed: AtomicBool,
+    /// What the publishing job has to tell.
+    publish: Mutex<publish::Job>,
 }
 
 impl Common {
@@ -378,6 +381,8 @@ pub struct RealNode {
     limits: SharingLimits,
     events: Vec<NodeEvent>,
     last_playback: Option<PlaybackState>,
+    /// Releases being prepared, kept across restarts.
+    drafts: Vec<publish::Kept>,
     refresher: JoinHandle<()>,
     keeper: JoinHandle<()>,
 }
@@ -698,6 +703,7 @@ impl RealNode {
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
             .unwrap_or(128_000);
+        let drafts = Self::load_drafts(&data_dir);
         let common = Arc::new(Common {
             peer,
             known: Mutex::new(known),
@@ -707,6 +713,7 @@ impl RealNode {
             keep: tokio::sync::Notify::new(),
             storage_cap: std::sync::atomic::AtomicU64::new(storage_cap),
             origin_changed: AtomicBool::new(false),
+            publish: Mutex::new(publish::Job::default()),
         });
 
         // Backing up: everything of a pinned artist that is out is
@@ -847,6 +854,7 @@ impl RealNode {
             },
             events: Vec::new(),
             last_playback: None,
+            drafts,
             refresher,
             keeper,
         })
@@ -1958,24 +1966,28 @@ impl Node for RealNode {
         quality
     }
 
-    fn create_draft(&mut self, _: DraftInput) -> Result<Draft, NodeError> {
-        Err(not_built("publishing from the app"))
+    fn read_folder(&self, path: &str) -> Result<FolderDraft, NodeError> {
+        self.folder(path)
     }
 
-    fn update_draft(&mut self, _: &str, _: DraftInput) -> Result<Draft, NodeError> {
-        Err(not_built("publishing from the app"))
+    fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError> {
+        self.new_draft(input)
     }
 
-    fn validate_draft(&self, _: &str) -> Result<Validation, NodeError> {
-        Err(not_built("publishing from the app"))
+    fn update_draft(&mut self, id: &str, input: DraftInput) -> Result<Draft, NodeError> {
+        self.change_draft(id, input)
     }
 
-    fn publish_draft(&mut self, _: &str) -> Result<(), NodeError> {
-        Err(not_built("publishing from the app"))
+    fn validate_draft(&self, id: &str) -> Result<Validation, NodeError> {
+        self.validate(id)
     }
 
-    fn discard_draft(&mut self, _: &str) -> Result<(), NodeError> {
-        Err(not_built("publishing from the app"))
+    fn publish_draft(&mut self, id: &str) -> Result<(), NodeError> {
+        self.start_publish(id)
+    }
+
+    fn discard_draft(&mut self, id: &str) -> Result<(), NodeError> {
+        self.drop_draft(id)
     }
 
     /// A pairing code names no server, so the app cannot use one: an
@@ -2143,6 +2155,7 @@ impl Node for RealNode {
     }
 
     fn tick(&mut self, _: u64) {
+        self.collect_publish();
         if self.common.origin_changed.swap(false, Ordering::AcqRel) {
             self.events.push(NodeEvent::Origin(self.origin()));
         }

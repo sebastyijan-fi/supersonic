@@ -1247,3 +1247,17 @@ it with the protocol instead of a shortcut.
   artist's profile. One new command, `join_server` (50). Tested
   through the real node against a local server and operator. **Not
   built:** leaving a server; pairing by code in the app.
+- **Publishing from a folder in the app, on the real node:** a folder
+  is read as a draft (tags, order, cover file or embedded picture),
+  drafts survive a restart, and publishing encodes, signs and pushes
+  with progress, waiting until the server holds the release. One new
+  command, `read_folder` (51). **The whole pipeline passes in one
+  local test** (`an_album_is_published_from_a_folder_…`): operator's
+  server, invite, artist made in the app, album from a folder, a
+  listener who has only the server's link sees it on the Front page
+  and gets the audio from the server. Needs ffmpeg on the artist's
+  computer. **Found while testing:** a release published "now" is
+  dated by the artist's clock; a server whose clock is behind does not
+  serve it until its own clock gets there. **Not built:** release
+  note (a new signed field: needs the architect), cancelling a
+  publish, status per server beyond "your server holds N releases".

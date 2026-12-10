@@ -31,6 +31,7 @@ export const opened: string[] = [];
 export const testFiles: Files = {
   chooseAudio: async () => ["/music/harbour/01 Harbour.wav", "/music/harbour/02 Breakwater.flac"],
   chooseImage: async () => "/music/harbour/cover.png",
+  chooseFolder: async () => "/music/Night Ferry",
   onDrop: () => () => {},
   openExternal: (url) => void opened.push(url),
 };

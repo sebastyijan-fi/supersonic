@@ -5705,6 +5705,7 @@ dependencies = [
  "serde_json",
  "specta",
  "supersonic-core",
+ "supersonic-ingest",
  "supersonic-net",
  "supersonic-node",
  "supersonic-player",

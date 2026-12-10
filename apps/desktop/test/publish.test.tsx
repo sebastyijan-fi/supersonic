@@ -107,6 +107,22 @@ it("publish: warns when the server is away before the release date, and survives
   ]);
 });
 
+it("publish: a folder fills in the title, the tracks in order and the cover", async () => {
+  const app = await startApp({ route: { name: "publish" } });
+  await app.user.click(await screen.findByRole("button", { name: "Choose a folder" }));
+  expect(await screen.findByDisplayValue("Night Ferry")).toBeVisible();
+  for (const title of ["Harbour", "Breakwater", "Low Water", "Slack Tide"]) {
+    expect(screen.getByDisplayValue(title)).toBeVisible();
+  }
+  expect(screen.getByText(/cover\.png/)).toBeVisible();
+  // What is not lossless is left out, and said.
+  expect(screen.getByText(/Left out, because it is not lossless: demo\.mp3/)).toBeVisible();
+  // It goes on to the review like anything typed in.
+  await app.user.click(screen.getByRole("button", { name: "Review" }));
+  expect(await screen.findByRole("heading", { name: "Review" })).toBeVisible();
+  expect(screen.getByText("Night Ferry")).toBeVisible();
+});
+
 it("your server: an artist joins with an invite link", async () => {
   const app = await startApp({ route: { name: "server" } });
   await app.user.click(await screen.findByRole("button", { name: "Unpair this server" }));

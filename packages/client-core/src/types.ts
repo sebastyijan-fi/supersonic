@@ -37,6 +37,7 @@ export type {
   TrackHit_Serialize as TrackHit,
   ServerDetails_Serialize as ServerDetails,
   ServerSummary_Serialize as ServerSummary,
+  FolderDraft_Serialize as FolderDraft,
   HostedArtist,
   NewInvite,
   OperatedServer,

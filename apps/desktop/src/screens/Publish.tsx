@@ -126,6 +126,24 @@ export function Publish() {
   const [validation, setValidation] = useState<Validation | null>(null);
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [leftOut, setLeftOut] = useState<string[]>([]);
+
+  // A folder fills the form: what is there is replaced, and everything
+  // can be corrected before the review.
+  const readFolder = async () => {
+    setError(null);
+    try {
+      const path = await files.chooseFolder();
+      if (!path) return;
+      const folder = await node.readFolder(path);
+      setInput({ ...folder.input, credits: input.credits });
+      setLeftOut(folder.lossy);
+      setDraftId(null);
+      setValidation(null);
+    } catch (thrown) {
+      setError(describeError(thrown));
+    }
+  };
 
   const addFiles = (paths: string[]) =>
     setInput((current) => {
@@ -204,6 +222,7 @@ export function Publish() {
 
   const startOver = () => {
     setInput(EMPTY);
+    setLeftOut([]);
     setDate("");
     setDraftId(null);
     setValidation(null);
@@ -289,8 +308,14 @@ export function Publish() {
       {originWarning}
       <div className="form">
         <div className="dropzone">
-          <p>Drop audio files and cover art anywhere in this window, or choose them:</p>
+          <p>
+            Choose the folder your masters are in, drop audio files and cover art anywhere in this
+            window, or choose them one by one:
+          </p>
           <div className="actions">
+            <button type="button" className="primary" onClick={() => void readFolder()}>
+              Choose a folder
+            </button>
             <button type="button" onClick={() => void files.chooseAudio().then(addFiles)}>
               Choose audio files
             </button>
@@ -301,7 +326,17 @@ export function Publish() {
               Choose cover art
             </button>
           </div>
-          <p className="muted small">Lossless audio (WAV, FLAC, AIFF). Cover art as PNG or JPEG.</p>
+          <p className="muted small">
+            Lossless audio (WAV, FLAC, AIFF). Cover art as PNG or JPEG. From a folder, titles and
+            order come from the files’ tags, and the cover from an image in the folder or in the
+            files. Check them below.
+          </p>
+          {leftOut.length > 0 ? (
+            <Notice kind="warning">
+              Left out, because {leftOut.length === 1 ? "it is" : "they are"} not lossless:{" "}
+              {leftOut.map(fileName).join(", ")}. Publish from the masters.
+            </Notice>
+          ) : null}
         </div>
 
         <p>

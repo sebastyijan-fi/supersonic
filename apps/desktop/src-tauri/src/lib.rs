@@ -44,6 +44,7 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::unkeep_release,
             commands::search,
             commands::remove_artist,
+            commands::read_folder,
             commands::create_draft,
             commands::update_draft,
             commands::validate_draft,

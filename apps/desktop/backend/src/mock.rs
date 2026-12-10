@@ -185,11 +185,6 @@ fn problem(field: &str, message: &str, severity: Severity) -> Problem {
     }
 }
 
-fn has_extension(path: &str, allowed: &[&str]) -> bool {
-    path.rsplit_once('.')
-        .is_some_and(|(_, ext)| allowed.contains(&ext.to_ascii_lowercase().as_str()))
-}
-
 impl Mock {
     /// A mock node.
     pub fn new(start: Start) -> Mock {
@@ -843,78 +838,7 @@ impl Mock {
     }
 
     fn check_draft(&self, input: &DraftInput) -> Vec<Problem> {
-        let mut problems = Vec::new();
-        let title = input.title.trim();
-        if title.is_empty() {
-            problems.push(problem(
-                "title",
-                "Give the release a title.",
-                Severity::Error,
-            ));
-        } else if title.chars().count() > 200 {
-            problems.push(problem(
-                "title",
-                "The title is too long (200 characters at most).",
-                Severity::Error,
-            ));
-        }
-        match &input.artwork_path {
-            None => problems.push(problem(
-                "artwork",
-                "Add cover art (PNG or JPEG).",
-                Severity::Error,
-            )),
-            Some(path) if !has_extension(path, &["png", "jpg", "jpeg"]) => problems.push(problem(
-                "artwork",
-                "Cover art has to be a PNG or JPEG file.",
-                Severity::Error,
-            )),
-            Some(_) => {}
-        }
-        if input.tracks.is_empty() {
-            problems.push(problem(
-                "tracks",
-                "Add at least one track.",
-                Severity::Error,
-            ));
-        }
-        for (index, track) in input.tracks.iter().enumerate() {
-            let field = format!("tracks.{index}");
-            if track.title.trim().is_empty() {
-                problems.push(problem(&field, "Give the track a title.", Severity::Error));
-            }
-            if !has_extension(&track.path, &["wav", "flac", "aif", "aiff"]) {
-                problems.push(problem(
-                    &field,
-                    "Tracks have to be lossless audio: WAV, FLAC or AIFF.",
-                    Severity::Error,
-                ));
-            }
-            if input.tracks[..index]
-                .iter()
-                .any(|other| other.path == track.path)
-            {
-                problems.push(problem(
-                    &field,
-                    "This file is in the release twice.",
-                    Severity::Error,
-                ));
-            }
-        }
-        if input.kind == ReleaseKind::Single && input.tracks.len() > 3 {
-            problems.push(problem(
-                "tracks",
-                "A single has three tracks at most. Is this an EP?",
-                Severity::Warning,
-            ));
-        }
-        if input.release_at.is_some_and(|at| at < self.now_secs()) {
-            problems.push(problem(
-                "releaseAt",
-                "That date has passed: the release will be out as soon as it is published.",
-                Severity::Warning,
-            ));
-        }
+        let mut problems = check_input(input, self.now_secs());
         if !self.paired {
             problems.push(problem(
                 "origin",
@@ -1313,6 +1237,37 @@ impl Node for Mock {
         }
         self.events.push(NodeEvent::LibraryChanged);
         Ok(self.artist_summary(artist))
+    }
+
+    /// The mock's one folder: whatever the path, an EP called after it.
+    fn read_folder(&self, path: &str) -> Result<FolderDraft, NodeError> {
+        if path.trim().is_empty() {
+            return Err(NodeError::NotFound {
+                what: "that folder".into(),
+            });
+        }
+        let name = path.trim_end_matches(['/', '\\']);
+        let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let track = |file: &str, title: &str| DraftTrack {
+            path: format!("{path}/{file}"),
+            title: title.into(),
+        };
+        Ok(FolderDraft {
+            input: DraftInput {
+                title: name.into(),
+                kind: ReleaseKind::Ep,
+                credits: Vec::new(),
+                release_at: None,
+                artwork_path: Some(format!("{path}/cover.png")),
+                tracks: vec![
+                    track("01 Harbour.flac", "Harbour"),
+                    track("02 Breakwater.flac", "Breakwater"),
+                    track("03 Low Water.flac", "Low Water"),
+                    track("04 Slack Tide.flac", "Slack Tide"),
+                ],
+            },
+            lossy: vec![format!("{path}/demo.mp3")],
+        })
     }
 
     fn create_draft(&mut self, input: DraftInput) -> Result<Draft, NodeError> {

@@ -20,6 +20,8 @@ use std::process::{Command, Stdio};
 use supersonic_core::manifest::{Codec, Rendition, MAX_ABS_GAIN_CENTI_DB, SEEK_INTERVAL_MS};
 use supersonic_core::types::Blake3Hash;
 
+pub mod folder;
+
 /// The renditions every track gets, in bits per second, ascending.
 pub const BITRATES: [u32; 2] = [64_000, 128_000];
 

@@ -220,6 +220,17 @@ pub fn remove_artist(
     with(&app, &shared, |node| node.remove_artist(&artist_id))
 }
 
+/// Reads a folder on this machine as a release to be.
+#[tauri::command]
+#[specta::specta]
+pub fn read_folder(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    path: String,
+) -> Result<FolderDraft, NodeError> {
+    with(&app, &shared, |node| node.read_folder(&path))
+}
+
 /// Starts a draft of a release.
 #[tauri::command]
 #[specta::specta]

@@ -73,6 +73,7 @@ repository is not what the Rust would generate; regenerate it with
 | | `discard_draft` | `draftId` | nothing |
 | Origin | `pair_origin` | `code` | `OriginStatus` |
 | | `join_server` | `invite` | `OriginStatus` |
+| Publishing | `read_folder` | `path` | `FolderDraft` |
 | | `unpair_origin` | | `OriginStatus` |
 | | `get_origin_status` | | `OriginStatus` |
 | Sharing | `get_sharing_limits` | | `SharingLimits` |
@@ -184,6 +185,43 @@ artist up, and the quality choice.
   not count it yet). **Not on the real node:** `pair_origin` (a code
   names no server: `busy`, with words saying so) and `unpair_origin`
   (changes nothing).
+- **Publishing** (`backend/src/real/publish.rs`). Needs `ffmpeg` and
+  `ffprobe` with libopus on the artist's computer (ADR 0011); a draft
+  says so in words if they are missing.
+  - `read_folder` reads one folder (not folders inside it): lossless
+    files are the tracks, ordered by their disc and track tags, then
+    by name; titles from the title tag, else the file name without a
+    leading track number; the release's title from the album tag if
+    the tracks agree, else the folder's name; the cover is an image
+    called cover, folder, front or artwork, else the only image, else
+    the picture embedded in the first track that has one (written to
+    the app's work folder). Lossy files are named in `lossy` and left
+    out. Tags are untrusted text: control characters are dropped and
+    titles cut to 256 bytes. Nothing is kept: it fills the form.
+  - Drafts are kept in `drafts.json` and survive a restart.
+    `validate_draft` adds to the checks every node makes: files that
+    are gone, missing tools, no server joined (error), server silent
+    (warning).
+  - `publish_draft` starts a job and answers at once; the job says
+    where it is with `publishProgress`. **Encoding**: each track to
+    Opus 64k and 128k with its loudness, then the album's.
+    **Hashing**: the cover. **Signing**: the manifest is signed here
+    with the artist's key and the release stored on this computer.
+    **Pushing**: the artist's server is told, fetches from this
+    computer, and the job waits until it holds everything (30 minutes
+    at most; a server silent for 20 seconds has gone away). **Done**
+    carries the release's id; the draft is gone.
+  - The release id comes from the artist and the title, as on the
+    command line: publishing a title again is the next version of the
+    same release.
+  - A publish that fails while pushing has signed already. The draft
+    is kept and remembers the manifest: publishing it again unchanged
+    only sends. Changed, it signs the next version.
+  - "As soon as it is published" is dated by this computer's clock at
+    signing. A server whose clock is behind serves it once its own
+    clock gets there.
+  - Not built: a release note (it would be a new signed field), and
+    cancelling a publish.
 - **Running a server** (`spec/origin.md`, section 7). `pair_operator`
   takes the server's link or the address it printed
   (`<key>@<ip>:<port>`) and the operator code; the code goes only to

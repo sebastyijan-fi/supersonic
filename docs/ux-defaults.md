@@ -68,6 +68,11 @@ server, deleting user data, heavy dependencies.
 | 72 | A server that does not answer when joining: "Try again in a while; the invite is not used up." | True, and the worry people will have. |
 | 73 | Three of the twelve words are asked back, the same three each time the sheet is opened. Capitals do not matter. | Enough to show they were written down; a changing question would read as a trick. |
 | 74 | After the words are confirmed the app cannot show them again, and says so. | They are deleted from the computer at that moment. |
+| 76 | "Choose a folder" is the first, primary button on Publish; choosing files one by one and dropping them stay. | A folder of masters is how an album usually sits on disk. |
+| 77 | A folder replaces what was in the form (credits stay). | Choosing a folder means "this is the release". |
+| 78 | One to three tracks suggest a single, four to six an EP, more an album. Always changeable. | A guess that is usually right. |
+| 79 | Lossy files in the folder are left out with a notice naming them: "Publish from the masters." | Encoding from MP3 would bake in its damage. |
+| 80 | No release note field yet. | It would be a new signed field; waiting for the architect. |
 | 75 | An artist follows the server they joined, automatically. | So that what they publish shows on their own Front page. |
 
 ## Playing

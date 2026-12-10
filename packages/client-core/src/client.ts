@@ -6,6 +6,7 @@ import type {
   ArtistSummary,
   Draft,
   DraftInput,
+  FolderDraft,
   IdentityStatus,
   Library,
   NodeError,
@@ -55,6 +56,7 @@ export interface NodeClient {
   search(query: string): Promise<SearchResults>;
   removeArtist(artistId: string): Promise<ArtistSummary>;
 
+  readFolder(path: string): Promise<FolderDraft>;
   createDraft(input: DraftInput): Promise<Draft>;
   updateDraft(draftId: string, input: DraftInput): Promise<Draft>;
   validateDraft(draftId: string): Promise<Validation>;

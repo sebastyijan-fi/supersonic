@@ -48,6 +48,8 @@ export const commands = {
 	search: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<SearchResults_Serialize>("search", { query }, options),
 	/**  Removes everything of an artist from this device. */
 	removeArtist: (artistId: string, options?: InvokeOptions) => __TAURI_INVOKE<ArtistSummary>("remove_artist", { artistId }, options),
+	/**  Reads a folder on this machine as a release to be. */
+	readFolder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FolderDraft_Serialize>("read_folder", { path }, options),
 	/**  Starts a draft of a release. */
 	createDraft: (input: DraftInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Draft_Serialize>("create_draft", { input }, options),
 	/**  Replaces what a draft holds. */
@@ -265,6 +267,33 @@ export type FetchProgress = {
 	source: Source,
 	/**  How many devices are sending. */
 	peers: number,
+};
+
+/**  A folder read as a release to be: a suggestion to correct. */
+export type FolderDraft = FolderDraft_Serialize | FolderDraft_Deserialize;
+
+/**  A folder read as a release to be: a suggestion to correct. */
+export type FolderDraft_Deserialize = {
+	/**
+	 *  What the folder suggests: the title from the tracks' album tag
+	 *  or the folder's name, the tracks in tag order with their titles,
+	 *  a cover from the folder or from a track's embedded picture.
+	 */
+	input: DraftInput_Deserialize,
+	/**  Audio files left out because they are not lossless. */
+	lossy: string[],
+};
+
+/**  A folder read as a release to be: a suggestion to correct. */
+export type FolderDraft_Serialize = {
+	/**
+	 *  What the folder suggests: the title from the tracks' album tag
+	 *  or the folder's name, the tracks in tag order with their titles,
+	 *  a cover from the folder or from a track's embedded picture.
+	 */
+	input: DraftInput_Serialize,
+	/**  Audio files left out because they are not lossless. */
+	lossy: string[],
 };
 
 /**  What is new, for the first screen: at most 24 of each. */

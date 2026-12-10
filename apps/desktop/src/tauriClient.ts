@@ -24,6 +24,7 @@ export const tauriClient: NodeClient = {
   unkeepRelease: (releaseId) => commands.unkeepRelease(releaseId),
   search: (query) => commands.search(query),
   removeArtist: (artistId) => commands.removeArtist(artistId),
+  readFolder: (path) => commands.readFolder(path),
   createDraft: (input) => commands.createDraft(input),
   updateDraft: (draftId, input) => commands.updateDraft(draftId, input),
   validateDraft: (draftId) => commands.validateDraft(draftId),

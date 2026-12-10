@@ -146,6 +146,28 @@ async fn a_listener_finds_a_release_in_a_servers_catalogue_and_plays_it() {
         server.addr().id()
     );
 
+    // The server says what it is and where notices go: a new
+    // catalogue, with that in it, also after a restart.
+    assert_eq!(catalogue.profile, None);
+    let profile = feed::ServerProfile {
+        name: "TEST Server".to_owned(),
+        description: "For tests.".to_owned(),
+        contact: "mailto:notices@example.org".to_owned(),
+    };
+    let mut bad = profile.clone();
+    bad.contact = "nobody".to_owned();
+    assert!(server.set_server_profile(bad).await.is_err());
+    server.set_server_profile(profile.clone()).await.unwrap();
+    let (after, with) = listener.catalogue_of(&server.addr()).await.unwrap();
+    assert_eq!(after.sequence, head.sequence + 1);
+    assert_eq!(with.profile, Some(profile.clone()));
+    assert_eq!(with.artists, catalogue.artists);
+    // Set again to the same: nothing new is signed.
+    server.set_server_profile(profile.clone()).await.unwrap();
+    let (again, _) = listener.catalogue_of(&server.addr()).await.unwrap();
+    assert_eq!(again.sequence, after.sequence);
+    assert_eq!(server.server_profile(), Some(profile));
+
     server.shutdown().await;
     listener.shutdown().await;
 }

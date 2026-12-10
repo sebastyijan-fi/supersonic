@@ -149,6 +149,18 @@ enum Command {
         /// Show a pairing code even if an artist is already paired.
         #[arg(long)]
         pair: bool,
+        /// What the server is called, in its catalogue. Also read from
+        /// SUPERSONIC_SERVER_NAME.
+        #[arg(long)]
+        name: Option<String>,
+        /// Where the operator receives notices about what is hosted: an
+        /// email address or an https:// URL. PUBLIC: it is in the
+        /// catalogue. Also read from SUPERSONIC_CONTACT.
+        #[arg(long)]
+        contact: Option<String>,
+        /// A few words about the server, in its catalogue.
+        #[arg(long)]
+        description: Option<String>,
     },
     /// Give an artist a new signing key, signed for by the current one.
     /// Everything this node holds of the artist is endorsed, so that it
@@ -973,9 +985,50 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Command::Origin { pair } => {
+            Command::Origin {
+                pair,
+                name,
+                contact,
+                description,
+            } => {
                 println!("origin at:");
                 println!("  {}", node.addr());
+                // What the server says of itself: as given now, over
+                // what was kept.
+                let given = |flag: &Option<String>, variable: &str| {
+                    flag.clone()
+                        .or_else(|| std::env::var(variable).ok())
+                        .filter(|text| !text.trim().is_empty())
+                };
+                let kept = node.server_profile();
+                let name = given(name, "SUPERSONIC_SERVER_NAME")
+                    .or(kept.as_ref().map(|profile| profile.name.clone()));
+                let contact = match given(contact, "SUPERSONIC_CONTACT") {
+                    Some(typed) => Some(supersonic_core::feed::contact_from(&typed).context(
+                        "the contact for notices is an email address or an https:// URL",
+                    )?),
+                    None => kept.as_ref().map(|profile| profile.contact.clone()),
+                };
+                match (name, contact) {
+                    (Some(name), Some(contact)) => {
+                        let profile = supersonic_core::feed::ServerProfile {
+                            name,
+                            description: description
+                                .clone()
+                                .or(kept.map(|profile| profile.description))
+                                .unwrap_or_default(),
+                            contact,
+                        };
+                        node.set_server_profile(profile.clone())
+                            .await
+                            .context("the server's name, description or contact was refused")?;
+                        println!("server \"{}\", notices to {} (public)", profile.name, profile.contact);
+                    }
+                    _ => println!(
+                        "no name and contact for notices are set (--name, --contact): the \
+                         server works, and no index will list it"
+                    ),
+                }
                 let paired = node.paired_artists();
                 for artist in &paired {
                     println!("paired for artist {artist}");
@@ -1088,6 +1141,15 @@ async fn main() -> Result<()> {
             Command::Catalogue { server } => {
                 let (head, catalogue) = node.catalogue_of(server).await?;
                 println!("catalogue {} of {}", head.sequence, head.key);
+                match &catalogue.profile {
+                    Some(profile) => {
+                        println!("server \"{}\", notices to {}", profile.name, profile.contact);
+                        for line in profile.description.lines() {
+                            println!("  {line}");
+                        }
+                    }
+                    None => println!("the server gives no name and no contact for notices"),
+                }
                 for artist in &catalogue.artists {
                     println!("{}  {}", artist.artist, artist.name);
                     for release in &artist.releases {

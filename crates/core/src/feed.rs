@@ -265,6 +265,71 @@ pub struct CatalogueArtist {
 pub struct Catalogue {
     /// Ascending by artist id.
     pub artists: Vec<CatalogueArtist>,
+    /// What the server says of itself. `None` from a server that gave
+    /// no contact for notices: an index does not list such a server.
+    pub profile: Option<ServerProfile>,
+}
+
+/// The most bytes in a server's description.
+pub const MAX_DESCRIPTION_BYTES: usize = 1024;
+/// The most bytes in a contact for notices.
+pub const MAX_CONTACT_BYTES: usize = 256;
+
+/// What a server says of itself, signed with the rest of its catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerProfile {
+    /// What the server is called: a line of 1 to 256 bytes.
+    pub name: String,
+    /// What it is, in its operator's words: at most 1,024 bytes, no
+    /// control characters but line breaks. May be empty.
+    pub description: String,
+    /// Where its operator receives notices: `mailto:` and one address,
+    /// or an `https://` URL. Public.
+    pub contact: String,
+}
+
+/// Whether `text` is a contact for notices: `mailto:` followed by one
+/// address with no `?` part, or an `https://` URL; 3 to 256 bytes, no
+/// control characters, no whitespace.
+pub fn is_contact(text: &str) -> bool {
+    let plain = text.len() <= MAX_CONTACT_BYTES
+        && !text.chars().any(|c| c.is_control() || c.is_whitespace());
+    let mail = text.strip_prefix("mailto:").is_some_and(|address| {
+        let mut parts = address.split('@');
+        let (Some(user), Some(host), None) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        !user.is_empty() && host.contains('.') && !address.contains('?')
+    });
+    let web = text
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    plain && (mail || web)
+}
+
+/// A contact as a person types it: a bare address becomes `mailto:`.
+/// `None` if it is no contact either way.
+pub fn contact_from(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let contact = if typed.contains("://") || typed.starts_with("mailto:") {
+        typed.to_owned()
+    } else {
+        format!("mailto:{typed}")
+    };
+    is_contact(&contact).then_some(contact)
+}
+
+impl ServerProfile {
+    /// Whether every field is within its limits.
+    pub fn valid(&self) -> bool {
+        is_line(&self.name, MAX_TEXT_BYTES)
+            && self.description.len() <= MAX_DESCRIPTION_BYTES
+            && !self
+                .description
+                .chars()
+                .any(|c| c.is_control() && c != '\n')
+            && is_contact(&self.contact)
+    }
 }
 
 fn is_line(text: &str, max: usize) -> bool {
@@ -279,6 +344,7 @@ impl Catalogue {
                 .artists
                 .windows(2)
                 .all(|pair| pair[0].artist < pair[1].artist)
+            && self.profile.as_ref().is_none_or(ServerProfile::valid)
             && self.artists.iter().all(|artist| {
                 is_line(&artist.name, MAX_TEXT_BYTES)
                     && artist.releases.len() <= MAX_RELEASES_PER_ARTIST
@@ -337,7 +403,15 @@ impl Catalogue {
                 ])
             })
             .collect();
-        let body = Value::Array(vec![Value::Array(artists)]).encode();
+        let mut top = vec![Value::Array(artists)];
+        if let Some(profile) = &self.profile {
+            top.push(Value::Array(vec![
+                Value::Text(profile.name.clone()),
+                Value::Text(profile.description.clone()),
+                Value::Text(profile.contact.clone()),
+            ]));
+        }
+        let body = Value::Array(top).encode();
         if body.len() as u64 > MAX_BODY_BYTES {
             return Err(FeedError::TooLarge);
         }
@@ -354,8 +428,24 @@ impl Catalogue {
         let Ok(Value::Array(top)) = Value::decode(bytes) else {
             return Err(bad);
         };
-        let [Value::Array(artists)] = top.as_slice() else {
-            return Err(bad);
+        // One element from a server that says nothing of itself; two
+        // from one that does.
+        let (artists, profile) = match top.as_slice() {
+            [Value::Array(artists)] => (artists, None),
+            [Value::Array(artists), Value::Array(profile)] => {
+                let [Value::Text(name), Value::Text(description), Value::Text(contact)] =
+                    profile.as_slice()
+                else {
+                    return Err(bad);
+                };
+                let profile = ServerProfile {
+                    name: name.clone(),
+                    description: description.clone(),
+                    contact: contact.clone(),
+                };
+                (artists, Some(profile))
+            }
+            _ => return Err(bad),
         };
         let artists = artists
             .iter()
@@ -407,7 +497,7 @@ impl Catalogue {
                 })
             })
             .collect::<Result<_, _>>()?;
-        let catalogue = Catalogue { artists };
+        let catalogue = Catalogue { artists, profile };
         if catalogue.valid() {
             Ok(catalogue)
         } else {
@@ -498,7 +588,84 @@ mod tests {
                     releases: vec![],
                 },
             ],
+            profile: None,
         }
+    }
+
+    #[test]
+    fn a_server_says_what_it_is_and_where_notices_go() {
+        let profile = ServerProfile {
+            name: "TEST Server".to_owned(),
+            description: "A test.\nTwo lines.".to_owned(),
+            contact: "mailto:notices@example.org".to_owned(),
+        };
+        let mut with = catalogue();
+        with.profile = Some(profile.clone());
+        let body = with.encode().unwrap();
+        assert_eq!(Catalogue::decode(&body).unwrap(), with);
+        // Without one, the body is as it was before profiles existed.
+        let without = catalogue().encode().unwrap();
+        assert_eq!(Catalogue::decode(&without).unwrap().profile, None);
+        assert_ne!(body, without);
+
+        let refused = |edit: &dyn Fn(&mut ServerProfile)| {
+            let mut changed = catalogue();
+            let mut bad = profile.clone();
+            edit(&mut bad);
+            changed.profile = Some(bad);
+            changed.encode().is_err()
+        };
+        assert!(refused(&|p| p.name = String::new()));
+        assert!(refused(&|p| p.name = "two\nlines".to_owned()));
+        assert!(refused(
+            &|p| p.description = "x".repeat(MAX_DESCRIPTION_BYTES + 1)
+        ));
+        assert!(refused(&|p| p.description = "a\u{7}bell".to_owned()));
+        assert!(refused(&|p| p.contact = String::new()));
+        assert!(!refused(&|p| p.description = String::new()));
+    }
+
+    #[test]
+    fn a_contact_is_one_address_or_one_https_url() {
+        for good in [
+            "mailto:a@b.example",
+            "https://example.org/notices",
+            "https://example.org",
+        ] {
+            assert!(is_contact(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a@b.example",
+            "mailto:",
+            "mailto:nobody",
+            "mailto:a@b",
+            "mailto:a@b.example?subject=x",
+            "mailto:a@b.example, c@d.example",
+            "mailto:a@b@c.example",
+            "http://example.org",
+            "https://",
+            "https:///path",
+            "https://example.org/a b",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_contact(bad), "{bad}");
+        }
+        assert!(!is_contact(&format!(
+            "https://example.org/{}",
+            "x".repeat(256)
+        )));
+        // As typed: a bare address is mail.
+        assert_eq!(
+            contact_from(" notices@example.org ").as_deref(),
+            Some("mailto:notices@example.org")
+        );
+        assert_eq!(
+            contact_from("https://example.org/n").as_deref(),
+            Some("https://example.org/n")
+        );
+        assert_eq!(contact_from("http://example.org"), None);
+        assert_eq!(contact_from("nobody"), None);
     }
 
     #[test]

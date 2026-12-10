@@ -1204,3 +1204,14 @@ it with the protocol instead of a shortcut.
   not crypto wallet words is in `keygen`'s output and on the app's
   backup sheet. The derivation was already domain-separated and has
   vectors; the context is `supersonic.zone/recovery-key/v0`.
+- **The server profile built:** name, description and contact for
+  notices, signed in the catalogue, set with `supersonic origin
+  --name --contact --description` (or the environment), kept in
+  `server-profile`, shown on the server's page in the app with the
+  server's address beside its name. **Changed from what I specified
+  yesterday, flagged:** a server without a contact still serves its
+  catalogue (in the old one-element form) and simply is not listed by
+  an index, instead of listing nothing. A wire format: the catalogue
+  body's optional second element.
+- The architect will walk the whole loop on the fresh server himself;
+  I test locally and hand over.

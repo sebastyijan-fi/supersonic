@@ -180,21 +180,23 @@ It is not trusted with any key. It cannot publish, revoke, or change the
 artist's profile, and nothing it serves is believed without the artist's
 signature.
 
-## 6. The contact for notices (specified 2026-12-09, not built)
+## 6. The server's name and its contact for notices
 
-An origin's operator is accountable for what it hosts, and says where
-a notice can be sent.
+Built 2026-12-10. An origin's operator is accountable for what it
+hosts, and says where a notice can be sent.
 
-- `supersonic origin` takes it as a setting (`--contact`, or
-  `SUPERSONIC_CONTACT` in the service's environment file, which the
-  installer asks for): an email address or an `https://` URL. An
-  address given bare is stored as `mailto:`.
-- **Required for listing.** Without one the origin still pairs,
-  receives and serves, and answers a request for its catalogue with
-  "not available": it lists nothing, and so is in no index. It says so
-  at start and in `supersonic origin status`.
-- It is published in the catalogue ([`feeds.md`](feeds.md), section
-  3a) and on the origin's legal page, once origins have pages (roadmap
-  B13).
-- It is the operator's, and applies to every artist on a shared
-  origin. An artist's own, optional contact is in their profile.
+- `supersonic origin` takes `--name`, `--contact` and `--description`,
+  the first two also from `SUPERSONIC_SERVER_NAME` and
+  `SUPERSONIC_CONTACT` in the service's environment. The contact is an
+  email address or an `https://` URL; an address given bare is stored
+  as `mailto:`. What is given replaces what was kept (the file
+  `server-profile` in the data directory); what is not given stays.
+- With a name and a contact, both are in the catalogue
+  ([`feeds.md`](feeds.md), section 3a). Without, the origin pairs,
+  receives, serves and lists as before, says at start that no index
+  will list it, and its catalogue carries no profile.
+- The contact is the operator's, and applies to every artist on a
+  shared origin. An artist's own, optional contact is in their
+  profile.
+- It will also be on the origin's legal page, once origins have pages
+  (roadmap B13).

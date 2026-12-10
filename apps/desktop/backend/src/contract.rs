@@ -300,6 +300,14 @@ pub struct ServerDetails {
     /// What it lists, newest first. Each is verified against its
     /// artist's signature before it is shown.
     pub releases: Vec<ReleaseSummary>,
+    /// Where it is: the host of its link. The name is the server's own
+    /// word; this is not.
+    pub address: String,
+    /// What it says of itself. Empty if nothing.
+    pub description: String,
+    /// Where its operator receives notices: a `mailto:` address or an
+    /// `https://` URL, as text. `None` if it gives none.
+    pub contact: Option<String>,
 }
 
 /// What a link led to.

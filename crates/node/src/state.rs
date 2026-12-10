@@ -4,7 +4,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use supersonic_core::copy::{CopyContext, CopyState, LocalCopy};
-use supersonic_core::feed::{self, Catalogue, CatalogueArtist, CatalogueRelease, FeedKind};
+use supersonic_core::feed::{
+    self, Catalogue, CatalogueArtist, CatalogueRelease, FeedKind, ServerProfile,
+};
 use supersonic_core::holders::{self, HolderTable, Request};
 use supersonic_core::identity::{
     ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
@@ -254,6 +256,8 @@ pub(crate) struct State {
     started_at: Option<Timestamp>,
     /// As an origin: the code on offer to pair with, if any.
     offer: Option<PairingOffer>,
+    /// What this server says of itself in its catalogue.
+    server_profile: Option<ServerProfile>,
     /// As an origin: per artist, the device that speaks for the artist.
     paired_devices: HashMap<ArtistId, PublicKey>,
     /// As an artist's device: per artist, the origins paired with.
@@ -307,6 +311,7 @@ impl State {
             remembered: HashMap::new(),
             started_at: None,
             offer: None,
+            server_profile: None,
             paired_devices: HashMap::new(),
             paired_origins: HashMap::new(),
             work: VecDeque::new(),
@@ -547,9 +552,23 @@ impl State {
                 releases,
             });
         }
-        let mut catalogue = Catalogue { artists };
+        let mut catalogue = Catalogue {
+            artists,
+            profile: self.server_profile.clone(),
+        };
         catalogue.sort();
         catalogue
+    }
+
+    pub(crate) fn server_profile(&self) -> Option<ServerProfile> {
+        self.server_profile.clone()
+    }
+
+    pub(crate) fn set_server_profile(&mut self, profile: Option<ServerProfile>) {
+        if self.server_profile != profile {
+            self.server_profile = profile;
+            self.hosted_changed = true;
+        }
     }
 
     /// Whether what a catalogue is made from may have changed since

@@ -472,6 +472,41 @@ pub(crate) fn marked_copies(data_dir: &Path) -> io::Result<Vec<(Blake3Hash, u32)
 }
 
 /// BLAKE3 hash and size of a file, read in pieces.
+/// What a server says of itself, as kept on disk: the canonical CBOR of
+/// `[name, description, contact]`.
+pub(crate) fn store_server_profile(
+    data_dir: &Path,
+    profile: &supersonic_core::feed::ServerProfile,
+) -> io::Result<()> {
+    use supersonic_core::cbor::Value;
+    let bytes = Value::Array(vec![
+        Value::Text(profile.name.clone()),
+        Value::Text(profile.description.clone()),
+        Value::Text(profile.contact.clone()),
+    ])
+    .encode();
+    write_atomic(&data_dir.join("server-profile"), &bytes)
+}
+
+/// The profile kept on disk, if there is a valid one.
+pub(crate) fn load_server_profile(data_dir: &Path) -> Option<supersonic_core::feed::ServerProfile> {
+    use supersonic_core::cbor::Value;
+    let bytes = fs::read(data_dir.join("server-profile")).ok()?;
+    let Ok(Value::Array(fields)) = Value::decode(&bytes) else {
+        return None;
+    };
+    let [Value::Text(name), Value::Text(description), Value::Text(contact)] = fields.as_slice()
+    else {
+        return None;
+    };
+    let profile = supersonic_core::feed::ServerProfile {
+        name: name.clone(),
+        description: description.clone(),
+        contact: contact.clone(),
+    };
+    profile.valid().then_some(profile)
+}
+
 pub(crate) fn hash_file(path: &Path) -> io::Result<(Blake3Hash, u64)> {
     let mut hasher = blake3::Hasher::new();
     let size = io::copy(&mut File::open(path)?, &mut hasher)?;

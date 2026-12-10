@@ -63,6 +63,13 @@ describe("links, against the mock node", () => {
     expect(screen.queryByRole("list", { name: "From your servers" })).toBeNull();
   });
 
+  it("a server's page says what the server says of itself, and where it is", async () => {
+    const app = await startApp();
+    await paste(app, MUSIC);
+    expect(await screen.findByText(/Mostly tape hiss/)).toBeVisible();
+    expect(screen.getByText(/^notices@/)).toBeVisible();
+  });
+
   it("a link that is not one, or leads nowhere, says so in words", async () => {
     const app = await startApp();
     await paste(app, "music.example/tidelines");

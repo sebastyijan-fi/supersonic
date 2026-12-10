@@ -583,6 +583,28 @@ impl<T: BlobTransport> Node<T> {
             }
         }
         self.quarantined = quarantined;
+        let profile = storage::load_server_profile(&self.data_dir);
+        self.state().set_server_profile(profile);
+        self.refresh_catalogue().await?;
+        Ok(())
+    }
+
+    /// What this server says of itself in its catalogue, if anything.
+    pub fn server_profile(&self) -> Option<feed::ServerProfile> {
+        self.state().server_profile()
+    }
+
+    /// Sets what this server says of itself: kept on disk, and in the
+    /// catalogue from now on. Refused if a field is over its limit or
+    /// the contact is not one (`docs/spec/feeds.md`, 3a).
+    pub async fn set_server_profile(&self, profile: feed::ServerProfile) -> Result<(), NodeError> {
+        if !profile.valid() {
+            return Err(NodeError::Catalogue(
+                "the server's name, description or contact is not valid".to_owned(),
+            ));
+        }
+        storage::store_server_profile(&self.data_dir, &profile)?;
+        self.state().set_server_profile(Some(profile));
         self.refresh_catalogue().await?;
         Ok(())
     }

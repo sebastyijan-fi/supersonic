@@ -18,7 +18,8 @@ export function MusicServer(props: { link: string }) {
       <p className="muted">Loading…</p>
     );
   }
-  const { summary, releases } = server.data;
+  const details = server.data;
+  const { summary, releases } = details;
 
   const copy = () => {
     navigator.clipboard.writeText(summary.link).then(
@@ -36,6 +37,8 @@ export function MusicServer(props: { link: string }) {
         {summary.added ? <span className="tag solid">Added</span> : null}
       </div>
       <h1>{summary.name}</h1>
+      <p className="label">{details.address}</p>
+      {details.description ? <p className="lede">{details.description}</p> : null}
       <p>
         This server lists music. Every release is checked against its artist’s signature before
         it is shown.
@@ -68,6 +71,12 @@ export function MusicServer(props: { link: string }) {
       <dl className="facts">
         <dt>Link</dt>
         <dd className="link-text">{summary.link}</dd>
+        <dt>Notices</dt>
+        <dd className="link-text">
+          {details.contact
+            ? details.contact.replace(/^mailto:/, "")
+            : "This server gives no contact for notices."}
+        </dd>
         <dt>Last answered</dt>
         <dd>
           {summary.lastAnswered === null

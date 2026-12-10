@@ -43,6 +43,14 @@ server, deleting user data, heavy dependencies.
 | 35 | A followed artist's own servers are asked for news even if you do not follow those servers. | Otherwise following would depend on which server you happened to add. |
 | 36 | An empty Front page says what to do next and links to the Library. | |
 
+## Servers
+
+| # | Default | Why |
+|---|---|---|
+| 50 | A server is shown under the name it gives itself, with its address (the host of its link) in small type right under it. | A name is only a claim; the address is where it really is. |
+| 51 | The contact for notices is shown as plain text, not as a link, and without "mailto:". | The app opens nothing on its own. |
+| 52 | A server with no name and contact still works and shows under its address; its page says it gives no contact. | Decided when built; see `spec/feeds.md` 3a. |
+
 ## Playing
 
 | # | Default | Why |

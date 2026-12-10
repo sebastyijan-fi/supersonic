@@ -105,7 +105,12 @@ impl Server {
     fn summary(&self) -> ServerSummary {
         ServerSummary {
             id: self.id(),
-            name: self.link.host.clone(),
+            // Its own name for itself, if it gives one; else where it is.
+            name: self
+                .catalogue
+                .profile
+                .as_ref()
+                .map_or_else(|| self.link.host.clone(), |profile| profile.name.clone()),
             link: Link::Origin(self.link.clone()).to_string(),
             added: self.added,
             artist_count: self.catalogue.artists.len() as u32,
@@ -1022,6 +1027,18 @@ impl RealNode {
         ServerDetails {
             summary: server.summary(),
             releases: self.listed(server),
+            address: server.link.host.clone(),
+            description: server
+                .catalogue
+                .profile
+                .as_ref()
+                .map(|profile| profile.description.clone())
+                .unwrap_or_default(),
+            contact: server
+                .catalogue
+                .profile
+                .as_ref()
+                .map(|profile| profile.contact.clone()),
         }
     }
 

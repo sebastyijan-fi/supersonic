@@ -881,6 +881,18 @@ export type ServerDetails_Deserialize = {
 	 *  artist's signature before it is shown.
 	 */
 	releases: ReleaseSummary_Deserialize[],
+	/**
+	 *  Where it is: the host of its link. The name is the server's own
+	 *  word; this is not.
+	 */
+	address: string,
+	/**  What it says of itself. Empty if nothing. */
+	description: string,
+	/**
+	 *  Where its operator receives notices: a `mailto:` address or an
+	 *  `https://` URL, as text. `None` if it gives none.
+	 */
+	contact?: string | null,
 };
 
 /**  A server's page. */
@@ -892,6 +904,18 @@ export type ServerDetails_Serialize = {
 	 *  artist's signature before it is shown.
 	 */
 	releases: ReleaseSummary_Serialize[],
+	/**
+	 *  Where it is: the host of its link. The name is the server's own
+	 *  word; this is not.
+	 */
+	address: string,
+	/**  What it says of itself. Empty if nothing. */
+	description: string,
+	/**
+	 *  Where its operator receives notices: a `mailto:` address or an
+	 *  `https://` URL, as text. `None` if it gives none.
+	 */
+	contact: string | null,
 };
 
 /**  A server (an origin) and what it lists, in short. */

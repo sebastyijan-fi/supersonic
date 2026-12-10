@@ -502,6 +502,9 @@ impl Mock {
         ServerDetails {
             summary: self.server_summary(index),
             releases: self.newest_first(self.servers[index].releases.clone()),
+            address: self.servers[index].host.to_owned(),
+            description: "A small label's server. Mostly tape hiss.".to_owned(),
+            contact: Some(format!("mailto:notices@{}", self.servers[index].host)),
         }
     }
 

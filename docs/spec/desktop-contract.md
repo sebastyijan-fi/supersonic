@@ -156,6 +156,11 @@ artist up, and the quality choice.
   minute). The list is the file `backed-up` in the data directory.
   `unpin_artist` stops that and deletes nothing (decided
   2026-12-09): the music becomes ordinary cache.
+- **A server's page** (`ServerDetails`) carries what the server says
+  of itself: `description` and `contact`, and `address`, the host of
+  its link. `ServerSummary.name` is the server's own name where it
+  gives one, otherwise the host; the address is always shown beside
+  it, because a name is only a claim.
 - **Following** (`follow_artist`; the file `followed`): the artist's
   releases show first on the front page, and their own servers, as
   their profile names them, are asked for their catalogue at every

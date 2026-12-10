@@ -73,50 +73,55 @@ release entry = [ release id (16 bytes), manifest hash (32 bytes),
   start. The last signed head is kept on disk (`catalogue.head`), so
   that the sequence survives a restart and does not move when nothing
   changed.
-- **The contact for notices** (specified 2026-12-09, **not built**;
-  section 3a). The body becomes
-  `CBOR [ [ artist entry, … ], contact ]`.
+- **What the server says of itself** is a second element of the
+  body, when it says anything: section 3a.
 - **Every entry is a hint.** A reader fetches the manifest named,
   verifies it and its artist's profile as always, and shows nothing as
   the artist's that this did not confirm.
 
-## 3a. The contact for notices
+## 3a. What a server says of itself
 
-Decided by the architect (roadmap, "Contact for notices"): whoever
-hosts music says where a notice about it can be sent. Specified here;
-the reference node does not carry it yet.
+Decided by the architect (roadmap, "Contact for notices"; ADR 0029).
+Built 2026-12-10.
 
 ```
-body    = CBOR [ [ artist entry, … ], contact ]
-contact = text
+body    = CBOR [ [ artist entry, … ] ]                   says nothing
+        | CBOR [ [ artist entry, … ], profile ]
+profile = [ name, description, contact ]                all text
 ```
 
-- `contact` is where the origin's operator receives notices: one of
-  - `mailto:` followed by one address, with no `?` part, or
+- `name`: what the server is called. A line of 1 to 256 bytes.
+- `description`: its operator's words about it. At most 1,024 bytes,
+  no control characters but line breaks. May be empty.
+- `contact`: where the operator receives notices about what is
+  hosted. One of
+  - `mailto:` followed by one address (`user@host.tld`), with no `?`
+    part, or
   - an `https://` URL.
 
-  3 to 256 bytes, no control characters, no whitespace. Anything else
-  makes the catalogue invalid.
-- It is **required**. `supersonic origin` will refuse to start
-  listing without one configured (`origin.md`, section 6). It is a
-  real field and not an extension because others rely on it: an index
-  lists no origin without it (ADR 0028).
-- It is covered by the origin's signature like the rest of the body,
-  and changing it is a new catalogue. Nothing verifies that anybody
-  reads the address: the signature says who named it, no more.
+  3 to 256 bytes, no control characters, no whitespace.
+- A profile with a field outside these limits makes the catalogue
+  invalid. There is no profile without a contact.
+- **A server without a profile still serves its catalogue**, in the
+  one-element form, and a reader reads it. What it loses is listing:
+  an index lists no server that gives no contact (ADR 0028). (As first
+  specified, such a server would have listed nothing at all. Changed
+  when built: a server somebody was handed a link to should not go
+  dark over a missing setting.)
+- All of it is covered by the server's signature like the rest of the
+  body, and changing it is a new catalogue. Nothing verifies that
+  anybody reads the address, or that the name is not somebody else's:
+  the signature says which key said it, no more. A reader shows where
+  the server is (the host of its link) beside the name.
 - It is public and republished by indexes, verbatim. An operator
   should use an address made for the purpose.
-- A reader shows it as text, on the server's page and with "Report".
-  A reader MUST NOT fetch an `https://` contact on its own, and opens
-  either form only when the person asks, in the system's mail program
-  or browser.
-- **Until the freeze** a reader accepts a body of one element, as
-  built on 2026-12-08, and treats that origin as having given no
-  contact. At the freeze the one-element form goes.
+- A reader shows the contact as text. It MUST NOT fetch an `https://`
+  contact on its own, and opens either form only when the person
+  asks, in the system's mail program or browser.
 
 An artist may name a contact of their own: the profile extension
 `contact` (`manifest.md`, section 5), same form and limits. Optional,
-shown beside the origin's, and relied on by nothing.
+shown beside the server's, and relied on by nothing. (Not built.)
 
 ## 4. Open
 

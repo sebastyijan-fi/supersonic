@@ -21,6 +21,7 @@ import { Release } from "./screens/Release";
 import { Server } from "./screens/Server";
 import { FrontPage } from "./screens/FrontPage";
 import { Operate } from "./screens/Operate";
+import { YourPage } from "./screens/YourPage";
 import { Search } from "./screens/Search";
 import { Sharing } from "./screens/Sharing";
 
@@ -34,6 +35,7 @@ const LISTEN: Item[] = [
 ];
 const STUDIO: Item[] = [
   { route: { name: "publish" }, label: "Publish a release" },
+  { route: { name: "page" }, label: "Your page" },
   { route: { name: "server" }, label: "Your server" },
   { route: { name: "identity" }, label: "Backup words" },
 ];
@@ -50,6 +52,8 @@ function Screen(props: { route: Route }) {
       return <FrontPage />;
     case "operate":
       return <Operate />;
+    case "page":
+      return <YourPage />;
     case "library":
       return <Library />;
     case "artists":

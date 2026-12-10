@@ -14,6 +14,8 @@ export type Route =
   | { name: "server" }
   // A server this app runs as its operator.
   | { name: "operate" }
+  // What the artist says of themselves.
+  | { name: "page" }
   // Somebody's server that lists music, by its link. "server" above is
   // the artist's own.
   | { name: "music-server"; link: string }
@@ -46,6 +48,7 @@ export function parse(hash: string): Route {
     case "publish":
     case "server":
     case "operate":
+    case "page":
     case "sharing":
     case "identity":
       return { name };

@@ -6,7 +6,9 @@
 //! here is the order of doing things so that nothing is lost half-way: the
 //! new key is on disk before any profile names it.
 
-use supersonic_core::identity::{EndorsementList, KeyState, PreviousKey, Profile};
+use supersonic_core::identity::{
+    EndorsementList, Gig, KeyState, PreviousKey, Profile, ProfileLink,
+};
 use supersonic_core::keys::SecretKey;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey};
 use supersonic_net::BlobTransport;
@@ -160,6 +162,24 @@ impl<T: BlobTransport> Node<T> {
     ) -> Result<(), NodeError> {
         self.edit_profile(artist, |profile| profile.origins = origins)
             .await
+    }
+
+    /// Replaces what the artist says of themselves: the text, the links
+    /// and the gigs, signing with the artist's signing key held here.
+    /// The photo is left as it is.
+    pub async fn set_presentation(
+        &self,
+        artist: ArtistId,
+        about: String,
+        links: Vec<ProfileLink>,
+        gigs: Vec<Gig>,
+    ) -> Result<(), NodeError> {
+        self.edit_profile(artist, |profile| {
+            profile.about = about;
+            profile.links = links;
+            profile.gigs = gigs;
+        })
+        .await
     }
 
     /// Sets what the artist is called, signing with the artist's signing

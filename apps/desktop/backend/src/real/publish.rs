@@ -176,6 +176,7 @@ impl RealNode {
         });
         Ok(FolderDraft {
             input: DraftInput {
+                note: String::new(),
                 title,
                 kind: match folder.tracks.len() {
                     0..=3 => ReleaseKind::Single,
@@ -559,7 +560,12 @@ async fn sign(
         supersedes,
         album_gain_centi_db,
         album_true_peak_centi_db,
-        note: String::new(),
+        note: input
+            .note
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .trim()
+            .to_owned(),
         extensions: Extensions::new(),
     }
     .sign(&key)

@@ -42,6 +42,7 @@ const EMPTY: DraftInput = {
   releaseAt: null,
   artworkPath: null,
   tracks: [],
+  note: "",
 };
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -470,6 +471,20 @@ export function Publish() {
             Add a credit
           </button>
         </fieldset>
+
+        <label htmlFor="note">A note to listeners (optional)</label>
+        <textarea
+          id="note"
+          rows={4}
+          value={input.note}
+          maxLength={2000}
+          onChange={(event) => setInput({ ...input, note: event.target.value })}
+        />
+        <p className="muted small">
+          Shown beside the release: how it was made, who to thank. Public, and signed with the
+          release.
+        </p>
+        <Problems problems={problemsFor(shown, "note")} />
 
         {error ? <Notice kind="error">{error}</Notice> : null}
         <div className="actions">

@@ -7,6 +7,7 @@ import type {
   Draft,
   DraftInput,
   FolderDraft,
+  ArtistPage,
   IdentityStatus,
   Library,
   NodeError,
@@ -85,6 +86,11 @@ export interface NodeClient {
   revokeInvite(serverId: string, inviteId: string): Promise<OperatorOverview>;
   getQuality(): Promise<Quality>;
   setQuality(quality: Quality): Promise<Quality>;
+
+  /** What the artist says of themselves, to edit. */
+  getArtistPage(): Promise<ArtistPage>;
+  /** Replaces it: signed here, sent to the artist's server, public. */
+  setArtistPage(page: ArtistPage): Promise<ArtistPage>;
 
   getIdentity(): Promise<IdentityStatus>;
   createIdentity(name: string): Promise<IdentityStatus>;

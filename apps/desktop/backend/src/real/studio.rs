@@ -16,7 +16,7 @@ use supersonic_core::recovery_words::RecoveryWords;
 use supersonic_core::types::{ArtistId, Blake3Hash};
 use zeroize::Zeroizing;
 
-use super::{addr_of, locked, now, operator_error, RealNode};
+use super::{addr_of, locked, now, operator_error, shown_gig, shown_link, RealNode};
 use crate::contract::*;
 
 /// How many of the twelve words are asked back.
@@ -90,6 +90,68 @@ impl RealNode {
     /// first by id if there are several (the app makes only one).
     pub(super) fn own_artist(&self) -> Option<ArtistId> {
         self.common.own_artist()
+    }
+
+    /// What the artist says of themselves, from their latest profile.
+    pub(super) fn page(&self) -> Result<ArtistPage, NodeError> {
+        let artist = self.own_artist().ok_or(NodeError::NoIdentity)?;
+        let record = self
+            .common
+            .peer
+            .artist(&artist)
+            .ok_or(NodeError::NoIdentity)?;
+        Ok(record
+            .head()
+            .map(|head| ArtistPage {
+                about: head.profile().about.clone(),
+                links: head.profile().links.iter().map(shown_link).collect(),
+                gigs: head.profile().gigs.iter().map(shown_gig).collect(),
+            })
+            .unwrap_or_default())
+    }
+
+    /// Signs a profile that says `page`, and sends it to the artist's
+    /// servers. A server that is away gets it when the app next reaches
+    /// it.
+    pub(super) fn set_page(&mut self, page: ArtistPage) -> Result<ArtistPage, NodeError> {
+        use supersonic_core::identity::{Gig as SignedGig, LinkKind as Signed, ProfileLink};
+        let artist = self.own_artist().ok_or(NodeError::NoIdentity)?;
+        let page = tidy_page(page);
+        let problems = check_page(&page);
+        if !problems.is_empty() {
+            return Err(NodeError::Invalid { problems });
+        }
+        let links = page
+            .links
+            .iter()
+            .map(|link| ProfileLink {
+                label: link.label.clone(),
+                url: link.url.clone(),
+                kind: match link.kind {
+                    LinkKind::Support => Signed::Support,
+                    LinkKind::Social => Signed::Social,
+                    LinkKind::Other => Signed::Other,
+                },
+            })
+            .collect();
+        let gigs = page
+            .gigs
+            .iter()
+            .map(|gig| SignedGig {
+                date: gig.date.clone(),
+                venue: gig.venue.clone(),
+                city: gig.city.clone(),
+                url: gig.url.clone(),
+            })
+            .collect();
+        self.wait(async {
+            self.common
+                .peer
+                .set_presentation(artist, page.about.clone(), links, gigs)
+                .await
+                .map_err(|error| busy(format!("the page could not be signed: {error}")))
+        })?;
+        self.page()
     }
 }
 

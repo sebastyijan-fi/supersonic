@@ -72,7 +72,14 @@ server, deleting user data, heavy dependencies.
 | 77 | A folder replaces what was in the form (credits stay). | Choosing a folder means "this is the release". |
 | 78 | One to three tracks suggest a single, four to six an EP, more an album. Always changeable. | A guess that is usually right. |
 | 79 | Lossy files in the folder are left out with a notice naming them: "Publish from the masters." | Encoding from MP3 would bake in its damage. |
-| 80 | No release note field yet. | It would be a new signed field; waiting for the architect. |
+| 80 | Publish has "A note to listeners (optional)", shown on the release as "From the artist". | Decided 2026-12-10: a signed field of the release. |
+| 81 | Studio has "Your page": about you, links, gigs. Nothing is required, and under the form it says that saving makes it public. | The architect: every field optional, empty ones do not show. |
+| 82 | A link has a name, an address and one of three kinds: "Support (shop, tips, merch)", "Elsewhere (website, newsletter, accounts)", "Other". The artist page shows "Support NAME" and "NAME elsewhere" (other links go under the second). | One list, as decided; two headings are enough for a listener. |
+| 83 | Addresses must begin with https://, for links and for tickets. | The app opens nothing else, so nothing else is worth signing. |
+| 84 | A gig is a day, a venue, and optionally a city and a tickets address. No time of day. | A day is what a listing needs; doors and stage times change. |
+| 85 | A gig is shown to listeners until the day after its day (by UTC); the artist's editor keeps it until they remove it. | Somewhere it is still that day. Nothing of the artist's is deleted for them. |
+| 86 | The artist page shows gigs under "Live", above the links; with no gigs there is no such section. | An artist who does not play live shows nothing missing. |
+| 87 | No photo yet. | The field is in the signed profile; how the image travels is not built. |
 | 75 | An artist follows the server they joined, automatically. | So that what they publish shows on their own Front page. |
 
 ## Playing

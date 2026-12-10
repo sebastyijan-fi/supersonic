@@ -103,6 +103,10 @@ export const commands = {
 	getQuality: (options?: InvokeOptions) => __TAURI_INVOKE<Quality>("get_quality", undefined, options),
 	/**  Changes it, from the next track started. */
 	setQuality: (quality: Quality, options?: InvokeOptions) => __TAURI_INVOKE<Quality>("set_quality", { quality }, options),
+	/**  What the artist says of themselves, to edit. */
+	getArtistPage: (options?: InvokeOptions) => __TAURI_INVOKE<ArtistPage_Serialize>("get_artist_page", undefined, options),
+	/**  Replaces it: signed here, sent to the artist's server, public. */
+	setArtistPage: (page: ArtistPage_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ArtistPage_Serialize>("set_artist_page", { page }, options),
 	/**  The artist identity, if any. */
 	getIdentity: (options?: InvokeOptions) => __TAURI_INVOKE<IdentityStatus_Serialize>("get_identity", undefined, options),
 	/**  Creates an artist identity; its keys stay on this machine. */
@@ -128,8 +132,10 @@ export type ArtistDetails_Deserialize = {
 	summary: ArtistSummary,
 	/**  About them, in their own words. */
 	bio?: string | null,
-	/**  Ways to support them. */
-	supportLinks: SupportLink[],
+	/**  Their links: ways to support them, and where else they are. */
+	supportLinks: SupportLink_Deserialize[],
+	/**  Where they play, soonest first; what is over is left out. */
+	gigs: Gig[],
 	/**  Everything of theirs that is known, newest first. */
 	releases: ReleaseSummary_Deserialize[],
 };
@@ -140,10 +146,47 @@ export type ArtistDetails_Serialize = {
 	summary: ArtistSummary,
 	/**  About them, in their own words. */
 	bio: string | null,
-	/**  Ways to support them. */
-	supportLinks: SupportLink[],
+	/**  Their links: ways to support them, and where else they are. */
+	supportLinks: SupportLink_Serialize[],
+	/**  Where they play, soonest first; what is over is left out. */
+	gigs: Gig[],
 	/**  Everything of theirs that is known, newest first. */
 	releases: ReleaseSummary_Serialize[],
+};
+
+/**
+ *  What an artist says of themselves, as the artist edits it. All of it
+ *  is optional, and all of it is public once saved: it is signed and
+ *  sent to the artist's server.
+ */
+export type ArtistPage = ArtistPage_Serialize | ArtistPage_Deserialize;
+
+/**
+ *  What an artist says of themselves, as the artist edits it. All of it
+ *  is optional, and all of it is public once saved: it is signed and
+ *  sent to the artist's server.
+ */
+export type ArtistPage_Deserialize = {
+	/**  About them, in their own words. Empty if nothing. */
+	about: string,
+	/**  Their links, in the order shown. */
+	links: SupportLink_Deserialize[],
+	/**  Where they play, past days included: the artist removes them. */
+	gigs: Gig[],
+};
+
+/**
+ *  What an artist says of themselves, as the artist edits it. All of it
+ *  is optional, and all of it is public once saved: it is signed and
+ *  sent to the artist's server.
+ */
+export type ArtistPage_Serialize = {
+	/**  About them, in their own words. Empty if nothing. */
+	about: string,
+	/**  Their links, in the order shown. */
+	links: SupportLink_Serialize[],
+	/**  Where they play, past days included: the artist removes them. */
+	gigs: Gig[],
 };
 
 /**  An artist, as a list shows them. */
@@ -199,6 +242,8 @@ export type DraftInput_Deserialize = {
 	artworkPath?: string | null,
 	/**  The audio files, in track order. */
 	tracks: DraftTrack[],
+	/**  What the artist says about the release. Empty if nothing. */
+	note?: string,
 };
 
 /**
@@ -218,6 +263,8 @@ export type DraftInput_Serialize = {
 	artworkPath: string | null,
 	/**  The audio files, in track order. */
 	tracks: DraftTrack[],
+	/**  What the artist says about the release. Empty if nothing. */
+	note: string,
 };
 
 /**  A track of a draft: a file and what to call it. */
@@ -317,6 +364,21 @@ export type FrontPage_Serialize = {
 	fromServers: ReleaseSummary_Serialize[],
 	/**  Announced and not out yet, soonest first. */
 	outSoon: ReleaseSummary_Serialize[],
+};
+
+/**  Somewhere an artist plays. */
+export type Gig = {
+	/**  The day, `YYYY-MM-DD`, as it is where the gig is. */
+	date: string,
+	/**  The venue, or the event's name. */
+	venue: string,
+	/**  The city or place. Empty if not given. */
+	city: string,
+	/**
+	 *  Tickets or more: untrusted, as a link's address is. Empty if
+	 *  not given.
+	 */
+	url: string,
 };
 
 /**  How much of a release this device holds. */
@@ -429,6 +491,15 @@ export type Library_Serialize = {
 	 */
 	recentReleases: ReleaseSummary_Serialize[],
 };
+
+/**  What a link of an artist's is for. */
+export type LinkKind = 
+/**  Somewhere to support the artist: a shop, a tip jar. */
+"support" | 
+/**  Where else the artist is: a website, a newsletter, an account. */
+"social" | 
+/**  Anything else. */
+"other";
 
 /**
  *  An invite just made. The link is a secret until used, and is told
@@ -859,7 +930,7 @@ export type ReleaseDetails_Deserialize = {
 	/**  Liner notes, in the artist's words. */
 	linerNotes?: string | null,
 	/**  Ways to support the artist, as the artist lists them. */
-	supportLinks: SupportLink[],
+	supportLinks: SupportLink_Deserialize[],
 	/**  The artist's other releases. */
 	moreFromArtist: ReleaseSummary_Deserialize[],
 };
@@ -881,7 +952,7 @@ export type ReleaseDetails_Serialize = {
 	/**  Liner notes, in the artist's words. */
 	linerNotes: string | null,
 	/**  Ways to support the artist, as the artist lists them. */
-	supportLinks: SupportLink[],
+	supportLinks: SupportLink_Serialize[],
 	/**  The artist's other releases. */
 	moreFromArtist: ReleaseSummary_Serialize[],
 };
@@ -1214,15 +1285,41 @@ export type Source =
 "origin";
 
 /**
- *  A way to support an artist: a shop, tickets, a tip jar. Chosen by the
+ *  A link an artist shows: a shop, a tip jar, a website. Chosen by the
  *  artist, so the address is untrusted: the UI opens only `https` ones,
- *  and only when asked.
+ *  and only when asked. (The name is from when all of them were ways to
+ *  support the artist.)
  */
-export type SupportLink = {
+export type SupportLink = SupportLink_Serialize | SupportLink_Deserialize;
+
+/**
+ *  A link an artist shows: a shop, a tip jar, a website. Chosen by the
+ *  artist, so the address is untrusted: the UI opens only `https` ones,
+ *  and only when asked. (The name is from when all of them were ways to
+ *  support the artist.)
+ */
+export type SupportLink_Deserialize = {
 	/**  What to call it. */
 	label: string,
 	/**  Where it leads. */
 	url: string,
+	/**  What it is for. */
+	kind?: LinkKind,
+};
+
+/**
+ *  A link an artist shows: a shop, a tip jar, a website. Chosen by the
+ *  artist, so the address is untrusted: the UI opens only `https` ones,
+ *  and only when asked. (The name is from when all of them were ways to
+ *  support the artist.)
+ */
+export type SupportLink_Serialize = {
+	/**  What to call it. */
+	label: string,
+	/**  Where it leads. */
+	url: string,
+	/**  What it is for. */
+	kind: LinkKind,
 };
 
 /**  A track found by a search. */

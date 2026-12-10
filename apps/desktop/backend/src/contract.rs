@@ -134,9 +134,23 @@ pub struct ReleaseDetails {
     pub more_from_artist: Vec<ReleaseSummary>,
 }
 
-/// A way to support an artist: a shop, tickets, a tip jar. Chosen by the
+/// What a link of an artist's is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkKind {
+    /// Somewhere to support the artist: a shop, a tip jar.
+    #[default]
+    Support,
+    /// Where else the artist is: a website, a newsletter, an account.
+    Social,
+    /// Anything else.
+    Other,
+}
+
+/// A link an artist shows: a shop, a tip jar, a website. Chosen by the
 /// artist, so the address is untrusted: the UI opens only `https` ones,
-/// and only when asked.
+/// and only when asked. (The name is from when all of them were ways to
+/// support the artist.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportLink {
@@ -144,6 +158,170 @@ pub struct SupportLink {
     pub label: String,
     /// Where it leads.
     pub url: String,
+    /// What it is for.
+    #[serde(default)]
+    pub kind: LinkKind,
+}
+
+/// Somewhere an artist plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Gig {
+    /// The day, `YYYY-MM-DD`, as it is where the gig is.
+    pub date: String,
+    /// The venue, or the event's name.
+    pub venue: String,
+    /// The city or place. Empty if not given.
+    pub city: String,
+    /// Tickets or more: untrusted, as a link's address is. Empty if
+    /// not given.
+    pub url: String,
+}
+
+/// What an artist says of themselves, as the artist edits it. All of it
+/// is optional, and all of it is public once saved: it is signed and
+/// sent to the artist's server.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistPage {
+    /// About them, in their own words. Empty if nothing.
+    pub about: String,
+    /// Their links, in the order shown.
+    pub links: Vec<SupportLink>,
+    /// Where they play, past days included: the artist removes them.
+    pub gigs: Vec<Gig>,
+}
+
+/// Whether `text` is a day written `YYYY-MM-DD`.
+pub fn is_day(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(n, c)| n == 4 || n == 7 || c.is_ascii_digit())
+        && (1..=12).contains(&text[5..7].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&text[8..10].parse::<u32>().unwrap_or(0))
+}
+
+/// What is wrong with an artist's page as entered, if anything. The same
+/// for every node, so that the form reads the same everywhere. Lengths
+/// are in bytes, as the signed profile counts them.
+pub fn check_page(page: &ArtistPage) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let mut problem = |field: String, message: &str| {
+        problems.push(Problem {
+            field,
+            message: message.into(),
+            severity: Severity::Error,
+        });
+    };
+    let line = |text: &str, max: usize| {
+        !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
+    };
+    if page.about.len() > 4096 || page.about.chars().any(|c| c.is_control() && c != '\n') {
+        problem(
+            "about".into(),
+            "The text is too long (about 4,000 characters at most).",
+        );
+    }
+    if page.links.len() > 16 {
+        problem("links".into(), "Sixteen links at most.");
+    }
+    for (n, link) in page.links.iter().enumerate() {
+        if !line(&link.label, 64) {
+            problem(
+                format!("links.{n}.label"),
+                "Give the link a short name (64 characters at most).",
+            );
+        }
+        if !link.url.starts_with("https://") || !line(&link.url, 512) || link.url.len() < 12 {
+            problem(
+                format!("links.{n}.url"),
+                "A web address that begins with https://.",
+            );
+        }
+    }
+    if page.gigs.len() > 24 {
+        problem("gigs".into(), "Twenty-four gigs at most.");
+    }
+    for (n, gig) in page.gigs.iter().enumerate() {
+        if !is_day(&gig.date) {
+            problem(format!("gigs.{n}.date"), "Give the day.");
+        }
+        if !line(&gig.venue, 96) {
+            problem(
+                format!("gigs.{n}.venue"),
+                "Say where (96 characters at most).",
+            );
+        }
+        if !gig.city.is_empty() && !line(&gig.city, 64) {
+            problem(
+                format!("gigs.{n}.city"),
+                "The place is too long (64 characters at most).",
+            );
+        }
+        if !gig.url.is_empty()
+            && (!gig.url.starts_with("https://") || !line(&gig.url, 512) || gig.url.len() < 12)
+        {
+            problem(
+                format!("gigs.{n}.url"),
+                "A web address that begins with https://, or nothing.",
+            );
+        }
+    }
+    problems
+}
+
+/// A page as it is kept: without space around its texts, and with one
+/// kind of line break.
+pub fn tidy_page(mut page: ArtistPage) -> ArtistPage {
+    page.about = page
+        .about
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned();
+    for link in &mut page.links {
+        link.label = link.label.trim().to_owned();
+        link.url = link.url.trim().to_owned();
+    }
+    for gig in &mut page.gigs {
+        gig.date = gig.date.trim().to_owned();
+        gig.venue = gig.venue.trim().to_owned();
+        gig.city = gig.city.trim().to_owned();
+        gig.url = gig.url.trim().to_owned();
+    }
+    page
+}
+
+/// The gigs of `gigs` that are not over on the day `today`
+/// (`YYYY-MM-DD`), soonest first. Yesterday's is kept: somewhere it is
+/// still that day.
+pub fn upcoming(gigs: &[Gig], today: &str) -> Vec<Gig> {
+    let mut coming: Vec<Gig> = gigs
+        .iter()
+        .filter(|gig| gig.date.as_str() >= today)
+        .cloned()
+        .collect();
+    coming.sort_by(|a, b| a.date.cmp(&b.date));
+    coming
+}
+
+/// The day `secs` seconds after 1970 falls on, in UTC, as `YYYY-MM-DD`.
+pub fn day_of(secs: u64) -> String {
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let days = (secs / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// An artist, as their own page shows them.
@@ -154,8 +332,10 @@ pub struct ArtistDetails {
     pub summary: ArtistSummary,
     /// About them, in their own words.
     pub bio: Option<String>,
-    /// Ways to support them.
+    /// Their links: ways to support them, and where else they are.
     pub support_links: Vec<SupportLink>,
+    /// Where they play, soonest first; what is over is left out.
+    pub gigs: Vec<Gig>,
     /// Everything of theirs that is known, newest first.
     pub releases: Vec<ReleaseSummary>,
 }
@@ -509,6 +689,9 @@ pub struct DraftInput {
     pub artwork_path: Option<String>,
     /// The audio files, in track order.
     pub tracks: Vec<DraftTrack>,
+    /// What the artist says about the release. Empty if nothing.
+    #[serde(default)]
+    pub note: String,
 }
 
 /// A folder read as a release to be: a suggestion to correct.
@@ -548,6 +731,18 @@ pub fn check_input(input: &DraftInput, now: u64) -> Vec<Problem> {
         problems.push(problem(
             "title",
             "The title is too long (200 characters at most).",
+            Severity::Error,
+        ));
+    }
+    if input.note.len() > 2048
+        || input
+            .note
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\r')
+    {
+        problems.push(problem(
+            "note",
+            "The note is too long (about 2,000 characters at most).",
             Severity::Error,
         ));
     }
@@ -1037,6 +1232,12 @@ pub trait Node: Send {
     fn quality(&self) -> Quality;
     /// Changes it, from the next track started.
     fn set_quality(&mut self, quality: Quality) -> Quality;
+
+    /// What the artist says of themselves, to edit.
+    fn artist_page(&self) -> Result<ArtistPage, NodeError>;
+    /// Replaces it. Signed here and sent to the artist's server; public
+    /// from then on. Answers with what is kept.
+    fn set_artist_page(&mut self, page: ArtistPage) -> Result<ArtistPage, NodeError>;
 
     /// The artist identity, if any.
     fn identity(&self) -> IdentityStatus;

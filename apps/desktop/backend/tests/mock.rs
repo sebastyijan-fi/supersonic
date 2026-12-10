@@ -16,6 +16,7 @@ fn input() -> DraftInput {
             path: "/music/harbour.wav".into(),
             title: "Harbour".into(),
         }],
+        note: String::new(),
     }
 }
 

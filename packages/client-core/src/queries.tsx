@@ -12,7 +12,7 @@ import { useStore } from "zustand";
 
 import type { NodeClient } from "./client";
 import { createNodeStore, type NodeState, type NodeStore } from "./store";
-import type { NodeEvent, Quality, ServerProfileInput, SharingLimits } from "./types";
+import type { ArtistPage, NodeEvent, Quality, ServerProfileInput, SharingLimits } from "./types";
 
 export const keys = {
   library: ["library"] as const,
@@ -25,6 +25,7 @@ export const keys = {
   overview: (serverId: string) => ["operated", serverId] as const,
   usage: ["sharing", "usage"] as const,
   identity: ["identity"] as const,
+  page: ["artist-page"] as const,
   /** A music server, by its link. */
   server: (link: string) => ["server", link] as const,
 };
@@ -315,6 +316,26 @@ export function useJoinServer() {
     onSuccess: (status) => {
       queries.setQueryData(keys.origin, status);
       void queries.invalidateQueries({ queryKey: keys.library });
+    },
+  });
+}
+
+/** What the artist says of themselves, to edit. */
+export function useArtistPage() {
+  const node = useNode();
+  return useQuery({ queryKey: keys.page, queryFn: () => node.getArtistPage() });
+}
+
+/** Signs and sends the artist's page. Public from then on. */
+export function useSetArtistPage() {
+  const node = useNode();
+  const queries = useQueryClient();
+  return useMutation({
+    mutationFn: (page: ArtistPage) => node.setArtistPage(page),
+    onSuccess: (page) => {
+      queries.setQueryData(keys.page, page);
+      void queries.invalidateQueries({ queryKey: ["artist"] });
+      void queries.invalidateQueries({ queryKey: ["release"] });
     },
   });
 }

@@ -70,6 +70,8 @@ pub fn bindings() -> Builder<tauri::Wry> {
             commands::revoke_invite,
             commands::get_quality,
             commands::set_quality,
+            commands::get_artist_page,
+            commands::set_artist_page,
             commands::get_identity,
             commands::create_identity,
             commands::export_recovery_backup,

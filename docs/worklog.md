@@ -1414,3 +1414,15 @@ it with the protocol instead of a shortcut.
   a gig happens on a day where it is. The photo's transport is not
   built. "Made with" (a self-label) was raised and is not decided:
   not built.
+- **Artist voice in the app** (no photo). Contract: `get_artist_page`,
+  `set_artist_page` (53 commands), `ArtistPage`, `Gig`, a link's
+  `kind`, `ArtistDetails.gigs`, `DraftInput.note`. Real node: the page
+  is read from and signed into the profile (`Node::set_presentation`);
+  a release's note goes into the manifest and comes back as
+  `linerNotes`; a listener's artist page has the text, the links by
+  kind and the gigs still to come. Screens: "Your page" in Studio, a
+  note field on Publish, "Live" and two groups of links on the artist
+  page. The end-to-end test now carries a page and a note from the
+  artist's app through the server to a listener. Defaults 80 to 87.
+  **Not seen in a window.** Not built: the photo; a screen test of the
+  note field (the backend test covers it).

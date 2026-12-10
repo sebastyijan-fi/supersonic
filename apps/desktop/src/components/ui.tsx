@@ -1,7 +1,7 @@
 // Small shared pieces. Anything with behaviour (sliders, switches,
 // dialogs, progress) comes from Radix; these only dress them.
 import { formatDate, safeUrl } from "@supersonic/client-core";
-import type { Problem, ReleaseSummary, SupportLink } from "@supersonic/client-core";
+import type { Gig, Problem, ReleaseSummary, SupportLink } from "@supersonic/client-core";
 import { Progress } from "radix-ui";
 import type { ReactNode } from "react";
 
@@ -80,25 +80,76 @@ export function Crate(props: { releases: ReleaseSummary[]; label: string; showAr
   );
 }
 
-/** Ways to support an artist. The addresses are the artist's own, so
- * only safe ones are shown, and they open in the browser, not here. */
+/** An artist's links: ways to support them, then where else they are.
+ * The addresses are the artist's own, so only safe ones are shown, and
+ * they open in the browser, not here. */
 export function SupportLinks(props: { links: SupportLink[]; name: string }) {
   const files = useFiles();
   const safe = props.links.flatMap((link) => {
     const url = safeUrl(link.url);
-    return url ? [{ label: link.label, url }] : [];
+    return url ? [{ label: link.label, url, kind: link.kind }] : [];
   });
-  if (safe.length === 0) return null;
+  const groups = [
+    { title: `Support ${props.name}`, links: safe.filter((link) => link.kind === "support") },
+    { title: `${props.name} elsewhere`, links: safe.filter((link) => link.kind !== "support") },
+  ];
   return (
-    <section aria-label={`Support ${props.name}`}>
-      <h2>Support {props.name}</h2>
-      <div className="actions">
-        {safe.map((link) => (
-          <button key={link.url} type="button" onClick={() => files.openExternal(link.url)}>
-            {link.label} ↗
-          </button>
-        ))}
-      </div>
+    <>
+      {groups.map((group) =>
+        group.links.length === 0 ? null : (
+          <section key={group.title} aria-label={group.title}>
+            <h2>{group.title}</h2>
+            <div className="actions">
+              {group.links.map((link) => (
+                <button key={link.url} type="button" onClick={() => files.openExternal(link.url)}>
+                  {link.label} ↗
+                </button>
+              ))}
+            </div>
+          </section>
+        ),
+      )}
+    </>
+  );
+}
+
+/** Where an artist plays. Nothing at all if nowhere. */
+export function Gigs(props: { gigs: Gig[]; name: string }) {
+  const files = useFiles();
+  if (props.gigs.length === 0) return null;
+  return (
+    <section aria-label={`${props.name} live`}>
+      <h2>Live</h2>
+      <ul className="plain-list" aria-label="Gigs">
+        {props.gigs.map((gig, index) => {
+          const tickets = gig.url ? safeUrl(gig.url) : null;
+          return (
+            <li key={index}>
+              <strong>{formatDay(gig.date)}</strong> · {gig.venue}
+              {gig.city ? `, ${gig.city}` : ""}{" "}
+              {tickets ? (
+                <button type="button" onClick={() => files.openExternal(tickets)}>
+                  Tickets ↗
+                </button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
+}
+
+/** A day written YYYY-MM-DD, as people read one. The day is the gig's
+ * own, wherever this computer is. */
+function formatDay(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  if (!year || !month || !date) return day;
+  return new Date(Date.UTC(year, month - 1, date)).toLocaleDateString(undefined, {
+    timeZone: "UTC",
+    weekday: "short",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 }

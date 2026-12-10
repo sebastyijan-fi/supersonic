@@ -152,8 +152,8 @@ export function Release(props: { id: string }) {
 
         <aside>
           {linerNotes ? (
-            <div className="liner">
-              <span className="label">From the liner notes</span>
+            <div className="liner prose">
+              <span className="label">From the artist</span>
               {linerNotes}
             </div>
           ) : null}

@@ -8,7 +8,7 @@ import {
   useRemoveFromDevice,
 } from "@supersonic/client-core";
 
-import { Crate, Loading, Notice, SupportLinks } from "../components/ui";
+import { Crate, Gigs, Loading, Notice, SupportLinks } from "../components/ui";
 import { href } from "../router";
 
 export function Artists() {
@@ -41,7 +41,7 @@ export function Artist(props: { id: string }) {
   const remove = useRemoveFromDevice();
   const follow = useFollowArtist();
   if (!artist.data) return <Loading error={artist.error} />;
-  const { summary, bio, supportLinks, releases } = artist.data;
+  const { summary, bio, supportLinks, gigs, releases } = artist.data;
   return (
     <article>
       <div className="tags">
@@ -52,7 +52,7 @@ export function Artist(props: { id: string }) {
         {summary.pinned ? <span className="tag solid">Backed up</span> : null}
       </div>
       <h1>{summary.name}</h1>
-      {bio ? <p className="lede">{bio}</p> : null}
+      {bio ? <p className="lede prose">{bio}</p> : null}
       <div className="actions">
         {summary.pinned ? null : (
           <button
@@ -87,6 +87,7 @@ export function Artist(props: { id: string }) {
         </p>
       ) : null}
       {remove.error ? <Notice kind="error">{describeError(remove.error)}</Notice> : null}
+      <Gigs gigs={gigs} name={summary.name} />
       <SupportLinks links={supportLinks} name={summary.name} />
       <section aria-labelledby="releases">
         <h2 id="releases">Releases</h2>

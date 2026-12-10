@@ -74,7 +74,7 @@ struct Release {
     credits: Vec<Credit>,
     tracks: Vec<Track>,
     description: &'static str,
-    liner_notes: &'static str,
+    liner_notes: String,
 }
 
 struct Artist {
@@ -148,6 +148,8 @@ pub struct Mock {
     uploaded: u64,
     since_sharing_ms: u64,
     identity: Option<(String, bool)>,
+    /// What the artist of this app says of themselves.
+    page: ArtistPage,
     servers: Vec<Server>,
     events: Vec<NodeEvent>,
 }
@@ -226,7 +228,7 @@ impl Mock {
                         role: "written, performed and produced".into(),
                     }],
                     description: "",
-                    liner_notes: "",
+                    liner_notes: String::new(),
                     tracks: tracks(
                         true,
                         &[
@@ -249,7 +251,7 @@ impl Mock {
                     source: Source::Peer,
                     credits: Vec::new(),
                     description: "",
-                    liner_notes: "",
+                    liner_notes: String::new(),
                     tracks: tracks(false, &[("First Frost", 203)]),
                 },
                 Release {
@@ -266,7 +268,7 @@ impl Mock {
                         role: "performed".into(),
                     }],
                     description: "",
-                    liner_notes: "",
+                    liner_notes: String::new(),
                     tracks: tracks(
                         true,
                         &[("Quarry", 242), ("Feldspar", 176), ("Moss on Stone", 305)],
@@ -285,7 +287,7 @@ impl Mock {
                     source: Source::Origin,
                     credits: Vec::new(),
                     description: "",
-                    liner_notes: "",
+                    liner_notes: String::new(),
                     tracks: tracks(
                         false,
                         &[
@@ -324,6 +326,7 @@ impl Mock {
             uploaded: 3_200_000_000,
             since_sharing_ms: 0,
             identity: None,
+            page: ArtistPage::default(),
             servers: Vec::new(),
             events: Vec::new(),
         };
@@ -357,7 +360,8 @@ impl Mock {
         mock.releases[0].description = "Songs for low tide. Self-released from her own server, \
                                         shared by the people who listen.";
         mock.releases[0].liner_notes = "Recorded over one long winter with the windows open. \
-                                        Thanks for listening, and for keeping these songs alive.";
+                                        Thanks for listening, and for keeping these songs alive."
+            .into();
         if start == Start::Artist {
             mock.identity = Some(("Lumen Drift".into(), true));
             mock.artists.push(artist("artist-me", "Lumen Drift", false));
@@ -395,7 +399,7 @@ impl Mock {
                         role: "everything".into(),
                     }],
                     description: "",
-                    liner_notes: "",
+                    liner_notes: String::new(),
                     tracks: tracks(true, &list),
                 });
             }
@@ -573,8 +577,19 @@ impl Mock {
             .map(|&(label, url)| SupportLink {
                 label: label.into(),
                 url: url.into(),
+                kind: LinkKind::Support,
             })
+            .chain(
+                self.own(artist)
+                    .map(|page| page.links.clone())
+                    .unwrap_or_default(),
+            )
             .collect()
+    }
+
+    /// The page the artist of this app has written, if `artist` is them.
+    fn own(&self, artist: usize) -> Option<&ArtistPage> {
+        (self.artists[artist].id == "artist-me").then_some(&self.page)
     }
 
     /// An artist's releases, newest first, without one of them.
@@ -798,7 +813,7 @@ impl Mock {
             source: Source::Device,
             credits: draft.input.credits.clone(),
             description: "",
-            liner_notes: "",
+            liner_notes: draft.input.note.trim().to_owned(),
             tracks: draft
                 .input
                 .tracks
@@ -940,8 +955,16 @@ impl Node for Mock {
         let text = |text: &str| (!text.is_empty()).then(|| text.to_string());
         Ok(ArtistDetails {
             summary: self.artist_summary(index),
-            bio: text(self.artists[index].bio),
+            // What the artist has written, over what the sample says.
+            bio: self
+                .own(index)
+                .and_then(|page| text(&page.about))
+                .or_else(|| text(self.artists[index].bio)),
             support_links: self.links(index),
+            gigs: self
+                .own(index)
+                .map(|page| upcoming(&page.gigs, &day_of(self.now_secs().saturating_sub(86_400))))
+                .unwrap_or_default(),
             releases: self.releases_of(index, None),
         })
     }
@@ -970,7 +993,7 @@ impl Node for Mock {
                 .sum(),
             artist_pinned: self.artists[release.artist].pinned,
             description: (!release.description.is_empty()).then(|| release.description.into()),
-            liner_notes: (!release.liner_notes.is_empty()).then(|| release.liner_notes.into()),
+            liner_notes: (!release.liner_notes.is_empty()).then(|| release.liner_notes.clone()),
             support_links: self.links(release.artist),
             more_from_artist: self.releases_of(release.artist, Some(index)),
         })
@@ -1254,6 +1277,7 @@ impl Node for Mock {
         };
         Ok(FolderDraft {
             input: DraftInput {
+                note: String::new(),
                 title: name.into(),
                 kind: ReleaseKind::Ep,
                 credits: Vec::new(),
@@ -1681,6 +1705,26 @@ impl Node for Mock {
     fn set_quality(&mut self, quality: Quality) -> Quality {
         self.quality = quality;
         quality
+    }
+
+    fn artist_page(&self) -> Result<ArtistPage, NodeError> {
+        if self.identity.is_none() {
+            return Err(NodeError::NoIdentity);
+        }
+        Ok(self.page.clone())
+    }
+
+    fn set_artist_page(&mut self, page: ArtistPage) -> Result<ArtistPage, NodeError> {
+        if self.identity.is_none() {
+            return Err(NodeError::NoIdentity);
+        }
+        let page = tidy_page(page);
+        let problems = check_page(&page);
+        if !problems.is_empty() {
+            return Err(NodeError::Invalid { problems });
+        }
+        self.page = page;
+        Ok(self.page.clone())
     }
 
     fn identity(&self) -> IdentityStatus {

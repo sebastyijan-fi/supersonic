@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contract::{Node, NodeError, Problem, Severity};
 
 /// Every command, by name.
-pub const COMMANDS: [&str; 51] = [
+pub const COMMANDS: [&str; 53] = [
     "get_library",
     "get_release",
     "get_artist",
@@ -60,6 +60,8 @@ pub const COMMANDS: [&str; 51] = [
     "revoke_invite",
     "get_quality",
     "set_quality",
+    "get_artist_page",
+    "set_artist_page",
     "get_identity",
     "create_identity",
     "export_recovery_backup",
@@ -145,6 +147,8 @@ pub fn dispatch(node: &mut dyn Node, command: &str, args: &Value) -> Result<Valu
         )?),
         "get_quality" => out(node.quality()),
         "set_quality" => out(node.set_quality(arg(args, "quality")?)),
+        "get_artist_page" => out(node.artist_page()?),
+        "set_artist_page" => out(node.set_artist_page(arg(args, "page")?)?),
         "get_identity" => out(node.identity()),
         "create_identity" => out(node.create_identity(&arg::<String>(args, "name")?)?),
         "export_recovery_backup" => out(node.export_recovery_backup()?),

@@ -49,7 +49,10 @@ export type {
   SharingPause,
   SharingUsage_Serialize as SharingUsage,
   Source,
-  SupportLink,
+  ArtistPage_Serialize as ArtistPage,
+  Gig,
+  LinkKind,
+  SupportLink_Serialize as SupportLink,
   TrackInfo,
   Validation,
 } from "./generated/bindings";

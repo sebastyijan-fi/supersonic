@@ -15,7 +15,7 @@ use common::*;
 use supersonic_core::keys::SecretKey;
 use supersonic_core::types::Timestamp;
 use supersonic_desktop_backend::contract::{
-    Held, Node as _, NodeError, NodeEvent, Opened, Quality,
+    ArtistPage, Gig, Held, LinkKind, Node as _, NodeError, NodeEvent, Opened, Quality, SupportLink,
 };
 use supersonic_desktop_backend::real::RealNode;
 
@@ -870,6 +870,7 @@ fn an_album_is_published_from_a_folder_and_a_listener_finds_it_on_the_server() {
     // Not joined yet: the draft says so and does not go out.
     let input = DraftInput {
         kind: ReleaseKind::Ep,
+        note: "  TEST: recorded in a week.\r\nThank you.  ".into(),
         ..read.input
     };
     let draft = app.create_draft(input.clone()).unwrap();
@@ -888,6 +889,53 @@ fn an_album_is_published_from_a_folder_and_a_listener_finds_it_on_the_server() {
     assert!(app.join_server(&invite).unwrap().online);
     let validation = app.validate_draft(&draft.id).unwrap();
     assert!(validation.ok, "{:?}", validation.problems);
+
+    // The artist says who they are: all of it optional, none of it
+    // there to begin with. What cannot be signed is said, per field.
+    assert_eq!(app.artist_page().unwrap(), ArtistPage::default());
+    let a_link = |label: &str, url: &str, kind| SupportLink {
+        label: label.into(),
+        url: url.into(),
+        kind,
+    };
+    let gig = |date: &str, venue: &str, city: &str, url: &str| Gig {
+        date: date.into(),
+        venue: venue.into(),
+        city: city.into(),
+        url: url.into(),
+    };
+    let Err(NodeError::Invalid { problems }) = app.set_artist_page(ArtistPage {
+        about: String::new(),
+        links: vec![a_link("Shop", "http://shop.example/", LinkKind::Support)],
+        gigs: vec![gig("14.3.2099", "", "", "")],
+    }) else {
+        panic!("a page that cannot be signed was taken");
+    };
+    let fields: Vec<&str> = problems.iter().map(|p| p.field.as_str()).collect();
+    assert_eq!(fields, ["links.0.url", "gigs.0.date", "gigs.0.venue"]);
+    assert_eq!(app.artist_page().unwrap(), ArtistPage::default());
+    let page = ArtistPage {
+        about: "TEST: from the north.\nPlays what the weather suggests.".into(),
+        links: vec![
+            a_link("Shop", "https://shop.example/test", LinkKind::Support),
+            a_link(
+                "Newsletter",
+                "https://letter.example/test",
+                LinkKind::Social,
+            ),
+        ],
+        gigs: vec![
+            gig(
+                "2099-04-02",
+                "TEST Hall",
+                "Testville",
+                "https://tickets.example/1",
+            ),
+            gig("2001-01-01", "Long ago", "", ""),
+            gig("2099-03-14", "A living room", "", ""),
+        ],
+    };
+    assert_eq!(app.set_artist_page(page.clone()).unwrap(), page);
 
     // Published: through the stages, in order, to done.
     app.publish_draft(&draft.id).unwrap();
@@ -940,6 +988,9 @@ fn an_album_is_published_from_a_folder_and_a_listener_finds_it_on_the_server() {
     let details = app.release(&release).unwrap();
     let tracks: Vec<&str> = details.tracks.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(tracks, ["TEST First", "TEST Second"]);
+    // The page is still what was saved, after a restart too: it is in
+    // the signed profile, not beside it.
+    assert_eq!(app.artist_page().unwrap(), page);
 
     // The artist goes away. A listener who has only the server's link
     // finds the release there, and the audio comes from the server.
@@ -959,6 +1010,20 @@ fn an_album_is_published_from_a_folder_and_a_listener_finds_it_on_the_server() {
         front.from_servers.iter().any(|r| r.id == release),
         "{front:?}"
     );
+    // The artist's voice came with it: the note on the release, and on
+    // the artist's page the text, the links by kind, and the gigs still
+    // to come, soonest first.
+    let details = listener.release(&release).unwrap();
+    assert_eq!(
+        details.liner_notes.as_deref(),
+        Some("TEST: recorded in a week.\nThank you.")
+    );
+    assert_eq!(details.support_links, page.links);
+    let artist = listener.artist(&details.summary.artist_id).unwrap();
+    assert_eq!(artist.bio.as_deref(), Some(page.about.as_str()));
+    assert_eq!(artist.support_links, page.links);
+    let venues: Vec<&str> = artist.gigs.iter().map(|g| g.venue.as_str()).collect();
+    assert_eq!(venues, ["A living room", "TEST Hall"]);
     listener.play(&release, 0).unwrap();
     until("the listener has the first track from the server", || {
         listener.tick(50);

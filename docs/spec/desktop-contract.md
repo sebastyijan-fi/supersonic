@@ -47,7 +47,7 @@ repository is not what the Rust would generate; regenerate it with
 |---|---|---|---|
 | Library | `get_library` | | `Library`: own releases, pinned artists, other releases held, every known artist, followed servers and what they list |
 | | `get_release` | `releaseId` | `ReleaseDetails`: tracks, credits, the artist's description and liner notes, support links, the artist's other releases |
-| | `get_artist` | `artistId` | `ArtistDetails`: bio, support links, every known release, newest first |
+| | `get_artist` | `artistId` | `ArtistDetails`: bio, links (each with a `kind`: `support`, `social`, `other`), `gigs` still to come (soonest first; one is kept until the day after its day, in UTC), every known release, newest first |
 | Playback | `play` | `releaseId`, `trackIndex` | `PlaybackState` |
 | | `pause`, `resume` | | `PlaybackState` |
 | | `seek` | `positionMs` | `PlaybackState` |
@@ -87,6 +87,8 @@ repository is not what the Rust would generate; regenerate it with
 | | `set_server_profile` | `serverId`, `profile` | `OperatorOverview` |
 | | `create_invite` | `serverId`, `note`, `days` | `NewInvite` |
 | | `revoke_invite` | `serverId`, `inviteId` | `OperatorOverview` |
+| | `get_artist_page` | | `ArtistPage`: what the artist says of themselves, to edit: `about`, `links`, `gigs` (past ones included) |
+| | `set_artist_page` | `page` | `ArtistPage` as kept |
 | Identity | `get_identity` | | `IdentityStatus` |
 | | `create_identity` | `name` | `IdentityStatus` |
 | | `export_recovery_backup` | | `RecoveryBackup` |
@@ -172,6 +174,16 @@ artist up, and the quality choice.
   `confirm_recovery_backup` with those three words deletes the kept
   copy, after which `export_recovery_backup` answers `busy`. The QR
   payload is the twelve words as text.
+  `set_artist_page` (2026-12-10) signs a new profile with the page
+  and sends it to the artist's servers; a server that is away gets it
+  later. Everything in a page is optional. `noIdentity` without an
+  artist; `invalid` with a problem per field (`about`, `links`,
+  `links.N.label`, `links.N.url`, `gigs`, `gigs.N.date`, `.venue`,
+  `.city`, `.url`) for what the profile could not hold or the app
+  would not open: addresses must begin with `https://`. The photo is
+  not in the page yet. A draft's `note` (at most 2,048 bytes) becomes
+  the manifest's note and is what `get_release` gives as `linerNotes`;
+  `description` is still always absent on the real node.
   `join_server` takes an invite link (`links.md`, 4a): `noIdentity`
   without an artist, `backupRequired` before the words are confirmed,
   `notALink` for anything else than an invite, `badInvite` if the

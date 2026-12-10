@@ -487,6 +487,24 @@ pub fn set_quality(app: AppHandle, shared: State<'_, Shared>, quality: Quality) 
     with(&app, &shared, |node| node.set_quality(quality))
 }
 
+/// What the artist says of themselves, to edit.
+#[tauri::command]
+#[specta::specta]
+pub fn get_artist_page(app: AppHandle, shared: State<'_, Shared>) -> Result<ArtistPage, NodeError> {
+    with(&app, &shared, |node| node.artist_page())
+}
+
+/// Replaces it: signed here, sent to the artist's server, public.
+#[tauri::command]
+#[specta::specta]
+pub fn set_artist_page(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    page: ArtistPage,
+) -> Result<ArtistPage, NodeError> {
+    with(&app, &shared, |node| node.set_artist_page(page))
+}
+
 /// The artist identity, if any.
 #[tauri::command]
 #[specta::specta]

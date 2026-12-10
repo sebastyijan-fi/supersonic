@@ -54,6 +54,30 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A link of a profile, as the screens have it.
+fn shown_link(link: &supersonic_core::identity::ProfileLink) -> SupportLink {
+    use supersonic_core::identity::LinkKind as Signed;
+    SupportLink {
+        label: link.label.clone(),
+        url: link.url.clone(),
+        kind: match link.kind {
+            Signed::Support => LinkKind::Support,
+            Signed::Social => LinkKind::Social,
+            Signed::Other => LinkKind::Other,
+        },
+    }
+}
+
+/// A gig of a profile, as the screens have it.
+fn shown_gig(gig: &supersonic_core::identity::Gig) -> Gig {
+    Gig {
+        date: gig.date.clone(),
+        venue: gig.venue.clone(),
+        city: gig.city.clone(),
+        url: gig.url.clone(),
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1494,18 +1518,9 @@ impl Node for RealNode {
                 .sum(),
             artist_pinned: self.pinned(&body.artist_id),
             description: None,
-            liner_notes: None,
+            liner_notes: (!body.note.is_empty()).then(|| body.note.clone()),
             support_links: profile
-                .map(|profile| {
-                    profile
-                        .links
-                        .iter()
-                        .map(|link| SupportLink {
-                            label: link.label.clone(),
-                            url: link.url.clone(),
-                        })
-                        .collect()
-                })
+                .map(|profile| profile.links.iter().map(shown_link).collect())
                 .unwrap_or_default(),
             more_from_artist: more,
             summary,
@@ -1526,19 +1541,22 @@ impl Node for RealNode {
             .collect();
         Ok(ArtistDetails {
             summary: self.artist_summary(&artist, &releases),
-            bio: None,
-            support_links: record
+            bio: record
+                .head()
+                .map(|head| head.profile().about.clone())
+                .filter(|about| !about.is_empty()),
+            // A gig counts until the day after: somewhere it is still
+            // that day.
+            gigs: record
                 .head()
                 .map(|head| {
-                    head.profile()
-                        .links
-                        .iter()
-                        .map(|link| SupportLink {
-                            label: link.label.clone(),
-                            url: link.url.clone(),
-                        })
-                        .collect()
+                    let gigs: Vec<Gig> = head.profile().gigs.iter().map(shown_gig).collect();
+                    upcoming(&gigs, &day_of(now().saturating_sub(86_400)))
                 })
+                .unwrap_or_default(),
+            support_links: record
+                .head()
+                .map(|head| head.profile().links.iter().map(shown_link).collect())
                 .unwrap_or_default(),
             releases,
         })
@@ -2136,6 +2154,14 @@ impl Node for RealNode {
             })?;
         self.events.push(NodeEvent::LibraryChanged);
         Ok(())
+    }
+
+    fn artist_page(&self) -> Result<ArtistPage, NodeError> {
+        self.page()
+    }
+
+    fn set_artist_page(&mut self, page: ArtistPage) -> Result<ArtistPage, NodeError> {
+        self.set_page(page)
     }
 
     fn identity(&self) -> IdentityStatus {

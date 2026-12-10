@@ -21,8 +21,16 @@
 #   --port N                 UDP port to listen on (default 47800)
 #   --public-address IP      the address listeners reach this server at
 #                            (default: the address of the default route)
-#   --enable-firewall        turn ufw on if it is off (SSH is allowed first)
-#   --no-firewall            leave the firewall alone
+#   --no-firewall            leave the firewall alone (default: ufw is turned
+#                            on, closed to everything but SSH and the
+#                            server's UDP port)
+#   --keep-ssh-passwords     leave SSH logins as they are (default: passwords
+#                            are turned off, but only if a key is already
+#                            installed for the account you are using)
+#   --no-system-updates      do not install the system's own security updates
+#                            automatically (default: nightly, restarting at
+#                            04:00 if an update needs it)
+#   --no-swap                do not add swap on a machine with little memory
 #   --no-updates             do not install the daily update timer
 #   --rollback               put back the binary that was there before
 #   --uninstall              remove the service and the binary; keep the data
@@ -36,7 +44,10 @@ PORT=47800
 PUBLIC=""
 BINARY=""
 VERSION=""
-FIREWALL=rule
+FIREWALL=enable
+SSH_KEYS_ONLY=yes
+SYSTEM_UPDATES=yes
+SWAP=yes
 UPDATES=yes
 ACTION=install
 NAME=""
@@ -57,13 +68,16 @@ while [ $# -gt 0 ]; do
         --port) PORT="${2:?}"; shift 2 ;;
         --public-address) PUBLIC="${2:?}"; shift 2 ;;
         --enable-firewall) FIREWALL=enable; shift ;;
+        --keep-ssh-passwords) SSH_KEYS_ONLY=no; shift ;;
+        --no-system-updates) SYSTEM_UPDATES=no; shift ;;
+        --no-swap) SWAP=no; shift ;;
         --no-firewall) FIREWALL=no; shift ;;
         --no-updates) UPDATES=no; shift ;;
         --rollback) ACTION=rollback; shift ;;
         --uninstall) ACTION=uninstall; shift ;;
         --name) NAME="${2?}"; NAME_GIVEN=yes; shift 2 ;;
         --contact) CONTACT="${2?}"; CONTACT_GIVEN=yes; shift 2 ;;
-        -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -265,25 +279,128 @@ journalctl -u supersonic-origin -n 400 --no-pager -o cat | grep '^  link  ' | ta
 CODE
 chmod 0755 /usr/local/bin/supersonic-operator-reset
 
-# --- firewall -------------------------------------------------------------
+# --- the machine ----------------------------------------------------------
+# Each of these says what it did, and none of them may lock the person
+# running this out of the machine.
+
+# The ports SSH is reached on: what sshd says it listens on, and the one
+# this very session came in by. Port 22 if neither can be found.
+ssh_ports() {
+    {
+        sshd -T 2>/dev/null | sed -n 's/^port \([0-9]*\)$/\1/p'
+        [ -n "${SSH_CONNECTION:-}" ] && echo "$SSH_CONNECTION" | awk '{print $4}'
+    } | grep -E '^[0-9]+$' | sort -un
+}
+
 if [ "$FIREWALL" != no ]; then
+    command -v ufw >/dev/null || { apt-get update -q && apt-get install -y -q ufw; } || true
     if command -v ufw >/dev/null; then
+        SSH_PORTS=$(ssh_ports)
+        [ -n "$SSH_PORTS" ] || SSH_PORTS=22
+        # SSH first, and only then anything that closes a door.
+        for port in $SSH_PORTS; do
+            ufw allow "$port/tcp" comment 'ssh' >/dev/null
+        done
         ufw allow "$PORT/udp" comment 'supersonic origin' >/dev/null
         if ufw status | grep -q '^Status: active'; then
-            echo "firewall: UDP $PORT is open"
-        elif [ "$FIREWALL" = enable ]; then
-            ufw allow OpenSSH >/dev/null 2>&1 || ufw allow 22/tcp >/dev/null
-            ufw --force enable >/dev/null
-            echo "firewall: turned on; SSH and UDP $PORT are open, everything else is closed"
+            echo "firewall: already on; SSH ($(echo $SSH_PORTS | tr ' ' ',')/tcp) and UDP $PORT are open"
         else
-            echo "firewall: ufw is off, so nothing is blocked. The rule for UDP $PORT is in place"
-            echo "          for when it is turned on (--enable-firewall does that, allowing SSH first)."
+            ufw default deny incoming >/dev/null
+            ufw default allow outgoing >/dev/null
+            ufw --force enable >/dev/null
+            echo "firewall: turned on. Open: SSH ($(echo $SSH_PORTS | tr ' ' ',')/tcp) and UDP $PORT. Everything else is closed."
+            echo "          If this machine serves anything else, open it: ufw allow PORT"
         fi
     else
-        echo "firewall: ufw is not installed; make sure UDP $PORT can reach this server"
+        echo "firewall: ufw could not be installed; make sure UDP $PORT can reach this server"
     fi
 fi
 echo "note: a firewall at your provider (a cloud firewall) must let UDP $PORT in as well"
+
+# SSH by key only, if a key is there to log in with.
+if [ "$SSH_KEYS_ONLY" = yes ] && command -v sshd >/dev/null; then
+    # The account this is run from: root, or whoever used sudo.
+    homes="/root"
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+        homes="$homes $(getent passwd "$SUDO_USER" | cut -d: -f6)"
+    fi
+    has_key=no
+    for home in $homes; do
+        if grep -qsE '^[^#[:space:]]*(ssh-|ecdsa-|sk-)' "$home/.ssh/authorized_keys"; then
+            has_key=yes
+        fi
+    done
+    if [ "$has_key" != yes ]; then
+        echo "ssh: no key is installed for this account, so password logins were LEFT ON."
+        echo "     Install a key (ssh-copy-id), log in with it, and run this again."
+    elif [ ! -d /etc/ssh/sshd_config.d ]; then
+        echo "ssh: this system has no /etc/ssh/sshd_config.d; password logins were left as they are"
+    else
+        # Early in the directory: sshd takes the first value it reads.
+        conf=/etc/ssh/sshd_config.d/01-supersonic.conf
+        printf '%s\n' '# Written by supersonic install.sh. Delete this file and reload ssh to undo.' \
+            'PasswordAuthentication no' 'KbdInteractiveAuthentication no' > "$conf"
+        if sshd -t 2>/dev/null; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+            if sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then
+                echo "ssh: password logins are off; logins are by key only. (Undo: delete $conf)"
+                echo "     Keep this session open and check you can log in from another window."
+            else
+                echo "ssh: password logins could not be turned off (another setting wins); left as they are"
+            fi
+        else
+            rm -f "$conf"
+            echo "ssh: the new setting did not pass sshd's own check; nothing was changed"
+        fi
+    fi
+fi
+
+# The system's own security updates.
+if [ "$SYSTEM_UPDATES" = yes ]; then
+    if { dpkg -s unattended-upgrades >/dev/null 2>&1 \
+        || { apt-get update -q && apt-get install -y -q unattended-upgrades; }; } >/dev/null 2>&1; then
+        cat > /etc/apt/apt.conf.d/52supersonic <<'APT'
+// Written by supersonic install.sh. Delete this file to undo.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+APT
+        echo "system updates: security updates install by themselves; the machine restarts at"
+        echo "                04:00 when one needs it. (Undo: delete /etc/apt/apt.conf.d/52supersonic)"
+    else
+        echo "system updates: unattended-upgrades could not be installed; update this machine yourself"
+    fi
+fi
+
+# The clock: a release goes out by it.
+timedatectl set-ntp true >/dev/null 2>&1 \
+    || { apt-get install -y -q systemd-timesyncd >/dev/null 2>&1 && timedatectl set-ntp true >/dev/null 2>&1; } \
+    || true
+if timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes; then
+    echo "clock: kept right by the network"
+else
+    echo "clock: NOT yet synchronised (timedatectl). Releases go out by this clock: check it."
+fi
+
+# A little swap where memory is short, so that a large upload does not
+# get the service killed.
+if [ "$SWAP" = yes ]; then
+    mem_kb=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo)
+    swap_kb=$(sed -n 's/^SwapTotal: *\([0-9]*\).*/\1/p' /proc/meminfo)
+    free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+    if [ "${mem_kb:-0}" -lt 2000000 ] && [ "${swap_kb:-1}" -eq 0 ] && [ ! -e /swapfile ] \
+        && [ "${free_kb:-0}" -gt 4000000 ]; then
+        if fallocate -l 1G /swapfile 2>/dev/null && chmod 600 /swapfile \
+            && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile 2>/dev/null; then
+            grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            echo "swap: 1 GB added (/swapfile); this machine has little memory"
+        else
+            rm -f /swapfile
+            echo "swap: could not be added here; the server runs without"
+        fi
+    fi
+fi
 
 # --- start ----------------------------------------------------------------
 systemctl daemon-reload

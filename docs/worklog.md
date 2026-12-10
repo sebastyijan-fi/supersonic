@@ -1371,3 +1371,20 @@ it with the protocol instead of a shortcut.
   all** (no key, no minisign here). **Deferred** as not serving the
   goal of walking the loop: default-deny firewall, SSH key-only,
   unattended upgrades, swap, free-disk floor, traffic cap.
+- **Question 16 answered (architect, 2026-12-10):** artist voice as
+  real fields, all optional, before the freeze (profile: bio, photo,
+  gigs, and the support links widened to one list of label, URL and
+  kind; release: a note); releases signed by hand with an offline
+  minisign key; `v0.1.0-alpha.1` as a pre-release now; hardening on by
+  default without lockouts, with time sync.
+- **Hardening in the installer, on by default:** ufw on and closed to
+  all but SSH (every port sshd listens on, and the one this session
+  came in by) and the server's UDP port; SSH passwords off only if a
+  key is installed for the account running it, checked with sshd's own
+  test and undone if that fails; unattended security updates with a
+  04:00 restart; time sync turned on and reported; 1 GB of swap under
+  2 GB of memory. Opt-outs: `--no-firewall`, `--keep-ssh-passwords`,
+  `--no-system-updates`, `--no-swap`. **Run against stand-ins only**
+  (a container with fake ufw, sshd, apt and systemctl). Still not
+  built: a free-disk floor, a traffic cap.
+- `docs/releasing.md`: the key, the steps, what a signature means.

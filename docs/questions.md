@@ -154,7 +154,17 @@ Recorded: Supersonic runs a central index at launch (roadmap,
    domain, the server?
 4. How long are the index's web access logs kept? Proposed: a day.
 
-## 16. Open (2026-12-10): after the pipeline slice
+## 16. Decided 2026-12-10: after the pipeline slice
+
+Answers: (1) real fields, all optional, not extensions: profile bio
+(about 4 KiB), photo (blob hash and size), gigs (date, venue, city,
+ticket URL), and the support links widened into one list of label,
+URL and kind (support, social, other; about 16); release note (about
+2 KiB); on the freeze checklist, with vectors. (2) By hand, offline
+minisign key; CI builds and makes SHA256SUMS. (3) `v0.1.0-alpha.1` as
+a pre-release now; `v0.1.0` after the walk. (4) On by default, never
+locking the operator out; opt-out flags; time sync on. The questions
+as asked:
 
 Asked in the report at the top of `worklog.md`.
 

@@ -71,6 +71,11 @@ jobs:
           path: out
       - name: release
         run: |
+          # A tag with a hyphen (v0.1.0-alpha.1) is a pre-release: it is
+          # never "the latest", so servers do not update to it by
+          # themselves.
+          case "$TAG" in *-*) PRE=--prerelease ;; *) PRE= ;; esac
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" --notes "Built from $TAG." --verify-tag
+            || gh release create "$TAG" --title "$TAG" $PRE --verify-tag \
+                 --notes "Built from $TAG. SHA256SUMS is signed by hand afterwards (docs/releasing.md); until SHA256SUMS.minisig is attached, an installer that knows the release key refuses this release."
           gh release upload "$TAG" out/* --clobber

@@ -56,3 +56,4 @@ server, deleting user data, heavy dependencies.
 |---|---|
 | 60 | "Keep" / "✓ Kept"; "Back up this artist" / "✓ Backing up this artist"; "Remove from this computer"; "Recently played"; "Kept". |
 | 61 | "This computer", never "device" or "node". "Server", never "origin". |
+| 62 | With the backup words, on screen and on the printed sheet: "These are not crypto wallet words. Never enter them anywhere except Supersonic." (The architect's wording.) |

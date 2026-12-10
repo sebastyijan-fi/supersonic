@@ -1199,3 +1199,8 @@ it with the protocol instead of a shortcut.
   them, and still reads the old 64 hex characters. Tried by hand with
   a test identity: made, recovered with its words, wrong words
   refused.
+- **Recovery words accepted as built** by the architect; SLIP-0010
+  (A6) is dropped and the records say so. The warning that these are
+  not crypto wallet words is in `keygen`'s output and on the app's
+  backup sheet. The derivation was already domain-separated and has
+  vectors; the context is `supersonic.zone/recovery-key/v0`.

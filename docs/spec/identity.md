@@ -300,6 +300,10 @@ choice (questions, 3a).
   the list, with its place; twelve listed words whose checksum fails.
 - 128 bits is the strength of Ed25519 itself; twelve words lose
   nothing.
+- Wherever a client shows or prints the words it says that they are
+  not crypto wallet words and are never to be entered anywhere but
+  Supersonic: they look like a wallet's seed, and scammers know that
+  format.
 - **This does not change.** People keep it on paper. A later scheme
   takes another context string and another number of words, and
   readers keep reading this one.

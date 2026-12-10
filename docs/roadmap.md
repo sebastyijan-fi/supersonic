@@ -81,7 +81,7 @@ of work below.
 | A3 | **Two self-hosted iroh relays** in the EU (for example Helsinki and Germany) | Decided; the architect provisions the servers (step 3 prepares) | n0's public relays are for development and rate-limited. To prepare: configuration, a runbook, and relay URLs passed explicitly (artist profiles, holder answers) so that dialling never depends on n0's DNS discovery. |
 | A4 | **Limits per device are the primary control; per-address limits are a generous flood backstop** | Decided (step 3). **Changes what was accepted earlier the same day.** | Finnish mobile broadband puts many households behind one carrier address (CGNAT). Per device means per key or token. IPv6 is bucketed by /64. |
 | A5 | **Fair sharing on shared origins** | Decided; proposed ADR (step 2), built in step 5, easiest after A2 | In-process and work-conserving: a per-artist scheduler (deficit round robin over quanta of 32 to 64 KiB), a global egress cap, a reserved lane for control traffic (lookups, revocations, catalogues), a hard ceiling on connections. An idle server gives one artist everything; under contention artists take turns. Next simulation: a release night on a shared server. |
-| A6 | **Artist keys on the desktop** | Decided (step 5); ADR 0017 to be updated | The seed is in a file encrypted with a passphrase (Argon2id, XChaCha20-Poly1305), unlocked only to sign and zeroized after. Optional "remember on this computer" through the OS keychain (`keyring` crate). Keys are derived from the BIP-39 words with SLIP-0010 on a fixed, documented Supersonic path, with separate keys for the artist identity and for later uses. |
+| A6 | **Artist keys on the desktop** | Decided (step 5); ADR 0017 to be updated | The seed is in a file encrypted with a passphrase (Argon2id, XChaCha20-Poly1305), unlocked only to sign and zeroized after. Optional "remember on this computer" through the OS keychain (`keyring` crate). Keys are derived from the BIP-39 words with SLIP-0010 on a fixed, documented Supersonic path, with separate keys for the artist identity and for later uses. **Changed 2026-12-10 (architect): no SLIP-0010.** The words are standard BIP-39; the key is derived from their 128 bits with BLAKE3 under a context string of its own (`supersonic.zone/recovery-key/v0`), no passphrase, as built (`spec/identity.md`, 8). A later use gets its own context string, which keeps the keys separate. The encrypted seed file for the signing key is still to be built. |
 | A7 | **The compliance blocklist is a signed, transparent feed** | Decided, not yet scheduled | As Bluesky's labelers: the official apps follow Supersonic's by default; the protocol stays neutral. Origins honour it for what they host. Its three levels are in the second batch. |
 
 **B. Product and legal** (decided earlier; scheduled only where it says)
@@ -289,7 +289,8 @@ correction replaces that.)
   on `main` does the earlier thing until step 3.
 - ADR 0010 chose iroh-blobs; A2 replaces it behind the same boundary.
 - ADR 0017: BIP-39 words (second batch), now with SLIP-0010 derivation
-  and an encrypted seed file (A6).
+  and an encrypted seed file (A6). *(SLIP-0010 dropped 2026-12-10; see
+  A6.)*
 - B9 adds "immediately" to what the second batch said of takedowns.
 - C15 counts clicks on support links, so the links are shown: the
   builder reads that as answering question 10 with (a), and asks the

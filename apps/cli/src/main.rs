@@ -377,7 +377,8 @@ async fn keygen(node: &Node, data_dir: &Path, name: &str) -> Result<()> {
         "  WRITE THESE DOWN NOW, on paper, in order. They are shown once and stored \
          nowhere. They are the only way to take the identity back if the signing key is \
          lost or stolen, and whoever has them has the last word on the identity. Keep \
-         them off this machine. Nobody from Supersonic will ever ask for them."
+         them off this machine. Nobody from Supersonic will ever ask for them. \
+         These are not crypto wallet words: never enter them anywhere except Supersonic."
     );
     Ok(())
 }

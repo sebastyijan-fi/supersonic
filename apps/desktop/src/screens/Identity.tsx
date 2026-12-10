@@ -66,6 +66,10 @@ function Sheet(props: { backup: RecoveryBackup }) {
         Keep this on paper, somewhere safe and private. Anyone who has it can take over this
         artist identity. If it is lost, the identity cannot be recovered.
       </p>
+      <p className="small">
+        <strong>These are not crypto wallet words.</strong> Never enter them anywhere except
+        Supersonic. Supersonic will never ask for them, by email, chat or phone.
+      </p>
     </section>
   );
 }

@@ -82,6 +82,9 @@ it("publish: warns when the server is away before the release date, and survives
   await app.advance(43_000);
   await app.user.click(screen.getByRole("button", { name: "Review" }));
   await app.user.click(await screen.findByRole("button", { name: "Publish" }));
+  // Publishing has begun before time passes: otherwise the clock can
+  // run past the moment this test is about before the node is asked.
+  await screen.findByRole("list", { name: "Publishing stages" });
   await app.advance(7000);
   expect(await screen.findByText(/Publishing stopped while sending to your server/)).toBeVisible();
   expect(screen.getByText(/Nothing was released\. Your draft is kept\./)).toBeVisible();
@@ -93,6 +96,7 @@ it("publish: warns when the server is away before the release date, and survives
   expect(screen.getByText(/is not answering/)).toBeVisible();
   await app.advance(10_000);
   await app.user.click(screen.getByRole("button", { name: "Publish" }));
+  await screen.findByRole("list", { name: "Publishing stages" });
   await app.advance(8000);
   expect(await screen.findByText("Published. Your server has it, signed by you.")).toBeVisible();
   const library = await app.node.getLibrary();

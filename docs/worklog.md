@@ -1230,3 +1230,4 @@ it with the protocol instead of a shortcut.
   second factor; a used invite cannot be revoked (member removal is
   not built); quotas are recorded but not enforced; the overview has
   no storage, traffic or health figures yet.
+- A publish screen test failed once in CI (push run; the pull-request run of the same commit passed). Cause, found by reading and not reproduced here: the test advanced the fake clock right after clicking Publish, without waiting for the app to have asked the node, so the clock could pass the server-away window first. Both places now wait for the stages list, as the first test already did. 6 of 6 on one core.

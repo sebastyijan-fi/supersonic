@@ -86,6 +86,15 @@ In `apps/desktop/backend` (ADR 0019; commands in
 In the app: a field to paste a link into, and "Add this server" on an
 origin's page.
 
+## 4a. Invite links
+
+`<a server's link>#invite=<64 hexadecimal digits>`: an invite to
+publish on that server (`origin.md`, section 7.4). Read as an ordinary
+link it is the server's link; the fragment is dropped. The token is a
+secret until used: an app does not log it, does not show it in a list,
+and sends it only to the server the link names, only when the person
+chooses to join.
+
 ## 5. Open
 
 - A release is looked up in the origin's catalogue (`feeds.md`), which

@@ -32,6 +32,7 @@ use supersonic_core::identity::{
 };
 use supersonic_core::keys::SecretKey;
 use supersonic_core::manifest::{ManifestError, SignedManifest, MAX_MANIFEST_BYTES};
+use supersonic_core::operator;
 use supersonic_core::pairing;
 use supersonic_core::release::{Anomaly, ManifestOutcome, ReleaseState};
 use supersonic_core::revocation::{
@@ -345,7 +346,9 @@ impl Node<IrohBlobs> {
         };
         let rotates = role == Role::Listener
             && !storage::holds_artist_keys(&config.data_dir)?
-            && !storage::holds_pairings(&config.data_dir)?;
+            && !storage::holds_pairings(&config.data_dir)?
+            // A server knows its operator's app by this key.
+            && storage::load_operated(&config.data_dir).is_empty();
         let period = if rotates { config.key_rotation_secs } else { 0 };
         if storage::rotate_seed_if_due(&key_path, period, (config.clock)().0)? {
             node_key_seed =
@@ -363,6 +366,7 @@ impl Node<IrohBlobs> {
         let origin_state = state.clone();
         let origin_clock = config.clock.clone();
         let origin_dir = config.data_dir.clone();
+
         let early_clock = config.clock.clone();
         // And every announcement of, and lookup for, who holds what.
         let holder_state = state.clone();
@@ -393,7 +397,34 @@ impl Node<IrohBlobs> {
             feeds: Arc::new(move |_, request| locked(&feed_state).answer_feed(request)),
             origin: Arc::new(move |asker, request| {
                 let mut state = locked(&origin_state);
-                let answer = state.answer_origin(asker, request, origin_clock());
+                let now = origin_clock();
+                let answer = state.answer_origin(asker, request, now).or_else(|| {
+                    let random = zeroize::Zeroizing::new(storage::random_seed());
+                    state.answer_admin(asker, request, now, &random)
+                });
+                // What an operator changed is on disk before the
+                // operator is told it was done.
+                let changes = state.take_admin_changes();
+                let mut written = Ok(());
+                if changes.operators {
+                    written =
+                        written.and(storage::store_operators(&origin_dir, &state.operators()));
+                }
+                if changes.invites {
+                    written = written.and(storage::store_invites(&origin_dir, &state.invites()));
+                }
+                if let Some(profile) = &changes.profile {
+                    written = written.and(storage::store_server_profile(&origin_dir, profile));
+                    if written.is_ok() {
+                        // In the catalogue at the next round of work.
+                        state.set_server_profile(changes.profile.clone());
+                    }
+                }
+                storage::append_admin_log(&origin_dir, &changes.log);
+                if written.is_err() {
+                    let busy = operator::Answer::Refused(operator::Refusal::Busy);
+                    return Some(busy.encode());
+                }
                 // A pairing is on disk before the device is told it was
                 // made: the device then relies on it.
                 if let Some(pairing) = state.take_new_pairing() {
@@ -461,6 +492,8 @@ impl<T: BlobTransport> Node<T> {
         for key in storage::load_artist_keys(&dir, &mut quarantined)? {
             self.state().add_key(key.public());
         }
+        self.state().set_operators(storage::load_operators(&dir));
+        self.state().set_invites(storage::load_invites(&dir));
         // Pairings. One that cannot be read is no pairing: the artist
         // pairs again.
         for (artist, text) in storage::load_pairings(&dir, Pairing::Device)? {
@@ -1196,6 +1229,138 @@ impl<T: BlobTransport> Node<T> {
             .map_err(|_| NodeError::OriginRefused("its answer is not one".into()))
     }
 
+    /// As a server: opens a new offer to become its operator, replacing
+    /// any earlier one, and returns the code. Good for a day, for one
+    /// app, and for five wrong tries from anybody in all.
+    pub fn offer_operator(&self) -> String {
+        let random = zeroize::Zeroizing::new(storage::random_seed());
+        self.state().offer_operator(&random, self.now())
+    }
+
+    /// As a server: the keys of the apps that administer it.
+    pub fn operators(&self) -> Vec<PublicKey> {
+        self.state().operators()
+    }
+
+    /// As a server: no app administers it any more, and here is a new
+    /// code for one that shall. Invites and artists stay.
+    pub fn reset_operators(&self) -> Result<String, NodeError> {
+        storage::store_operators(&self.data_dir, &[])?;
+        self.state().set_operators(Vec::new());
+        storage::append_admin_log(
+            &self.data_dir,
+            &[format!(
+                "{} every operator was removed, on the server",
+                self.now().0
+            )],
+        );
+        Ok(self.offer_operator())
+    }
+
+    /// As an operator's app: becomes the operator of the server at
+    /// `server`, with the code the server printed. From then on this
+    /// node keeps its network key: the server knows it by that.
+    pub async fn pair_operator(&self, server: &PeerAddr, code: &str) -> Result<(), NodeError> {
+        // Written down first: a key that rotated between the server's
+        // yes and the note of it would be an operator nobody has.
+        let before = storage::load_operated(&self.data_dir);
+        let text = server.to_string();
+        if !before.contains(&text) {
+            let mut with = before.clone();
+            with.push(text);
+            storage::store_operated(&self.data_dir, &with)?;
+        }
+        let request = operator::Request::PairOperator {
+            code: code.to_owned(),
+        };
+        if let Err(error) = self.ask_server(server, request).await {
+            storage::store_operated(&self.data_dir, &before)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// As an operator's app: the servers it runs.
+    pub fn operated_servers(&self) -> Vec<PeerAddr> {
+        storage::load_operated(&self.data_dir)
+            .iter()
+            .filter_map(|text| text.parse().ok())
+            .collect()
+    }
+
+    /// As an operator's app, or an invited artist's device: asks the
+    /// server at `server`.
+    pub async fn ask_server(
+        &self,
+        server: &PeerAddr,
+        request: operator::Request,
+    ) -> Result<operator::Answer, NodeError> {
+        let request = request
+            .encode()
+            .ok_or_else(|| NodeError::OriginRefused("the request cannot be sent".into()))?;
+        let answer = self
+            .transport
+            .origin_request(server, request)
+            .await
+            .map_err(|error| NodeError::OriginRefused(error.to_string()))?;
+        let answer = operator::Answer::decode(&answer)
+            .map_err(|_| NodeError::OriginRefused("its answer is not one".into()))?;
+        match answer {
+            operator::Answer::Refused(why) => Err(NodeError::OriginRefused(
+                match why {
+                    operator::Refusal::NotOperator => "this app does not run that server",
+                    operator::Refusal::BadCode => "the code is wrong, used or out of time",
+                    operator::Refusal::Invalid => "what was sent does not check out",
+                    operator::Refusal::Busy => "the server has too much of that, or too much to do",
+                    operator::Refusal::BadInvite => {
+                        "the invite is unknown, used, revoked or out of time"
+                    }
+                }
+                .into(),
+            )),
+            answer => Ok(answer),
+        }
+    }
+
+    /// As an artist's device: joins the server at `server` with an
+    /// invite, for an artist whose signing key this node holds. What
+    /// pairing does, with the invite's token in place of the code.
+    pub async fn redeem_invite(
+        &self,
+        server: &PeerAddr,
+        token: &operator::Token,
+        artist: ArtistId,
+    ) -> Result<(), NodeError> {
+        let record = self
+            .artist(&artist)
+            .ok_or(NodeError::UnknownArtist(artist))?;
+        let signing_key = record.signing_key();
+        let key = self
+            .artist_keys()?
+            .into_iter()
+            .find(|key| key.public() == signing_key)
+            .ok_or(NodeError::NoArtistKey(artist))?;
+        let me = self.transport.addr().id();
+        let request = operator::Request::Redeem {
+            token: *token,
+            chain: record.to_message(),
+            signature: pairing::sign_pairing(&key, &server.id(), &me, &artist),
+        };
+        self.ask_server(server, request).await?;
+        self.remember_origin(artist, server)
+    }
+
+    fn remember_origin(&self, artist: ArtistId, origin: &PeerAddr) -> Result<(), NodeError> {
+        self.state().add_paired_origin(artist, origin.clone());
+        let text: Vec<String> = self
+            .paired_origins(&artist)
+            .iter()
+            .map(PeerAddr::to_string)
+            .collect();
+        storage::store_pairing(&self.data_dir, Pairing::Origins, &artist, &text.join("\n"))?;
+        Ok(())
+    }
+
     /// As an artist's device: pairs with the origin at `origin`, using the
     /// code the origin showed, for an artist whose signing key this node
     /// holds. From then on the origin does what this device tells it
@@ -1235,14 +1400,7 @@ impl<T: BlobTransport> Node<T> {
             }
             other => return Err(NodeError::OriginRefused(format!("{other:?}"))),
         }
-        self.state().add_paired_origin(artist, origin.clone());
-        let text: Vec<String> = self
-            .paired_origins(&artist)
-            .iter()
-            .map(PeerAddr::to_string)
-            .collect();
-        storage::store_pairing(&self.data_dir, Pairing::Origins, &artist, &text.join("\n"))?;
-        Ok(())
+        self.remember_origin(artist, origin)
     }
 
     /// As an artist's device: brings the artist's paired origins up to

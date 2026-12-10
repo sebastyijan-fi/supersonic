@@ -169,6 +169,18 @@ second blob for a BLAKE3 hash, or make an honest peer's clock run correctly.
   and can drop any of them; one artist's popular release takes
   bandwidth from the rest (no per-artist cap on serving yet); and the
   server's address ties its artists together for anyone who looks.
+- **Whoever has a server's operator code runs the server** until
+  somebody resets it there. The code is short (a day, five wrong tries
+  in all), printed only on the server, and used once. An operator can
+  set what the server says of itself and admit artists; it cannot sign
+  as an artist, change a release, or read anything a listener could
+  not. Somebody who can guess wrong five times can void the code, and
+  so delay the first pairing: a nuisance, cured by a reset over SSH.
+- **An invite token is a bearer secret** until used: whoever gets the
+  link first joins. It is 256 bits, single use, expires, sits in the
+  URL fragment, and the server keeps only its hash. What an invited
+  artist can do is what a paired artist can: fill the disk up to the
+  server's limits. Quotas are recorded and not yet enforced.
 - **One key per device, replaced weekly** (ADR 0021). A device announces
   to every artist's origin under the same key. What remains linkable:
   - Origins that compare lists can tell that one device holds music by

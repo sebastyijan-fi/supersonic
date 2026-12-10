@@ -472,6 +472,113 @@ pub(crate) fn marked_copies(data_dir: &Path) -> io::Result<Vec<(Blake3Hash, u32)
 }
 
 /// BLAKE3 hash and size of a file, read in pieces.
+/// On an operator's app: the servers it runs, one address to a line.
+pub(crate) fn store_operated(data_dir: &Path, servers: &[String]) -> io::Result<()> {
+    let text: String = servers.iter().map(|server| format!("{server}\n")).collect();
+    write_atomic(&data_dir.join("operated-servers"), text.as_bytes())
+}
+
+pub(crate) fn load_operated(data_dir: &Path) -> Vec<String> {
+    fs::read_to_string(data_dir.join("operated-servers"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// The operators' keys, one to a line.
+pub(crate) fn store_operators(data_dir: &Path, operators: &[PublicKey]) -> io::Result<()> {
+    let text: String = operators.iter().map(|key| format!("{key}\n")).collect();
+    write_atomic(&data_dir.join("operators"), text.as_bytes())
+}
+
+pub(crate) fn load_operators(data_dir: &Path) -> Vec<PublicKey> {
+    fs::read_to_string(data_dir.join("operators"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+/// The invites: the canonical CBOR of
+/// `[[token hash, note, quota, expires, artist or empty], …]`.
+pub(crate) fn store_invites(data_dir: &Path, invites: &[crate::state::Invite]) -> io::Result<()> {
+    use supersonic_core::cbor::Value;
+    let invites = invites
+        .iter()
+        .map(|invite| {
+            Value::Array(vec![
+                Value::Bytes(invite.hash.as_bytes().to_vec()),
+                Value::Text(invite.note.clone()),
+                Value::Uint(invite.quota_bytes),
+                Value::Uint(invite.expires_at.0),
+                Value::Bytes(
+                    invite
+                        .redeemed_by
+                        .map(|artist| artist.as_bytes().to_vec())
+                        .unwrap_or_default(),
+                ),
+            ])
+        })
+        .collect();
+    write_atomic(&data_dir.join("invites"), &Value::Array(invites).encode())
+}
+
+/// The invites kept on disk. One that cannot be read is no invite.
+pub(crate) fn load_invites(data_dir: &Path) -> Vec<crate::state::Invite> {
+    use supersonic_core::cbor::Value;
+    use supersonic_core::types::{ArtistId, Blake3Hash, Timestamp};
+    let Ok(bytes) = fs::read(data_dir.join("invites")) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(invites)) = Value::decode(&bytes) else {
+        return Vec::new();
+    };
+    invites
+        .iter()
+        .filter_map(|invite| {
+            let Value::Array(fields) = invite else {
+                return None;
+            };
+            let [Value::Bytes(hash), Value::Text(note), Value::Uint(quota), Value::Uint(expires), Value::Bytes(artist)] =
+                fields.as_slice()
+            else {
+                return None;
+            };
+            Some(crate::state::Invite {
+                hash: Blake3Hash::from_bytes(hash.as_slice().try_into().ok()?),
+                note: note.clone(),
+                quota_bytes: *quota,
+                expires_at: Timestamp(*expires),
+                redeemed_by: if artist.is_empty() {
+                    None
+                } else {
+                    Some(ArtistId::from_bytes(artist.as_slice().try_into().ok()?))
+                },
+            })
+        })
+        .collect()
+}
+
+/// Adds lines to the record of what operators did. Best effort: a log
+/// that cannot be written does not stop the server.
+pub(crate) fn append_admin_log(data_dir: &Path, lines: &[String]) {
+    use std::io::Write;
+    if lines.is_empty() {
+        return;
+    }
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("admin.log"))
+    {
+        for line in lines {
+            writeln!(file, "{line}").ok();
+        }
+    }
+}
+
 /// What a server says of itself, as kept on disk: the canonical CBOR of
 /// `[name, description, contact]`.
 pub(crate) fn store_server_profile(

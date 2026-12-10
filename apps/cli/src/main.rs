@@ -245,6 +245,23 @@ enum Command {
         #[arg(long, default_value = "./fetched")]
         out: PathBuf,
     },
+    /// Run a server from another machine, or, on the server, reset who
+    /// does.
+    Operator {
+        #[command(subcommand)]
+        action: OperatorAction,
+    },
+    /// Join a server as an artist, with an invite from its operator.
+    Join {
+        /// The server, as printed by `origin`.
+        server: PeerAddr,
+        /// The invite: the 64 digits after `#invite=` in its link.
+        token: Blake3Hash,
+        /// The artist to join as. Required when the data directory holds
+        /// the signing key of more than one artist.
+        #[arg(long)]
+        artist: Option<ArtistId>,
+    },
     /// Ask a server what it lists: its catalogue, signed by the server
     /// and checked here. What it says of each release is a hint until
     /// the release is fetched and verified.
@@ -263,6 +280,194 @@ enum Command {
         #[arg(long, default_value = "./played")]
         out: PathBuf,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum OperatorAction {
+    /// On the server, with the service's data directory: nobody runs
+    /// the server any more, and a new operator code is printed. Artists,
+    /// invites and music stay.
+    Reset,
+    /// Become the server's operator, with the code it printed.
+    Pair {
+        /// The server, as printed by `origin`.
+        server: PeerAddr,
+        /// The operator code.
+        code: String,
+    },
+    /// Make an invite for one artist.
+    Invite {
+        /// The server.
+        server: PeerAddr,
+        /// A note for yourself: whom it is for.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// How many days it is good for.
+        #[arg(long, default_value_t = 14)]
+        days: u64,
+    },
+    /// List the invites.
+    Invites {
+        /// The server.
+        server: PeerAddr,
+    },
+    /// Void an invite nobody has used.
+    Revoke {
+        /// The server.
+        server: PeerAddr,
+        /// The invite's id, as `invites` lists it.
+        id: String,
+    },
+    /// How the server is doing, and whom it hosts.
+    Overview {
+        /// The server.
+        server: PeerAddr,
+    },
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `supersonic operator reset`: leaves a request in the data directory
+/// for the running service, and prints the code the service answers
+/// with. The service holds the data directory, so this command does not
+/// open it.
+fn operator_reset(data_dir: &Path) -> Result<()> {
+    let asked = data_dir.join("operator-reset");
+    let answer = data_dir.join("operator-code");
+    std::fs::remove_file(&answer).ok();
+    std::fs::write(&asked, b"").with_context(|| {
+        format!(
+            "writing to {}: run this as the user the service runs as",
+            data_dir.display()
+        )
+    })?;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Ok(code) = std::fs::read_to_string(&answer) {
+            if code.ends_with('\n') {
+                std::fs::remove_file(&answer).ok();
+                println!("nobody runs this server now. The new operator code:");
+                println!("  {}", code.trim());
+                println!("good for one app, for a day, and for five wrong tries");
+                return Ok(());
+            }
+        }
+    }
+    std::fs::remove_file(&asked).ok();
+    bail!(
+        "no answer from the service in {}: is `supersonic origin` running there?",
+        data_dir.display()
+    )
+}
+
+async fn operator(node: &Node, action: &OperatorAction) -> Result<()> {
+    use supersonic_core::operator::{self, Answer, Request};
+    match action {
+        OperatorAction::Reset => unreachable!("handled before a node is opened"),
+        OperatorAction::Pair { server, code } => {
+            node.pair_operator(server, code).await?;
+            println!("this node now runs the server {}", server.id());
+        }
+        OperatorAction::Invite { server, note, days } => {
+            let request = Request::CreateInvite {
+                note: note.clone(),
+                quota_bytes: 0,
+                ttl_secs: days.saturating_mul(24 * 60 * 60),
+            };
+            let Answer::Invite { token, expires_at } = node.ask_server(server, request).await?
+            else {
+                bail!("the server's answer is not an invite");
+            };
+            println!("invite {}", hex(&operator::invite_id(&token)));
+            println!(
+                "good until {} (seconds since 1970), for one artist",
+                expires_at.0
+            );
+            println!("SECRET until used. The artist runs:");
+            println!("  supersonic join {server} {}", hex(&token));
+        }
+        OperatorAction::Invites { server } => {
+            let Answer::Invites(invites) = node.ask_server(server, Request::Invites).await? else {
+                bail!("the server's answer is not a list of invites");
+            };
+            for invite in invites {
+                let state = match invite.redeemed_by {
+                    Some(artist) => format!("used by {artist}"),
+                    None => format!("open until {}", invite.expires_at.0),
+                };
+                println!("{}  {state}  {}", hex(&invite.id), invite.note);
+            }
+        }
+        OperatorAction::Revoke { server, id } => {
+            let bytes: Vec<u8> = (0..id.len())
+                .step_by(2)
+                .filter_map(|at| id.get(at..at + 2))
+                .filter_map(|pair| u8::from_str_radix(pair, 16).ok())
+                .collect();
+            let id: operator::InviteId = bytes
+                .try_into()
+                .ok()
+                .filter(|_| id.len() == 16)
+                .context("an invite's id is 16 hexadecimal digits")?;
+            node.ask_server(server, Request::RevokeInvite { id })
+                .await?;
+            println!("revoked");
+        }
+        OperatorAction::Overview { server } => {
+            let Answer::Overview(overview) = node.ask_server(server, Request::Overview).await?
+            else {
+                bail!("the server's answer is not an overview");
+            };
+            println!(
+                "version {}, up for {} s",
+                overview.version,
+                overview.now.0.saturating_sub(overview.started_at.0)
+            );
+            match &overview.profile {
+                Some(profile) => {
+                    println!(
+                        "server \"{}\", notices to {}",
+                        profile.name, profile.contact
+                    );
+                }
+                None => println!("no name and no contact for notices are set"),
+            }
+            for artist in &overview.artists {
+                println!(
+                    "{}  {}  {} of {} releases whole, {} bytes",
+                    artist.artist, artist.name, artist.complete, artist.releases, artist.bytes
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes a file only its owner can read.
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// What `origin` prints so that an app can become the operator.
+fn print_operator_code(node: &Node) {
+    println!("to run this server from the app (Run a server, Pair as operator):");
+    println!("  address  {}", node.addr());
+    println!("  code     {}", node.offer_operator());
+    println!("the code is good for one app, for a day, and for five wrong tries");
 }
 
 fn millis(duration: Duration) -> String {
@@ -766,6 +971,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Command::Operator {
+        action: OperatorAction::Reset,
+    } = &cli.command
+    {
+        return operator_reset(&cli.data_dir);
+    }
+
     let node = open(&cli).await?;
     print_warnings(&node);
     let result = async {
@@ -1039,12 +1251,23 @@ async fn main() -> Result<()> {
                     println!("  supersonic pair {} {code}", node.addr());
                     println!("the code can be used once, within 15 minutes");
                 }
+                if node.operators().is_empty() {
+                    print_operator_code(&node);
+                }
                 println!("press Ctrl-C to stop; send SIGUSR1 for a new pairing code");
                 let stop = stop_signal();
                 tokio::pin!(stop);
                 let mut new_code = new_code_signal()?;
                 let mut known = paired.len();
                 loop {
+                    // `supersonic operator reset`, run beside the service.
+                    let asked = cli.data_dir.join("operator-reset");
+                    if asked.exists() {
+                        std::fs::remove_file(&asked).ok();
+                        let code = node.reset_operators()?;
+                        println!("every operator was removed; a new operator code was made");
+                        write_private(&cli.data_dir.join("operator-code"), &format!("{code}\n"))?;
+                    }
                     node.check_announcers().await;
                     if node.process_origin_work().await? > 0 {
                         let paired = node.paired_artists();
@@ -1138,6 +1361,17 @@ async fn main() -> Result<()> {
                 bitrate,
                 out,
             } => fetch(&node, *manifest, from, *bitrate, out).await?,
+            Command::Operator { action } => operator(&node, action).await?,
+            Command::Join {
+                server,
+                token,
+                artist,
+            } => {
+                let (artist, _) = own_artist(&node, *artist)?;
+                node.redeem_invite(server, token.as_bytes(), artist).await?;
+                println!("joined the server for artist {artist}");
+                println!("publish, then `supersonic push <manifest>` sends a release there");
+            }
             Command::Catalogue { server } => {
                 let (head, catalogue) = node.catalogue_of(server).await?;
                 println!("catalogue {} of {}", head.sequence, head.key);

@@ -12,10 +12,11 @@ use supersonic_core::identity::{
     ArtistRecord, ChainError, Endorsed, EndorsementError, EndorsementList, ProfileOutcome, Standing,
 };
 use supersonic_core::manifest::SignedManifest;
+use supersonic_core::operator;
 use supersonic_core::pairing::{self, Answer, PairingOffer, PushState, Refusal};
 use supersonic_core::release::{Anomaly, Applied, ManifestOutcome, ReleaseError, ReleaseRecord};
 use supersonic_core::revocation::SignedRevocation;
-use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Timestamp};
+use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseKey, Signature, Timestamp};
 use supersonic_net::{PeerAddr, RevocationAnswer};
 
 use crate::ReleaseInfo;
@@ -201,6 +202,35 @@ pub(crate) enum Tell {
 /// dropped: announcing again later renews.
 const MAX_TO_TELL: usize = 256;
 
+/// An invite as the server keeps it: the hash of its token, never the
+/// token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Invite {
+    pub(crate) hash: Blake3Hash,
+    pub(crate) note: String,
+    pub(crate) quota_bytes: u64,
+    pub(crate) expires_at: Timestamp,
+    pub(crate) redeemed_by: Option<ArtistId>,
+}
+
+impl Invite {
+    pub(crate) fn id(&self) -> operator::InviteId {
+        self.hash.as_bytes()[..8].try_into().expect("8 of 32 bytes")
+    }
+}
+
+fn hex8(id: &operator::InviteId) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What answering an admin request left to be written down.
+pub(crate) struct AdminChanges {
+    pub(crate) operators: bool,
+    pub(crate) invites: bool,
+    pub(crate) profile: Option<ServerProfile>,
+    pub(crate) log: Vec<String>,
+}
+
 /// A pairing just made, to be written down before it is confirmed.
 pub(crate) struct NewPairing {
     pub(crate) artist: ArtistId,
@@ -258,6 +288,17 @@ pub(crate) struct State {
     offer: Option<PairingOffer>,
     /// What this server says of itself in its catalogue.
     server_profile: Option<ServerProfile>,
+    /// The standing offer to become this server's operator.
+    operator_offer: Option<PairingOffer>,
+    /// The network keys of the apps that administer this server.
+    operators: HashSet<PublicKey>,
+    operators_changed: bool,
+    invites: Vec<Invite>,
+    invites_changed: bool,
+    /// A profile an operator set, to be written down and taken up.
+    new_profile: Option<ServerProfile>,
+    /// What operators did, to be appended to the log.
+    admin_log: Vec<String>,
     /// As an origin: per artist, the device that speaks for the artist.
     paired_devices: HashMap<ArtistId, PublicKey>,
     /// As an artist's device: per artist, the origins paired with.
@@ -312,6 +353,13 @@ impl State {
             started_at: None,
             offer: None,
             server_profile: None,
+            operator_offer: None,
+            operators: HashSet::new(),
+            operators_changed: false,
+            invites: Vec::new(),
+            invites_changed: false,
+            new_profile: None,
+            admin_log: Vec::new(),
             paired_devices: HashMap::new(),
             paired_origins: HashMap::new(),
             work: VecDeque::new(),
@@ -520,6 +568,283 @@ impl State {
         };
     }
 
+    /// Lets a device speak for an artist, once the code or the invite it
+    /// came with has been found good: checks the artist's identity and
+    /// the pairing statement, and records the pairing to be written
+    /// down.
+    fn admit(
+        &mut self,
+        asker: &PublicKey,
+        me: &PublicKey,
+        chain: &[u8],
+        signature: &Signature,
+        full: bool,
+    ) -> Result<ArtistId, Refusal> {
+        let Ok(offered) = ArtistRecord::from_message(chain) else {
+            return Err(Refusal::Invalid);
+        };
+        let artist = offered.artist_id();
+        // The key that must have signed is the artist's current one as
+        // far as this node can tell: what it already holds counts, so
+        // that an old chain does not bring an old key back.
+        let mut known = self
+            .artists
+            .get(&artist)
+            .cloned()
+            .unwrap_or(offered.clone());
+        if known.offer(offered.chain()).is_err() {
+            return Err(Refusal::Invalid);
+        }
+        let signer = known.signing_key();
+        if !pairing::pairing_is_signed(&signer, me, asker, &artist, signature) {
+            return Err(Refusal::Invalid);
+        }
+        let new = !self.paired_devices.contains_key(&artist);
+        if full || (new && self.paired_devices.len() >= MAX_PAIRED_ARTISTS) {
+            return Err(Refusal::Busy);
+        }
+        self.hosted_changed = true;
+        let replaced = self.paired_devices.insert(artist, *asker);
+        self.work.push_back(OriginWork::Artist(offered));
+        self.new_pairing = Some(NewPairing {
+            artist,
+            device: *asker,
+            replaced,
+        });
+        Ok(artist)
+    }
+
+    /// Answers an operator's app, or an invited artist's device
+    /// (`docs/spec/origin.md`, section 7). `None` for what is no such
+    /// request. `random` is fresh randomness, for a token.
+    pub(crate) fn answer_admin(
+        &mut self,
+        from: &PeerAddr,
+        request: &[u8],
+        now: Timestamp,
+        random: &[u8; 32],
+    ) -> Option<Vec<u8>> {
+        use operator::{Answer, Refusal, Request};
+        let asker = from.id();
+        let me = self.me?;
+        let request = Request::decode(request).ok()?;
+        let refuse = |why| Some(Answer::Refused(why).encode());
+        let who = asker.to_string();
+        let who = &who[..16.min(who.len())];
+        match request {
+            Request::PairOperator { code } => {
+                let Some(offer) = self.operator_offer.as_mut() else {
+                    return refuse(Refusal::BadCode);
+                };
+                // A try at a code that is no longer open is not worth a
+                // line: the log is not for filling from outside.
+                let open = offer.is_open(now);
+                if !offer.check(&code, now) {
+                    if !open {
+                        return refuse(Refusal::BadCode);
+                    }
+                    self.admin_log
+                        .push(format!("{} - a wrong operator code from {who}", now.0));
+                    return refuse(Refusal::BadCode);
+                }
+                if !self.operators.contains(&asker)
+                    && self.operators.len() >= operator::MAX_OPERATORS
+                {
+                    return refuse(Refusal::Busy);
+                }
+                offer.close();
+                self.operators.insert(asker);
+                self.operators_changed = true;
+                self.admin_log
+                    .push(format!("{} {who} became an operator", now.0));
+                Some(Answer::Ok.encode())
+            }
+            Request::Redeem {
+                token,
+                chain,
+                signature,
+            } => {
+                let id = operator::invite_id(&token);
+                let hash = Blake3Hash::of(&token);
+                let open = self.invites.iter().position(|invite| {
+                    invite.hash == hash && invite.redeemed_by.is_none() && now < invite.expires_at
+                });
+                let Some(at) = open else {
+                    return refuse(Refusal::BadInvite);
+                };
+                let full = self.work.len() >= MAX_ORIGIN_WORK;
+                let artist = match self.admit(&asker, &me, &chain, &signature, full) {
+                    Ok(artist) => artist,
+                    Err(pairing::Refusal::Busy) => return refuse(Refusal::Busy),
+                    Err(_) => return refuse(Refusal::Invalid),
+                };
+                self.invites[at].redeemed_by = Some(artist);
+                self.invites_changed = true;
+                self.admin_log.push(format!(
+                    "{} invite {} was used by artist {artist}",
+                    now.0,
+                    hex8(&id)
+                ));
+                Some(Answer::Ok.encode())
+            }
+            _ if !self.operators.contains(&asker) => refuse(Refusal::NotOperator),
+            Request::SetProfile(profile) => {
+                self.admin_log
+                    .push(format!("{} {who} set the server's profile", now.0));
+                self.new_profile = Some(profile);
+                Some(Answer::Ok.encode())
+            }
+            Request::CreateInvite {
+                note,
+                quota_bytes,
+                ttl_secs,
+            } => {
+                // Used and lapsed invites make room first, oldest first.
+                self.invites
+                    .retain(|invite| invite.redeemed_by.is_some() || now < invite.expires_at);
+                if self.invites.len() >= operator::MAX_INVITES {
+                    return refuse(Refusal::Busy);
+                }
+                let expires_at = Timestamp(now.0.saturating_add(ttl_secs));
+                self.invites.push(Invite {
+                    hash: Blake3Hash::of(random),
+                    note,
+                    quota_bytes,
+                    expires_at,
+                    redeemed_by: None,
+                });
+                self.invites_changed = true;
+                self.admin_log.push(format!(
+                    "{} {who} made invite {}",
+                    now.0,
+                    hex8(&operator::invite_id(random))
+                ));
+                Some(
+                    Answer::Invite {
+                        token: *random,
+                        expires_at,
+                    }
+                    .encode(),
+                )
+            }
+            Request::Invites => {
+                let invites = self
+                    .invites
+                    .iter()
+                    .map(|invite| operator::InviteInfo {
+                        id: invite.id(),
+                        note: invite.note.clone(),
+                        quota_bytes: invite.quota_bytes,
+                        expires_at: invite.expires_at,
+                        redeemed_by: invite.redeemed_by,
+                    })
+                    .collect();
+                Some(Answer::Invites(invites).encode())
+            }
+            Request::RevokeInvite { id } => {
+                // Only one not yet used: who used one is a member, and
+                // is removed as a member, not by the invite.
+                let before = self.invites.len();
+                self.invites
+                    .retain(|invite| invite.id() != id || invite.redeemed_by.is_some());
+                if self.invites.len() == before {
+                    return refuse(Refusal::BadInvite);
+                }
+                self.invites_changed = true;
+                self.admin_log
+                    .push(format!("{} {who} revoked invite {}", now.0, hex8(&id)));
+                Some(Answer::Ok.encode())
+            }
+            Request::Overview => {
+                let mut artists: Vec<operator::HostedArtist> = self
+                    .paired_devices
+                    .keys()
+                    .map(|artist| {
+                        let mut hosted = operator::HostedArtist {
+                            artist: *artist,
+                            name: self
+                                .artists
+                                .get(artist)
+                                .and_then(ArtistRecord::head)
+                                .map(|head| head.profile().name.clone())
+                                .unwrap_or_default(),
+                            releases: 0,
+                            complete: 0,
+                            bytes: 0,
+                        };
+                        for record in self.records.values() {
+                            if record.key().artist_id != *artist || record.is_revoked() {
+                                continue;
+                            }
+                            let Some(manifest) = record.latest() else {
+                                continue;
+                            };
+                            hosted.releases += 1;
+                            if self.holds_whole(manifest) {
+                                hosted.complete += 1;
+                                let body = manifest.manifest();
+                                hosted.bytes += body.artwork.size
+                                    + body
+                                        .tracks
+                                        .iter()
+                                        .flat_map(|track| track.renditions.iter())
+                                        .map(|rendition| rendition.size)
+                                        .sum::<u64>();
+                            }
+                        }
+                        hosted
+                    })
+                    .collect();
+                artists.sort_by_key(|artist| artist.artist);
+                let overview = operator::Overview {
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    now,
+                    started_at: self.started_at.unwrap_or(now),
+                    profile: self.server_profile.clone(),
+                    artists,
+                };
+                Some(Answer::Overview(overview).encode())
+            }
+        }
+    }
+
+    /// Opens a new offer to become this server's operator, replacing
+    /// any earlier one, and returns its code.
+    pub(crate) fn offer_operator(&mut self, random: &[u8; 32], now: Timestamp) -> String {
+        let offer = PairingOffer::lasting(random, now, operator::OPERATOR_CODE_TTL_SECS);
+        let code = pairing::display_code(offer.code());
+        self.operator_offer = Some(offer);
+        code
+    }
+
+    pub(crate) fn operators(&self) -> Vec<PublicKey> {
+        let mut operators: Vec<PublicKey> = self.operators.iter().copied().collect();
+        operators.sort_by_key(|key| *key.as_bytes());
+        operators
+    }
+
+    pub(crate) fn set_operators(&mut self, operators: Vec<PublicKey>) {
+        self.operators = operators.into_iter().collect();
+    }
+
+    pub(crate) fn invites(&self) -> Vec<Invite> {
+        self.invites.clone()
+    }
+
+    pub(crate) fn set_invites(&mut self, invites: Vec<Invite>) {
+        self.invites = invites;
+    }
+
+    /// What answering an admin request left to be written down.
+    pub(crate) fn take_admin_changes(&mut self) -> AdminChanges {
+        AdminChanges {
+            operators: std::mem::take(&mut self.operators_changed),
+            invites: std::mem::take(&mut self.invites_changed),
+            profile: self.new_profile.take(),
+            log: std::mem::take(&mut self.admin_log),
+        }
+    }
+
     /// As an origin: what this node hosts, as a catalogue lists it (ADR
     /// 0024): for each artist it is paired with, the latest version of
     /// each release that is not revoked and is held whole. A release
@@ -653,41 +978,12 @@ impl State {
                 if !offer.check(&code, now) {
                     return refuse(Refusal::BadCode);
                 }
-                let Ok(offered) = ArtistRecord::from_message(&chain) else {
-                    return refuse(Refusal::Invalid);
-                };
-                let artist = offered.artist_id();
-                // The key that must have signed is the artist's current
-                // one as far as this node can tell: what it already
-                // holds counts, so that an old chain does not bring an
-                // old key back.
-                let mut known = self
-                    .artists
-                    .get(&artist)
-                    .cloned()
-                    .unwrap_or(offered.clone());
-                if known.offer(offered.chain()).is_err() {
-                    return refuse(Refusal::Invalid);
-                }
-                let signer = known.signing_key();
-                if !pairing::pairing_is_signed(&signer, &me, asker, &artist, &signature) {
-                    return refuse(Refusal::Invalid);
-                }
-                let new = !self.paired_devices.contains_key(&artist);
-                if full || (new && self.paired_devices.len() >= MAX_PAIRED_ARTISTS) {
-                    return refuse(Refusal::Busy);
+                if let Err(why) = self.admit(asker, &me, &chain, &signature, full) {
+                    return refuse(why);
                 }
                 if let Some(offer) = self.offer.as_mut() {
                     offer.close();
                 }
-                self.hosted_changed = true;
-                let replaced = self.paired_devices.insert(artist, *asker);
-                self.work.push_back(OriginWork::Artist(offered));
-                self.new_pairing = Some(NewPairing {
-                    artist,
-                    device: *asker,
-                    replaced,
-                });
                 Some(Answer::Ok.encode())
             }
             pairing::Request::Push { manifest, address } => {

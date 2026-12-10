@@ -23,6 +23,7 @@ pub mod identity;
 pub mod keys;
 pub mod link;
 pub mod manifest;
+pub mod operator;
 pub mod pairing;
 pub mod playback;
 pub mod recovery_words;

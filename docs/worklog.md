@@ -1215,3 +1215,18 @@ it with the protocol instead of a shortcut.
   body's optional second element.
 - The architect will walk the whole loop on the fresh server himself;
   I test locally and hand over.
+- **Operator pairing and invites built, server side and command
+  line** (`spec/origin.md` 7). One-time operator code printed by
+  `supersonic origin` (a day, one app, five wrong tries in all);
+  `supersonic operator reset` beside the running service; operator
+  requests: set profile, make/list/revoke invites, overview; an artist
+  joins with `supersonic join`, which pairs as a code does. Kept on
+  disk (`operators`, `invites` with token hashes only, `admin.log`).
+  Tried by hand with three local processes as well as in tests.
+  **Wire formats flagged** (not signed): tags 16 to 22 on the origin
+  stream, the larger answer limit there (64 KiB), the invite link.
+  **Security-relevant defaults chosen:** an operator's app stops
+  rotating its network key; the operator is a bare network key with no
+  second factor; a used invite cannot be revoked (member removal is
+  not built); quotas are recorded but not enforced; the overview has
+  no storage, traffic or health figures yet.

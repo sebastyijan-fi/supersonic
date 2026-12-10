@@ -29,6 +29,7 @@ use n0_future::StreamExt;
 use supersonic_core::feed;
 use supersonic_core::holders::{MAX_ANSWER_BYTES, MAX_REQUEST_BYTES};
 use supersonic_core::identity::MAX_CHAIN_MESSAGE_BYTES;
+use supersonic_core::operator;
 use supersonic_core::pairing;
 use supersonic_core::revocation::MAX_REVOCATION_BYTES;
 use supersonic_core::types::{ArtistId, Blake3Hash, PublicKey, ReleaseId, ReleaseKey, Timestamp};
@@ -472,7 +473,10 @@ impl IrohBlobs {
             )
             .accept(
                 ORIGIN_ALPN,
-                ServiceHandler(config.origin, pairing::MAX_REQUEST_BYTES),
+                ServiceHandler(
+                    config.origin,
+                    pairing::MAX_REQUEST_BYTES.max(operator::MAX_REQUEST_BYTES),
+                ),
             )
             .accept(
                 FEED_ALPN,
@@ -1031,7 +1035,9 @@ impl BlobTransport for IrohBlobs {
         peer: &PeerAddr,
         request: Vec<u8>,
     ) -> Result<Vec<u8>, FetchError> {
-        self.ask(peer, ORIGIN_ALPN, request, pairing::MAX_ANSWER_BYTES)
+        // The operator's answers are the larger of the two kinds this
+        // stream carries; each kind checks its own limit when read.
+        self.ask(peer, ORIGIN_ALPN, request, operator::MAX_ANSWER_BYTES)
             .await
     }
 

@@ -119,6 +119,14 @@ impl PairingOffer {
         }
     }
 
+    /// As [`PairingOffer::new`], open for `ttl_secs`.
+    pub fn lasting(random: &[u8; 32], now: Timestamp, ttl_secs: u64) -> Self {
+        Self {
+            until: Timestamp(now.0.saturating_add(ttl_secs)),
+            ..Self::new(random, now)
+        }
+    }
+
     /// The code, to show to whoever started the origin.
     pub fn code(&self) -> &str {
         &self.code

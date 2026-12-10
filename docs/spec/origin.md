@@ -200,3 +200,107 @@ hosts, and says where a notice can be sent.
   profile.
 - It will also be on the origin's legal page, once origins have pages
   (roadmap B13).
+
+## 7. The operator, and invites
+
+Built 2026-12-10 (ADR 0029). **Not signed formats:** nothing here is
+signed or kept by anybody but the server; who is asking is the network
+key the transport authenticated. Not frozen with v0 signatures, but a
+wire format between app and server, and on the freeze checklist as
+such.
+
+The messages travel on `supersonic/origin/0`, like those of section 3,
+with request tags from 16 so that neither kind reads as the other. A
+request is at most 4,096 bytes more than a chain message; an answer at
+most 65,536 bytes.
+
+### 7.1 Becoming the operator
+
+- The server makes an **operator code**: same form as a pairing code
+  (section 1), good for **one day**, for **one app**, and for **five
+  wrong tries in all, from anybody**. After that it is void until a
+  new one is made on the server.
+- `supersonic origin` prints one at start while the server has no
+  operator. `supersonic operator reset`, run on the server as the
+  service's user with the service's data directory, removes every
+  operator and prints a new code. (It leaves a file `operator-reset`
+  for the running service, which answers in `operator-code`, readable
+  by its owner only, removed once read.) Artists, invites and music
+  stay.
+- An app that sends the code becomes an operator: its network key is
+  added to the file `operators`. At most 8.
+- **An operator's app keeps its network key** from then on (it would
+  otherwise be replaced weekly, ADR 0021): the server knows it by that
+  key. The cost is the one an artist's device already pays: the app is
+  recognisable over time to peers it talks to.
+- Losing the app's data loses the operator's access; `operator reset`
+  on the server gives it back. There is no other recovery, and no
+  password.
+
+### 7.2 Requests
+
+```
+[16, code]                              PairOperator
+[17, name, description, contact]        SetProfile        operator
+[18, note, quota_bytes, ttl_secs]       CreateInvite      operator
+[19]                                    Invites           operator
+[20, invite id (8 bytes)]               RevokeInvite      operator
+[21]                                    Overview          operator
+[22, token (32), chain, signature]      Redeem            anybody with a token
+```
+
+- `SetProfile`: section 6 and `feeds.md` 3a. Kept on disk, and in the
+  next catalogue.
+- `CreateInvite`: `note` is for the operator's memory (at most 256
+  bytes, one line, may be empty). `quota_bytes` is the most the artist
+  may store, 0 for no limit: **recorded, not yet enforced**.
+  `ttl_secs` from 1 to 90 days; apps default to 14 days.
+- `Redeem`: as `Pair` (section 3), with the token in place of the
+  code. The signature is the pairing statement of section 2. On
+  success the artist's device is paired exactly as by a code.
+
+### 7.3 Answers
+
+```
+[0]                                             Ok
+[1, reason]                                     Refused
+[16, token (32), expires_at]                    Invite
+[17, [[id, note, quota, expires_at, artist or h''], …]]     Invites
+[18, version, now, started_at, [] or [name, description, contact],
+     [[artist, name, releases, complete, bytes], …]]        Overview
+```
+
+Reasons: 0 not an operator, 1 bad operator code, 2 invalid, 3 busy,
+4 bad invite (unknown, used, revoked or out of time; which is not
+said).
+
+### 7.4 Invites
+
+- A token is 256 random bits, made by the server, told once in the
+  answer to `CreateInvite`. The server keeps its BLAKE3 hash, never
+  the token. An invite's id is the first 8 bytes of that hash.
+- Single use: the first artist whose `Redeem` checks out is recorded
+  on the invite, and it is spent. A `Redeem` whose identity or
+  signature does not check out does not spend it.
+- Revoking removes an invite nobody used. One that was used is not
+  revoked: its artist is a member, and removing members is separate
+  (not built).
+- At most 256 invites are kept; lapsed unused ones make room.
+- As a link (`links.md`): the server's link followed by
+  `#invite=<64 hexadecimal digits>`. In the fragment, so that a
+  browser given the link sends the token to nobody. An app redeems
+  only when the person says so, never on opening the link.
+
+### 7.5 The record
+
+Every change an operator makes, every wrong operator code while a
+code is open, and every invite used, is a line in `admin.log` in the
+server's data directory: the time, the first 16 digits of the asking
+key, what was done. Tries at a void code are not recorded, so that
+the file cannot be filled from outside. Not rotated yet.
+
+### 7.6 Not built
+
+Removing an artist; enforcing quotas; storage, traffic and health in
+the overview beyond what is listed; more than the first operator
+through the app; a traffic cap.

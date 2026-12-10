@@ -76,6 +76,46 @@ impl Link {
     }
 }
 
+/// An invite to a server, as a link: the server's link, with the
+/// invite's token after `#invite=` as 64 hexadecimal digits. The token
+/// is in the fragment so that a browser handed the link does not send
+/// it to anybody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteLink {
+    /// The server.
+    pub origin: OriginLink,
+    /// The invite's secret.
+    pub token: [u8; 32],
+}
+
+impl FromStr for InviteLink {
+    type Err = LinkError;
+
+    fn from_str(text: &str) -> Result<Self, LinkError> {
+        let text = text.trim();
+        let (_, fragment) = text.split_once('#').ok_or(LinkError::NotALink)?;
+        let hex = fragment
+            .strip_prefix("invite=")
+            .ok_or(LinkError::NotALink)?;
+        // A hash is 32 bytes as 64 digits, and reads the same way.
+        let token = *hex
+            .parse::<crate::types::Blake3Hash>()
+            .map_err(|_| LinkError::NotALink)?
+            .as_bytes();
+        match text.parse()? {
+            Link::Origin(origin) => Ok(Self { origin, token }),
+            Link::Release { .. } => Err(LinkError::NotALink),
+        }
+    }
+}
+
+impl fmt::Display for InviteLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = crate::types::Blake3Hash::from_bytes(self.token);
+        write!(f, "{}#invite={token}", Link::Origin(self.origin.clone()))
+    }
+}
+
 fn port(text: &str) -> Result<u16, LinkError> {
     // Digits only: `u16::from_str` would take a sign.
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
@@ -224,6 +264,30 @@ mod tests {
     const KEY: &str = "91b9d7d897e2a9d3f97935c7ee2dca8df4d60e5ed81c284bea2dcbc32df0f814";
     const ARTIST: &str = "666345791cc46c7bd56eaf5973603d6718270158caa1f7caa9496b930a9c9ad6";
     const RELEASE: &str = "e88e11717fdc7801e30c2ebba790fe39";
+
+    #[test]
+    fn an_invite_is_a_servers_link_with_a_token_after_the_hash_sign() {
+        let token = "ab".repeat(32);
+        let text = format!("https://music.example/s/{KEY}?udp=5000#invite={token}");
+        let invite: InviteLink = text.parse().unwrap();
+        assert_eq!(invite.token, [0xab; 32]);
+        assert_eq!(invite.origin.udp_port, 5000);
+        assert_eq!(invite.to_string(), text);
+        // Read as an ordinary link, it is the server's, without the token.
+        let link: Link = text.parse().unwrap();
+        assert_eq!(link, Link::Origin(invite.origin.clone()));
+        assert!(!link.to_string().contains("invite"));
+        for bad in [
+            format!("https://music.example/s/{KEY}"),
+            format!("https://music.example/s/{KEY}#invite="),
+            format!("https://music.example/s/{KEY}#invite={}", "ab".repeat(31)),
+            format!("https://music.example/s/{KEY}#token={token}"),
+            format!("https://music.example/s/{KEY}/{ARTIST}/{RELEASE}#invite={token}"),
+            format!("http://music.example/s/{KEY}#invite={token}"),
+        ] {
+            assert!(bad.parse::<InviteLink>().is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_two_kinds_of_link_are_read_and_written() {
